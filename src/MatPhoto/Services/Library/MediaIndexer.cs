@@ -103,6 +103,9 @@ public sealed class MediaFacts
         m.VideoCodec = VideoCodec;
         m.ThumbState = ThumbReady ? ThumbState.Ready : ThumbState.Failed;
         m.ThumbError = ThumbError is { Length: > 500 } e ? e[..500] : ThumbError;
+
+        // the developed thumbnails are keyed by the content: another file, another key
+        m.DevelopHash = m.Type == MediaType.Photo && m.Develop is not null ? DevelopSettings.FromJson(m.Develop).CacheKey(m.ContentHash) : null;
     }
 }
 

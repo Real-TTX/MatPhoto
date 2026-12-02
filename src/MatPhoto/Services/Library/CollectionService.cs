@@ -47,7 +47,7 @@ public static class CollectionService
 
         var rows = query.Select(c => new
         {
-            c.Id, c.Name, c.Description, c.Colour, c.IsShared, c.OwnerId, Owner = c.Owner!.DisplayName, c.UpdateDate,
+            c.Id, c.Name, c.Description, c.Colour, c.IsShared, c.OwnerId, Owner = c.Owner!.DisplayName, c.UpdateDate, c.SmartFilter, c.StorageId,
             Count = c.Items.Count(i => visible.Contains(i.Media!.StorageId) && i.Media.UpdateState != SoftEntity.Deleted),
             Cover = c.CoverMediaId ?? c.Items.Where(i => visible.Contains(i.Media!.StorageId) && i.Media.UpdateState != SoftEntity.Deleted && i.Media.ThumbState == ThumbState.Ready)
                 .OrderBy(i => i.Position).Select(i => (long?)i.MediaId).FirstOrDefault(),
@@ -64,12 +64,36 @@ public static class CollectionService
 
         var matching = await rows.CountAsync(ct);
         var page = await rows.Skip(Math.Max(0, criteria.Page - 1) * criteria.PageSize).Take(criteria.PageSize).ToListAsync(ct);
-        var covers = page.Where(p => p.Cover != null).Select(p => p.Cover!.Value).ToList();
-        var hashes = await db.Media.Where(m => covers.Contains(m.Id) && visible.Contains(m.StorageId)).ToDictionaryAsync(m => m.Id, m => m.ContentHash, ct);
+
+        // a smart list (of ThixPhoto) holds what matches its filter: its number and its cover from there
+        var smart = new Dictionary<long, (int Count, long? Cover)>();
+        foreach (var p in page.Where(p => p.SmartFilter is not null))
+        {
+            smart[p.Id] = await SmartCountAsync(db, visible, p.StorageId, p.SmartFilter, ct);
+        }
+
+        var covers = page.Select(p => smart.TryGetValue(p.Id, out var s) ? s.Cover : p.Cover).Where(c => c != null).Select(c => c!.Value).ToList();
+        var hashes = await db.Media.Where(m => covers.Contains(m.Id) && visible.Contains(m.StorageId)).ToDictionaryAsync(m => m.Id, m => m.DevelopHash ?? m.ContentHash, ct);
         return new CollectionList(
-            page.Select(p => new CollectionRow(p.Id, p.Name, p.Description, p.Colour, p.IsShared, p.OwnerId == userId, p.Owner, p.Count, p.UpdateDate, p.Cover,
-                p.Cover is { } c ? hashes.GetValueOrDefault(c) : null)).ToList(),
+            page.Select(p =>
+            {
+                var (count, cover) = smart.TryGetValue(p.Id, out var s) ? s : (p.Count, p.Cover);
+                return new CollectionRow(p.Id, p.Name, p.Description, p.Colour, p.IsShared, p.OwnerId == userId, p.Owner, count, p.UpdateDate, cover,
+                    cover is { } c ? hashes.GetValueOrDefault(c) : null);
+            }).ToList(),
             total, matching);
+    }
+
+    /// <summary>How many photos a smart list shows (of its library, as the person sees them) and the newest of them.</summary>
+    private static async Task<(int Count, long? Cover)> SmartCountAsync(AppDbContext db, long[] visible, long? storageId, string? json, CancellationToken ct)
+    {
+        if (MarkFilter.FromJson(json) is not { } filter)
+        {
+            return (0, null);
+        }
+
+        var query = LibraryService.Filter(LibraryService.Shown(db, storageId is { } library ? visible.Where(v => v == library).ToArray() : visible), filter);
+        return (await query.CountAsync(ct), await query.Where(m => m.ThumbState == ThumbState.Ready).OrderByDescending(m => m.SortDate).Select(m => (long?)m.Id).FirstOrDefaultAsync(ct));
     }
 
     /// <summary>The lists a person can add photos to (theirs and the shared ones), for the dialog "Add to list".</summary>
@@ -86,11 +110,17 @@ public static class CollectionService
         var c = await db.Collections.AsNoTracking().Where(x => x.Id == id && (x.OwnerId == userId || x.IsShared))
             .Select(x => new
             {
-                x.Id, x.Name, x.Description, x.Colour, x.IsShared, x.OwnerId, Owner = x.Owner!.DisplayName, x.CoverMediaId,
+                x.Id, x.Name, x.Description, x.Colour, x.IsShared, x.OwnerId, Owner = x.Owner!.DisplayName, x.CoverMediaId, x.SmartFilter, x.StorageId,
                 Count = x.Items.Count(i => visible.Contains(i.Media!.StorageId) && i.Media.UpdateState != SoftEntity.Deleted),
             })
             .FirstOrDefaultAsync(ct);
-        return c is null ? null : new CollectionDetail(c.Id, c.Name, c.Description, c.Colour, c.IsShared, c.OwnerId == userId, c.Owner, c.Count, c.CoverMediaId);
+        if (c is null)
+        {
+            return null;
+        }
+
+        var count = c.SmartFilter is null ? c.Count : (await SmartCountAsync(db, visible, c.StorageId, c.SmartFilter, ct)).Count;
+        return new CollectionDetail(c.Id, c.Name, c.Description, c.Colour, c.IsShared, c.OwnerId == userId, c.Owner, count, c.CoverMediaId);
     }
 
     /// <summary>Creates (<paramref name="id"/> null) or changes a list of the person.</summary>

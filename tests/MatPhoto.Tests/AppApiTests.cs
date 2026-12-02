@@ -1,0 +1,754 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using ImageMagick;
+using MatPhoto.Data;
+using MatPhoto.Services.Apps;
+using MatPhoto.Services.Library;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace MatPhoto.Tests;
+
+/// <summary>
+/// The API for apps against its contract (ThixPhoto's docs/MATPHOTO-API.md): MatPhoto in memory with a real PostgreSQL and a folder of photos; every answer is read
+/// with the shapes and the JSON options of ThixPhoto's client (<c>MatPhotoClient.cs</c>, copied below), so a change that would break ThixPhoto breaks a test.
+/// </summary>
+public sealed class AppApiTests : IAsyncLifetime
+{
+    // ---- the client's side of the contract (ThixPhoto.Core/Sources/MatPhotoClient.cs, Models/Develop.cs, Models/Query.cs) ------------------------------------
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) } };
+
+    private sealed record DeviceStart(string DeviceCode, string UserCode, string VerificationUrl, int Interval, int ExpiresIn);
+
+    private sealed record DeviceToken(string Token, string AccountName);
+
+    private sealed record LibraryDto(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat);
+
+    private sealed record MarksDto(int Rating, string Flag, string Label, IReadOnlyList<string> Keywords, string Title, string Caption, string Creator, string Copyright);
+
+    private sealed record Develop
+    {
+        public double Exposure { get; init; }
+
+        public double Contrast { get; init; }
+
+        public double Vibrance { get; init; }
+
+        public double Clarity { get; init; }
+
+        public bool Grayscale { get; init; }
+
+        public int Rotation { get; init; }
+
+        public bool FlipHorizontal { get; init; }
+
+        public double Angle { get; init; }
+
+        public double CropLeft { get; init; }
+
+        public double CropTop { get; init; }
+
+        public double CropRight { get; init; } = 1;
+
+        public double CropBottom { get; init; } = 1;
+    }
+
+    private sealed record MediaDto
+    {
+        public string Id { get; init; } = "";
+
+        public string AlbumPath { get; init; } = "";
+
+        public string FileName { get; init; } = "";
+
+        public string Kind { get; init; } = "photo";
+
+        public bool IsRaw { get; init; }
+
+        public long Size { get; init; }
+
+        public DateTimeOffset Modified { get; init; }
+
+        public DateTime TakenDate { get; init; }
+
+        public int Width { get; init; }
+
+        public int Height { get; init; }
+
+        public string? CameraMake { get; init; }
+
+        public string? CameraModel { get; init; }
+
+        public MarksDto? Marks { get; init; }
+
+        public Develop? Develop { get; init; }
+
+        public string Version { get; init; } = "";
+    }
+
+    private sealed record MediaPage(IReadOnlyList<MediaDto> Items, string? Next, long Revision);
+
+    private sealed record Changes(IReadOnlyList<MediaDto> Items, IReadOnlyList<string> Deleted, IReadOnlyList<string> Albums, long Revision, bool CollectionsChanged);
+
+    private sealed record AlbumDto(string Path, int PhotoCount);
+
+    private sealed record TrashDto(string Id, string OriginalPath, string FileName, long Size, DateTimeOffset DeletedDate, string Kind);
+
+    private enum Flag
+    {
+        None = 0,
+        Pick = 1,
+        Reject = 2,
+    }
+
+    private enum Label
+    {
+        None = 0,
+        Red = 1,
+        Yellow = 2,
+        Green = 3,
+        Blue = 4,
+        Purple = 5,
+    }
+
+    private sealed record Filter
+    {
+        public string Search { get; init; } = "";
+
+        public int MinRating { get; init; }
+
+        public Flag? Flag { get; init; }
+
+        public Label? Label { get; init; }
+
+        public string Keyword { get; init; } = "";
+
+        public string Camera { get; init; } = "";
+
+        public DateOnly? TakenFrom { get; init; }
+
+        public DateOnly? TakenTo { get; init; }
+    }
+
+    private sealed record CollectionDto(string Id, string Name, string Description, IReadOnlyList<string> MediaIds, Filter? SmartFilter, DateTimeOffset UpdateDate);
+
+    private sealed record Error(string Message, string? Field);
+
+    // ---- the server ------------------------------------------------------------------------------------------------------------------------
+
+    private const string Summer = "2024/2024.07.14 Sommer am See";
+    private const string Harz = "2025/2025.05.03 Wanderung im Harz";
+
+    private TestDatabase? _database;
+    private WebApplicationFactory<Program>? _factory;
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "matphoto-tests", "api-" + Guid.NewGuid().ToString("N")[..12]);
+    private Storage _storage = null!;
+    private User _anna = null!;
+    private User _ben = null!;
+    private User _carl = null!;
+
+    private string Photos => Path.Combine(_root, "photos");
+
+    private string Library => _storage.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    public async Task InitializeAsync()
+    {
+        if (TestDatabase.Admin is null)
+        {
+            return;
+        }
+
+        _database = await TestDatabase.CreateAsync();
+        Picture(Path.Combine(Photos, Summer, "IMG_2041.JPG"), "#ff8040-#2040a0", new DateTime(2024, 7, 14, 10, 12, 5));
+        Picture(Path.Combine(Photos, Summer, "IMG_2047.JPG"), "#20a040-#a02080", new DateTime(2024, 7, 14, 12, 40, 31));
+        Picture(Path.Combine(Photos, Harz, "P1050101.JPG"), "#4060ff-#ffe020", new DateTime(2025, 5, 3, 9, 1, 0));
+
+        var db = _database.Db;
+        _anna = await _database.AddUserAsync("Anna");
+        _ben = await _database.AddUserAsync("Ben");
+        _carl = await _database.AddUserAsync("Carl");
+        _storage = new Storage { Name = "Familie", Kind = StorageKind.Local, RootPath = Photos, ForEveryone = false, IsLibrary = true };
+        db.Storages.Add(_storage);
+        await db.SaveChangesAsync();
+        db.StorageAccess.Add(new StorageAccessEntry { StorageId = _storage.Id, UserId = _anna.Id, Role = AccessRole.Editor });
+        db.StorageAccess.Add(new StorageAccessEntry { StorageId = _storage.Id, UserId = _ben.Id, Role = AccessRole.Viewer });
+        await db.SaveChangesAsync();
+
+        _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(web =>
+        {
+            web.UseEnvironment("Development");
+            web.UseSetting("ConnectionStrings:Default", db.Database.GetConnectionString());
+            web.UseSetting("DataDirectory", Path.Combine(_root, "data"));
+            web.UseSetting("Logging:LogLevel:Default", "Warning");
+            web.UseSetting("MAT_PUBLIC_URL", "https://photos.example.com/");
+        });
+        await ScanAsync();
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (_factory is not null)
+        {
+            await _factory.DisposeAsync();
+        }
+
+        if (_database is not null)
+        {
+            await _database.DisposeAsync();
+        }
+
+        if (Directory.Exists(_root))
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    private static void Picture(string file, string colours, DateTime taken)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        using var image = new MagickImage($"plasma:{colours}", 640, 480);
+        var exif = new ExifProfile();
+        exif.SetValue(ExifTag.DateTimeOriginal, taken.ToString("yyyy:MM:dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture));
+        exif.SetValue(ExifTag.Make, "Canon");
+        exif.SetValue(ExifTag.Model, "Canon EOS R6");
+        image.SetProfile(exif);
+        image.Write(file);
+    }
+
+    private async Task ScanAsync()
+    {
+        var progress = await _factory!.Services.GetRequiredService<LibraryScanner>().ScanAsync(_storage.Id, CancellationToken.None);
+        Assert.Equal("done", progress.Phase);
+    }
+
+    private async Task<T> WithDbAsync<T>(Func<AppDbContext, Task<T>> work)
+    {
+        using var scope = _factory!.Services.CreateScope();
+        return await work(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+    }
+
+    private HttpClient Client(string? token = null)
+    {
+        var client = _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, BaseAddress = new Uri("http://localhost/api/apps/v1/") });
+        if (token is not null)
+        {
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+
+        return client;
+    }
+
+    /// <summary>The sign-in of ThixPhoto: start, the person allows the code in the browser, poll.</summary>
+    private async Task<string> SignInAsync(User user)
+    {
+        using var api = Client();
+        var start = await ReadAsync<DeviceStart>(await api.PostAsJsonAsync("device/start", new { client = "thixphoto", deviceName = "ThixPhoto auf ANNA-PC" }, Json));
+        Assert.True(await WithDbAsync(db => AppAccess.ConfirmAsync(db, user.Id, start.UserCode, true)));
+        var token = await ReadAsync<DeviceToken>(await api.PostAsJsonAsync("device/poll", new { deviceCode = start.DeviceCode }, Json));
+        return token.Token;
+    }
+
+    private static async Task<T> ReadAsync<T>(HttpResponseMessage response)
+    {
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, $"{(int)response.StatusCode}: {body}");
+        return JsonSerializer.Deserialize<T>(body, Json)!;
+    }
+
+    private static async Task<Error> ErrorAsync(HttpResponseMessage response, HttpStatusCode expected)
+    {
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(expected == response.StatusCode, $"{(int)response.StatusCode} instead of {(int)expected}: {body}");
+        var error = JsonSerializer.Deserialize<Error>(body, Json)!;
+        Assert.False(string.IsNullOrWhiteSpace(error.Message));
+        return error;
+    }
+
+    private async Task<List<MediaDto>> AllMediaAsync(HttpClient api)
+    {
+        var page = await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media?limit=500"));
+        return [.. page.Items];
+    }
+
+    private async Task<MediaDto> MediaAsync(HttpClient api, string fileName) => (await AllMediaAsync(api)).Single(m => m.FileName == fileName);
+
+    private static string Marks(int rating, string flag = "none", string label = "none", string[]? keywords = null, string title = "") =>
+        JsonSerializer.Serialize(new MarksDto(rating, flag, label, keywords ?? [], title, "", "", ""), Json);
+
+    private static StringContent JsonBody(string json) => new(json, Encoding.UTF8, "application/json");
+
+    // ---- sign-in ---------------------------------------------------------------------------------------------------------------------------
+
+    [DbFact]
+    public async Task A_device_gets_its_token_once_after_the_person_allows_its_code()
+    {
+        using var api = Client();
+        var start = await ReadAsync<DeviceStart>(await api.PostAsJsonAsync("device/start", new { client = "thixphoto", deviceName = "ThixPhoto auf ANNA-PC" }, Json));
+        Assert.Matches("^[A-Z]{4}-[0-9]{4}$", start.UserCode);
+        Assert.Equal($"https://photos.example.com/Account/Apps/Link?code={start.UserCode}", start.VerificationUrl);
+        Assert.Equal((5, 600), (start.Interval, start.ExpiresIn));
+
+        // waiting: 428 (the client polls on)
+        var waiting = await api.PostAsJsonAsync("device/poll", new { deviceCode = start.DeviceCode }, Json);
+        Assert.Equal(HttpStatusCode.PreconditionRequired, waiting.StatusCode);
+
+        // the confirm page knows the code, typed in any case
+        var request = await WithDbAsync(db => AppAccess.FindAsync(db, start.UserCode.ToLowerInvariant().Replace("-", string.Empty, StringComparison.Ordinal)));
+        Assert.Equal("ThixPhoto auf ANNA-PC", request!.DeviceName);
+        Assert.True(await WithDbAsync(db => AppAccess.ConfirmAsync(db, _anna.Id, start.UserCode, true)));
+        var token = await ReadAsync<DeviceToken>(await api.PostAsJsonAsync("device/poll", new { deviceCode = start.DeviceCode }, Json));
+        Assert.StartsWith("mpa_", token.Token, StringComparison.Ordinal);
+        Assert.Equal("anna@example.com", token.AccountName);
+
+        // once: the device code is used up, an unknown one is no
+        await ErrorAsync(await api.PostAsJsonAsync("device/poll", new { deviceCode = start.DeviceCode }, Json), HttpStatusCode.BadRequest);
+        await ErrorAsync(await api.PostAsJsonAsync("device/poll", new { deviceCode = "nonsense" }, Json), HttpStatusCode.BadRequest);
+
+        // a denied code gives no token
+        var other = await ReadAsync<DeviceStart>(await api.PostAsJsonAsync("device/start", new { client = "thixphoto", deviceName = "Laptop" }, Json));
+        Assert.True(await WithDbAsync(db => AppAccess.ConfirmAsync(db, _anna.Id, other.UserCode, false)));
+        await ErrorAsync(await api.PostAsJsonAsync("device/poll", new { deviceCode = other.DeviceCode }, Json), HttpStatusCode.BadRequest);
+        Assert.False(await WithDbAsync(db => AppAccess.ConfirmAsync(db, _anna.Id, other.UserCode, true)));
+
+        // the person sees the app under "Connected apps"
+        var apps = await WithDbAsync(db => AppAccess.ListAsync(db, _anna.Id));
+        Assert.Equal("ThixPhoto auf ANNA-PC", Assert.Single(apps).DeviceName);
+    }
+
+    [DbFact]
+    public async Task Without_a_valid_token_the_api_answers_401_and_the_token_opens_no_page()
+    {
+        using var anonymous = Client();
+        var error = await ErrorAsync(await anonymous.GetAsync("libraries"), HttpStatusCode.Unauthorized);
+        Assert.Contains("anmelden", error.Message, StringComparison.OrdinalIgnoreCase); // German for people
+        using var wrong = Client("mpa_wrong");
+        await ErrorAsync(await wrong.GetAsync("libraries"), HttpStatusCode.Unauthorized);
+
+        var token = await SignInAsync(_anna);
+        using var web = _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        web.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        web.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await web.GetAsync("/live/timeline")).StatusCode);
+        Assert.NotEqual(HttpStatusCode.OK, (await web.GetAsync("/Photos")).StatusCode);
+
+        // disconnected under "Connected apps": the token stops at once
+        using var api = Client(token);
+        Assert.Equal(HttpStatusCode.OK, (await api.GetAsync("libraries")).StatusCode);
+        var app = Assert.Single(await WithDbAsync(db => AppAccess.ListAsync(db, _anna.Id)));
+        Assert.Equal("ThixPhoto auf ANNA-PC", await WithDbAsync(db => AppAccess.RevokeAsync(db, _anna.Id, app.Id)));
+        await ErrorAsync(await api.GetAsync("libraries"), HttpStatusCode.Unauthorized);
+    }
+
+    // ---- reading -------------------------------------------------------------------------------------------------------------------------
+
+    [DbFact]
+    public async Task Libraries_photos_and_albums_have_the_shape_of_the_contract()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var library = Assert.Single(await ReadAsync<List<LibraryDto>>(await api.GetAsync("libraries")));
+        Assert.Equal((Library, "Familie", 3, true, "yyyy.MM.dd"), (library.Id, library.Name, library.PhotoCount, library.CanWrite, library.AlbumDateFormat));
+
+        // pages in a stable order with a cursor
+        var first = await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media?limit=2"));
+        Assert.Equal(2, first.Items.Count);
+        Assert.NotNull(first.Next);
+        Assert.True(first.Revision > 0);
+        var second = await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media?limit=2&cursor={Uri.EscapeDataString(first.Next!)}"));
+        Assert.Null(second.Next);
+        var all = first.Items.Concat(second.Items).ToList();
+        Assert.Equal(3, all.Select(m => m.Id).Distinct().Count());
+        Assert.Equal(all.OrderBy(m => long.Parse(m.Id, System.Globalization.CultureInfo.InvariantCulture)).Select(m => m.Id), all.Select(m => m.Id));
+
+        var photo = all.Single(m => m.FileName == "IMG_2041.JPG");
+        Assert.Equal(Summer, photo.AlbumPath);
+        Assert.Equal(("photo", false), (photo.Kind, photo.IsRaw));
+        Assert.Equal(new DateTime(2024, 7, 14, 10, 12, 5), photo.TakenDate);
+        Assert.Equal((640, 480), (photo.Width, photo.Height));
+        Assert.Equal(("Canon", "Canon EOS R6"), (photo.CameraMake, photo.CameraModel));
+        Assert.Equal(new FileInfo(Path.Combine(Photos, Summer, "IMG_2041.JPG")).Length, photo.Size);
+        Assert.Equal((0, "none", "none", 0, ""), (photo.Marks!.Rating, photo.Marks.Flag, photo.Marks.Label, photo.Marks.Keywords.Count, photo.Marks.Title));
+        Assert.Null(photo.Develop);
+        Assert.False(string.IsNullOrEmpty(photo.Version));
+
+        // the JSON itself: camelCase, takenDate without an offset
+        var raw = await api.GetStringAsync($"libraries/{Library}/media?limit=1");
+        Assert.Contains("\"albumPath\":", raw, StringComparison.Ordinal);
+        Assert.Matches("\"takenDate\":\"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\"", raw);
+
+        var albums = await ReadAsync<List<AlbumDto>>(await api.GetAsync($"libraries/{Library}/albums"));
+        Assert.Equal([new AlbumDto(Summer, 2), new AlbumDto(Harz, 1)], albums);
+
+        // nothing changed since the revision of the page
+        var changes = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={first.Revision}"));
+        Assert.Equal((0, 0, first.Revision, false), (changes.Items.Count, changes.Deleted.Count, changes.Revision, changes.CollectionsChanged));
+    }
+
+    [DbFact]
+    public async Task Pictures_and_the_original_are_served()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "IMG_2047.JPG");
+        foreach (var kind in new[] { "thumb", "preview" })
+        {
+            var response = await api.GetAsync($"libraries/{Library}/media/{photo.Id}/{kind}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("image/jpeg", response.Content.Headers.ContentType?.MediaType);
+            var bytes = await response.Content.ReadAsByteArrayAsync();
+            Assert.Equal([0xFF, 0xD8], bytes[..2]);
+        }
+
+        var original = await api.GetByteArrayAsync($"libraries/{Library}/media/{photo.Id}/original");
+        Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(Photos, Summer, "IMG_2047.JPG")), original);
+        using var range = new HttpRequestMessage(HttpMethod.Get, $"libraries/{Library}/media/{photo.Id}/original");
+        range.Headers.Range = new RangeHeaderValue(0, 9);
+        var partial = await api.SendAsync(range);
+        Assert.Equal(HttpStatusCode.PartialContent, partial.StatusCode);
+        Assert.Equal(10, (await partial.Content.ReadAsByteArrayAsync()).Length);
+
+        await ErrorAsync(await api.GetAsync($"libraries/{Library}/media/999999/thumb"), HttpStatusCode.NotFound);
+        await ErrorAsync(await api.GetAsync("libraries/999999/media"), HttpStatusCode.NotFound);
+    }
+
+    // ---- marks and development -----------------------------------------------------------------------------------------------------------
+
+    [DbFact]
+    public async Task Marks_go_into_the_sidecar_keep_foreign_properties_and_raise_the_revision()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "IMG_2041.JPG");
+        var revision = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+
+        // Lightroom wrote a sidecar before: its own properties stay
+        var file = Path.Combine(Photos, Summer, "IMG_2041.JPG");
+        await File.WriteAllTextAsync(Path.Combine(Photos, Summer, "IMG_2041.xmp"), """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:ToneCurveName2012="Linear"/></rdf:RDF></x:xmpmeta>
+            """);
+
+        var changed = await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks",
+            JsonBody(Marks(4, "pick", "green", ["Familie|Julius", "Sommer"], "Am See"))));
+        Assert.Equal((4, "pick", "green", "Am See"), (changed.Marks!.Rating, changed.Marks.Flag, changed.Marks.Label, changed.Marks.Title));
+        Assert.Equal(["Familie|Julius", "Sommer"], changed.Marks!.Keywords);
+        Assert.NotEqual(photo.Version, changed.Version);
+
+        var sidecar = await File.ReadAllTextAsync(file + ".xmp");
+        Assert.Contains("xmp:Rating=\"4\"", sidecar, StringComparison.Ordinal);
+        Assert.Contains("xmp:Label=\"Green\"", sidecar, StringComparison.Ordinal);
+        Assert.Contains("thixphoto:Flag=\"pick\"", sidecar, StringComparison.Ordinal);
+        Assert.Contains("Familie|Julius", sidecar, StringComparison.Ordinal);
+        Assert.Contains("crs:ToneCurveName2012=\"Linear\"", sidecar, StringComparison.Ordinal);
+        Assert.DoesNotContain(Directory.GetFiles(Path.Combine(Photos, Summer)), f => Path.GetFileName(f).StartsWith('.')); // no temporary file is left
+
+        // the change feed has it, with the next revision
+        var changes = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"));
+        Assert.Equal(photo.Id, Assert.Single(changes.Items).Id);
+        Assert.True(changes.Revision > revision);
+        Assert.Empty((await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={changes.Revision}"))).Items);
+
+        // −1 = rejected (as Lightroom writes it); wrong values are refused with the field
+        var rejected = await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(-1))));
+        Assert.Equal((0, "reject"), (rejected.Marks!.Rating, rejected.Marks.Flag));
+        Assert.Contains("xmp:Rating=\"-1\"", await File.ReadAllTextAsync(file + ".xmp"), StringComparison.Ordinal);
+        Assert.Equal("rating", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(7))), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("label", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(1, label: "orange"))), HttpStatusCode.BadRequest)).Field);
+        await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody("{")), HttpStatusCode.BadRequest);
+    }
+
+    [DbFact]
+    public async Task The_development_is_stored_and_the_server_renders_it()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "IMG_2041.JPG");
+        await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(3)));
+
+        var develop = new Develop { Exposure = 0.3, Contrast = 15, Vibrance = 25, Rotation = 1, CropRight = 0.5 };
+        var developed = await ReadAsync<MediaDto>(await api.PutAsJsonAsync($"libraries/{Library}/media/{photo.Id}/develop", develop, Json));
+        Assert.Equal(develop, developed.Develop);
+        Assert.Equal(3, developed.Marks!.Rating); // the marks stay
+
+        var sidecar = await File.ReadAllTextAsync(Path.Combine(Photos, Summer, "IMG_2041.JPG.xmp"));
+        Assert.Contains("crs:Exposure2012=\"+0.30\"", sidecar, StringComparison.Ordinal);
+        Assert.Contains("thixphoto:Rotation=\"1\"", sidecar, StringComparison.Ordinal);
+        Assert.Contains("thixphoto:CropRight=\"0.5\"", sidecar, StringComparison.Ordinal);
+        Assert.Contains("xmp:Rating=\"3\"", sidecar, StringComparison.Ordinal);
+
+        // turned a quarter and cropped to the left half: 480 × 640 → 240 wide, 640 high (the preview keeps that shape)
+        using (var preview = new MagickImage(await api.GetByteArrayAsync($"libraries/{Library}/media/{photo.Id}/preview")))
+        {
+            Assert.Equal((240u, 640u), (preview.Width, preview.Height));
+        }
+
+        using (var thumb = new MagickImage(await api.GetByteArrayAsync($"libraries/{Library}/media/{photo.Id}/thumb")))
+        {
+            Assert.True(thumb.Height > thumb.Width);
+        }
+
+        // the original is never touched
+        Assert.Equal(photo.Size, new FileInfo(Path.Combine(Photos, Summer, "IMG_2041.JPG")).Length);
+
+        // back to nothing: no development, the picture as it is
+        var reset = await ReadAsync<MediaDto>(await api.PutAsJsonAsync($"libraries/{Library}/media/{photo.Id}/develop", new Develop(), Json));
+        Assert.Null(reset.Develop);
+        using var plain = new MagickImage(await api.GetByteArrayAsync($"libraries/{Library}/media/{photo.Id}/preview"));
+        Assert.Equal((640u, 480u), (plain.Width, plain.Height));
+    }
+
+    [DbFact]
+    public async Task A_sidecar_another_program_wrote_is_read_by_the_scan()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "P1050101.JPG");
+        var revision = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+
+        // ThixPhoto on another computer writes into the folder on the NAS
+        var file = Path.Combine(Photos, Harz, "P1050101.JPG.xmp");
+        await File.WriteAllTextAsync(file, XmpSidecar.Write(null, new PhotoMarks { Rating = 5, Label = ColorLabel.Red, Keywords = ["Harz"] }, new DevelopSettings { Grayscale = true }));
+        await ScanAsync();
+        var changes = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"));
+        var changed = Assert.Single(changes.Items);
+        Assert.Equal(photo.Id, changed.Id);
+        Assert.Equal((5, "red", "Harz"), (changed.Marks!.Rating, changed.Marks.Label, changed.Marks.Keywords.Single()));
+        Assert.True(changed.Develop!.Grayscale);
+
+        // the sidecar removed: so are the marks
+        File.Delete(file);
+        await ScanAsync();
+        Assert.Equal(0, (await MediaAsync(api, "P1050101.JPG")).Marks!.Rating);
+    }
+
+    // ---- albums, moving, the trash, the upload ------------------------------------------------------------------------------------------------
+
+    [DbFact]
+    public async Task Albums_are_made_renamed_and_trashed_by_their_path()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var before = await AllMediaAsync(api);
+        var revision = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums", new { path = "2026/2026.12.24 Weihnachten" }, Json)).IsSuccessStatusCode);
+        Assert.True(Directory.Exists(Path.Combine(Photos, "2026", "2026.12.24 Weihnachten")));
+        await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums", new { path = "2026/2026.12.24 Weihnachten" }, Json), HttpStatusCode.Conflict);
+        Assert.Equal("path", (await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums", new { path = "../aus" }, Json), HttpStatusCode.BadRequest)).Field);
+        await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums", new { path = ".matphoto-trash/x" }, Json), HttpStatusCode.BadRequest);
+        Assert.Contains(new AlbumDto("2026/2026.12.24 Weihnachten", 0), await ReadAsync<List<AlbumDto>>(await api.GetAsync($"libraries/{Library}/albums")));
+
+        // renamed (and moved to another year): the photos keep their ids and come in the change feed with their new album
+        const string renamed = "2024/2024.07.14 Sommer am Plöner See";
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = Summer, newPath = renamed }, Json)).IsSuccessStatusCode);
+        Assert.True(File.Exists(Path.Combine(Photos, renamed, "IMG_2041.JPG")));
+        var changes = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"));
+        Assert.Equal(before.Where(m => m.AlbumPath == Summer).Select(m => m.Id).Order(), changes.Items.Select(m => m.Id).Order());
+        Assert.All(changes.Items, m => Assert.Equal(renamed, m.AlbumPath));
+        Assert.Contains(renamed, changes.Albums);
+        await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = renamed, newPath = Harz }, Json), HttpStatusCode.Conflict);
+        await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = "gibt es nicht", newPath = "x" }, Json), HttpStatusCode.NotFound);
+
+        // into the trash: the album and its photos; every photo can come back
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums/trash", new { path = renamed }, Json)).IsSuccessStatusCode);
+        Assert.False(Directory.Exists(Path.Combine(Photos, renamed)));
+        var gone = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={changes.Revision}"));
+        Assert.Equal(2, gone.Deleted.Count);
+        var trash = await ReadAsync<List<TrashDto>>(await api.GetAsync($"libraries/{Library}/trash"));
+        Assert.Equal(2, trash.Count);
+        Assert.All(trash, t => Assert.StartsWith(renamed + "/", t.OriginalPath, StringComparison.Ordinal));
+        var restored = await ReadAsync<List<MediaDto>>(await api.PostAsJsonAsync($"libraries/{Library}/trash/restore", new { ids = trash.Select(t => t.Id) }, Json));
+        Assert.Equal(gone.Deleted.Order(), restored.Select(m => m.Id).Order());
+        Assert.All(restored, m => Assert.Equal(renamed, m.AlbumPath));
+        Assert.True(File.Exists(Path.Combine(Photos, renamed, "IMG_2047.JPG")));
+    }
+
+    [DbFact]
+    public async Task Photos_move_between_albums_with_their_sidecars_and_keep_their_ids()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "IMG_2041.JPG");
+        await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(5)));
+
+        // a file of the same name is in the album already: " (2)"
+        File.Copy(Path.Combine(Photos, Harz, "P1050101.JPG"), Path.Combine(Photos, Harz, "IMG_2041.JPG"));
+        var moved = Assert.Single(await ReadAsync<List<MediaDto>>(await api.PostAsJsonAsync($"libraries/{Library}/media/move", new { ids = new[] { photo.Id }, albumPath = Harz }, Json)));
+        Assert.Equal((photo.Id, Harz, "IMG_2041 (2).JPG", 5), (moved.Id, moved.AlbumPath, moved.FileName, moved.Marks!.Rating));
+        Assert.True(File.Exists(Path.Combine(Photos, Harz, "IMG_2041 (2).JPG.xmp")));
+        Assert.False(File.Exists(Path.Combine(Photos, Summer, "IMG_2041.JPG")));
+        Assert.False(File.Exists(Path.Combine(Photos, Summer, "IMG_2041.JPG.xmp")));
+
+        // into an album that does not exist yet: it is made
+        var again = Assert.Single(await ReadAsync<List<MediaDto>>(await api.PostAsJsonAsync($"libraries/{Library}/media/move", new { ids = new[] { photo.Id }, albumPath = "Neu" }, Json)));
+        Assert.Equal("Neu", again.AlbumPath);
+        Assert.Contains(await ReadAsync<List<AlbumDto>>(await api.GetAsync($"libraries/{Library}/albums")), a => a.Path == "Neu" && a.PhotoCount == 1);
+        await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/media/move", new { ids = new[] { "999999" }, albumPath = "Neu" }, Json), HttpStatusCode.NotFound);
+    }
+
+    [DbFact]
+    public async Task The_trash_lists_restores_and_empties()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "IMG_2047.JPG");
+        await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(2)));
+        var revision = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/media/trash", new { ids = new[] { photo.Id } }, Json)).IsSuccessStatusCode);
+        Assert.False(File.Exists(Path.Combine(Photos, Summer, "IMG_2047.JPG")));
+        Assert.Equal(photo.Id, Assert.Single((await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"))).Deleted));
+        var item = Assert.Single(await ReadAsync<List<TrashDto>>(await api.GetAsync($"libraries/{Library}/trash")));
+        Assert.Equal(($"{Summer}/IMG_2047.JPG", "IMG_2047.JPG", photo.Size, "photo"), (item.OriginalPath, item.FileName, item.Size, item.Kind));
+
+        // back where it was, with its id and its marks (the sidecar went with it)
+        var restored = Assert.Single(await ReadAsync<List<MediaDto>>(await api.PostAsJsonAsync($"libraries/{Library}/trash/restore", new { ids = new[] { item.Id } }, Json)));
+        Assert.Equal((photo.Id, Summer, "IMG_2047.JPG", 2), (restored.Id, restored.AlbumPath, restored.FileName, restored.Marks!.Rating));
+        Assert.True(File.Exists(Path.Combine(Photos, Summer, "IMG_2047.JPG.xmp")));
+        Assert.Empty(await ReadAsync<List<TrashDto>>(await api.GetAsync($"libraries/{Library}/trash")));
+
+        // emptied: the files are gone for good
+        await api.PostAsJsonAsync($"libraries/{Library}/media/trash", new { ids = new[] { photo.Id } }, Json);
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/trash/empty", new { }, Json)).IsSuccessStatusCode);
+        Assert.Empty(await ReadAsync<List<TrashDto>>(await api.GetAsync($"libraries/{Library}/trash")));
+        var trashFolder = Path.Combine(Photos, MediaFormats.TrashFolder);
+        Assert.True(!Directory.Exists(trashFolder) || Directory.GetFiles(trashFolder, "*", SearchOption.AllDirectories).Length == 0);
+    }
+
+    [DbFact]
+    public async Task An_upload_is_imported_into_its_album()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var source = Path.Combine(_root, "card", "DSC_0001.JPG");
+        Picture(source, "#ffffff-#000000", new DateTime(2026, 12, 24, 18, 0, 0));
+        var modified = new DateTimeOffset(2026, 12, 24, 18, 0, 5, TimeSpan.Zero);
+        var revision = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+
+        // the request of ThixPhoto's UploadAsync
+        await using var stream = File.OpenRead(source);
+        using var content = new MultipartFormDataContent
+        {
+            { new StringContent("2026/2026.12.24 Weihnachten"), "albumPath" },
+            { new StringContent(modified.UtcDateTime.ToString("O")), "modified" },
+            { new StreamContent(stream), "file", "DSC_0001.JPG" },
+        };
+        var media = await ReadAsync<MediaDto>(await api.PostAsync($"libraries/{Library}/media", content));
+        Assert.Equal(("2026/2026.12.24 Weihnachten", "DSC_0001.JPG", new DateTime(2026, 12, 24, 18, 0, 0)), (media.AlbumPath, media.FileName, media.TakenDate));
+        var target = Path.Combine(Photos, "2026", "2026.12.24 Weihnachten", "DSC_0001.JPG");
+        Assert.Equal(await File.ReadAllBytesAsync(source), await File.ReadAllBytesAsync(target));
+        Assert.Equal(modified.UtcDateTime, File.GetLastWriteTimeUtc(target));
+        Assert.Contains(media.Id, (await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"))).Items.Select(m => m.Id));
+        Assert.Equal(200, (int)(await api.GetAsync($"libraries/{Library}/media/{media.Id}/thumb")).StatusCode);
+
+        // a scan finds nothing new or changed
+        await ScanAsync();
+        Assert.Equal(4, (await AllMediaAsync(api)).Count);
+
+        using var text = new MultipartFormDataContent { { new StringContent("2026"), "albumPath" }, { new StringContent("hello"), "file", "notes.txt" } };
+        Assert.Equal("file", (await ErrorAsync(await api.PostAsync($"libraries/{Library}/media", text), HttpStatusCode.BadRequest)).Field);
+    }
+
+    // ---- collections -------------------------------------------------------------------------------------------------------------------
+
+    [DbFact]
+    public async Task Collections_manual_and_smart()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photos = await AllMediaAsync(api);
+        var revision = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+        var book = Guid.NewGuid().ToString("D");
+        var collection = new CollectionDto(book, "Fotobuch 2025", "Für Oma", [photos[2].Id, photos[0].Id], null, DateTimeOffset.UtcNow);
+        Assert.True((await api.PutAsJsonAsync($"libraries/{Library}/collections/{book}", collection, Json)).IsSuccessStatusCode);
+
+        var smart = Guid.NewGuid().ToString("D");
+        var filter = new Filter { MinRating = 4, Flag = Flag.Pick, Label = Label.Green, TakenFrom = new DateOnly(2024, 1, 1) };
+        Assert.True((await api.PutAsJsonAsync($"libraries/{Library}/collections/{smart}", new CollectionDto(smart, "Die besten", "", [], filter, DateTimeOffset.UtcNow), Json))
+            .IsSuccessStatusCode);
+        var raw = await api.GetStringAsync($"libraries/{Library}/collections");
+        Assert.Contains("\"flag\":\"pick\"", raw, StringComparison.Ordinal);
+        Assert.Contains("\"takenFrom\":\"2024-01-01\"", raw, StringComparison.Ordinal);
+
+        var listed = await ReadAsync<List<CollectionDto>>(await api.GetAsync($"libraries/{Library}/collections"));
+        var manual = listed.Single(c => c.Id == book);
+        Assert.Equal(("Fotobuch 2025", "Für Oma"), (manual.Name, manual.Description));
+        Assert.Equal([photos[2].Id, photos[0].Id], manual.MediaIds);
+        Assert.Equal(filter, listed.Single(c => c.Id == smart).SmartFilter);
+        Assert.True((await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"))).CollectionsChanged);
+
+        // replaced: the photos as the device sends them; the smart list shows in the web what matches
+        Assert.True((await api.PutAsJsonAsync($"libraries/{Library}/collections/{book}", collection with { Name = "Fotobuch", MediaIds = [photos[1].Id] }, Json)).IsSuccessStatusCode);
+        var again = (await ReadAsync<List<CollectionDto>>(await api.GetAsync($"libraries/{Library}/collections"))).Single(c => c.Id == book);
+        Assert.Equal(("Fotobuch", photos[1].Id), (again.Name, again.MediaIds.Single()));
+
+        await api.PutAsync($"libraries/{Library}/media/{photos[0].Id}/marks", JsonBody(Marks(5, "pick", "green")));
+        var listId = await WithDbAsync(db => db.Collections.Where(c => c.Uid == Guid.Parse(smart)).Select(c => c.Id).FirstAsync());
+        var web = await WithDbAsync(db => LibraryService.BucketsAsync(db, _anna.Id, new MediaScope("list", listId)));
+        Assert.Equal(1, Assert.Single(web!).Count);
+
+        Assert.True((await api.DeleteAsync($"libraries/{Library}/collections/{book}")).IsSuccessStatusCode);
+        Assert.DoesNotContain(await ReadAsync<List<CollectionDto>>(await api.GetAsync($"libraries/{Library}/collections")), c => c.Id == book);
+        await ErrorAsync(await api.DeleteAsync($"libraries/{Library}/collections/{book}"), HttpStatusCode.NotFound);
+        Assert.Equal("id", (await ErrorAsync(await api.PutAsJsonAsync($"libraries/{Library}/collections/abc", collection, Json), HttpStatusCode.BadRequest)).Field);
+    }
+
+    // ---- permissions -------------------------------------------------------------------------------------------------------------------
+
+    [DbFact]
+    public async Task A_viewer_reads_but_every_change_is_403_and_a_stranger_sees_nothing()
+    {
+        using var ben = Client(await SignInAsync(_ben));
+        var library = Assert.Single(await ReadAsync<List<LibraryDto>>(await ben.GetAsync("libraries")));
+        Assert.False(library.CanWrite);
+        var photo = await MediaAsync(ben, "IMG_2041.JPG");
+        Assert.Equal(HttpStatusCode.OK, (await ben.GetAsync($"libraries/{Library}/media/{photo.Id}/thumb")).StatusCode);
+
+        await ErrorAsync(await ben.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(5))), HttpStatusCode.Forbidden);
+        await ErrorAsync(await ben.PutAsJsonAsync($"libraries/{Library}/media/{photo.Id}/develop", new Develop { Exposure = 1 }, Json), HttpStatusCode.Forbidden);
+        await ErrorAsync(await ben.PostAsJsonAsync($"libraries/{Library}/albums", new { path = "Neu" }, Json), HttpStatusCode.Forbidden);
+        await ErrorAsync(await ben.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = Summer, newPath = "x" }, Json), HttpStatusCode.Forbidden);
+        await ErrorAsync(await ben.PostAsJsonAsync($"libraries/{Library}/albums/trash", new { path = Summer }, Json), HttpStatusCode.Forbidden);
+        await ErrorAsync(await ben.PostAsJsonAsync($"libraries/{Library}/media/move", new { ids = new[] { photo.Id }, albumPath = Harz }, Json), HttpStatusCode.Forbidden);
+        await ErrorAsync(await ben.PostAsJsonAsync($"libraries/{Library}/media/trash", new { ids = new[] { photo.Id } }, Json), HttpStatusCode.Forbidden);
+        await ErrorAsync(await ben.PostAsJsonAsync($"libraries/{Library}/trash/restore", new { ids = new[] { "1" } }, Json), HttpStatusCode.Forbidden);
+        await ErrorAsync(await ben.PostAsJsonAsync($"libraries/{Library}/trash/empty", new { }, Json), HttpStatusCode.Forbidden);
+        var id = Guid.NewGuid().ToString("D");
+        await ErrorAsync(await ben.PutAsJsonAsync($"libraries/{Library}/collections/{id}", new CollectionDto(id, "x", "", [], null, DateTimeOffset.UtcNow), Json), HttpStatusCode.Forbidden);
+        using var upload = new MultipartFormDataContent { { new StringContent("Neu"), "albumPath" }, { new ByteArrayContent([1, 2, 3]), "file", "a.jpg" } };
+        await ErrorAsync(await ben.PostAsync($"libraries/{Library}/media", upload), HttpStatusCode.Forbidden);
+        Assert.False(File.Exists(Path.Combine(Photos, Summer, "IMG_2041.JPG.xmp")));
+        Assert.True(File.Exists(Path.Combine(Photos, Summer, "IMG_2041.JPG")));
+
+        using var carl = Client(await SignInAsync(_carl));
+        Assert.Empty(await ReadAsync<List<LibraryDto>>(await carl.GetAsync("libraries")));
+        await ErrorAsync(await carl.GetAsync($"libraries/{Library}/media"), HttpStatusCode.NotFound);
+        await ErrorAsync(await carl.GetAsync($"libraries/{Library}/media/{photo.Id}/original"), HttpStatusCode.NotFound);
+        await ErrorAsync(await carl.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(5))), HttpStatusCode.NotFound);
+    }
+
+    // ---- the web ---------------------------------------------------------------------------------------------------------------------------
+
+    [DbFact]
+    public async Task The_web_sets_marks_for_a_selection_and_filters_by_them()
+    {
+        var ids = await WithDbAsync(db => db.Media.OrderByDescending(m => m.Path).Select(m => m.Id).ToListAsync());
+        var (changed, refused, errors) = await WithDbAsync(db => MarkService.ChangeManyAsync(db, _factory!.Services.GetRequiredService<MatPhoto.Services.Storages.StorageConnections>(),
+            _anna.Id, ids.Take(2).ToList(), m => m with { Rating = 3, Label = ColorLabel.Blue, Keywords = [.. m.Keywords, "Urlaub|See"] }));
+        Assert.Equal((2, 0), (changed, refused));
+        Assert.Empty(errors);
+        Assert.Contains("Urlaub|See", await File.ReadAllTextAsync(Path.Combine(Photos, Harz, "P1050101.JPG.xmp")));
+
+        // a viewer changes nothing
+        var viewer = await WithDbAsync(db => MarkService.ChangeManyAsync(db, _factory!.Services.GetRequiredService<MatPhoto.Services.Storages.StorageConnections>(),
+            _ben.Id, ids, m => m with { Rating = 1 }));
+        Assert.Equal((0, 3), (viewer.Changed, viewer.Refused));
+
+        var filtered = await WithDbAsync(db => LibraryService.BucketsAsync(db, _anna.Id, MediaScope.All, default, new MarkFilter { MinRating = 3, Label = ColorLabel.Blue }));
+        Assert.Equal(2, filtered!.Sum(b => b.Count));
+        var keyword = await WithDbAsync(db => LibraryService.BucketsAsync(db, _anna.Id, MediaScope.All, default, new MarkFilter { Keyword = "urlaub" }));
+        Assert.Equal(2, keyword!.Sum(b => b.Count));
+        var search = await WithDbAsync(db => LibraryService.BucketsAsync(db, _anna.Id, new MediaScope("search", Value: "urlaub")));
+        Assert.Equal(2, search!.Sum(b => b.Count));
+        Assert.Equal(["Urlaub|See"], await WithDbAsync(db => LibraryService.KeywordsAsync(db, _anna.Id, "url")));
+        var none = await WithDbAsync(db => LibraryService.BucketsAsync(db, _anna.Id, MediaScope.All, default, new MarkFilter { Flag = PhotoFlag.Pick }));
+        Assert.Empty(none!);
+    }
+}

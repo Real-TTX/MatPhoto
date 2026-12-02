@@ -1,0 +1,69 @@
+# The API for apps (ThixPhoto)
+
+MatPhoto serves the API that the desktop app **ThixPhoto** codes against: `<MatPhoto>/api/apps/v1/`. The contract is ThixPhoto's
+`docs/MATPHOTO-API.md` (repository Real-TTX/ThixPhoto); this note says how MatPhoto implements it and what it adds to the web.
+
+## Signing in a device
+
+1. ThixPhoto calls `POST device/start` `{ client, deviceName }` and shows the `userCode` (`WXYZ-1234`). It opens `verificationUrl`
+   (`/Account/Apps/Link?code=…`, behind MatPhoto's own sign-in, also through MatIdentity).
+2. The person sees the code and the name of the device and chooses **Erlauben** or **Ablehnen**.
+3. ThixPhoto polls `POST device/poll` `{ deviceCode }` every 5 s: **428** while it waits, **200** `{ token, accountName }` once, **400** when it was denied,
+   has expired (10 minutes) or the token was fetched already.
+
+The token (`mpa_…`) is a bearer token for `/api/apps/v1` only (never for the pages or `/live`), with the rights of the person: a library is a library storage they
+may see, `canWrite` is the role Editor (a read-only storage is never writable), every change of a Viewer is **403**, what they may not see is **404**. Only the
+SHA-256 of the token is kept. **Settings → Verbundene Apps** (`/Account/Apps`) lists the devices with the time they were last used and disconnects them at once.
+Errors are `{ "message", "field" }` in German.
+
+## Where things are
+
+| Part | Code |
+|---|---|
+| Endpoints | `Services/Apps/AppApiEndpoints.cs` (thin), business layer `Services/Apps/AppLibrary.cs` |
+| Sign-in, tokens, the bearer authentication | `Services/Apps/AppAccess.cs` (`AppAccess`, `AppTokenHandler`), pages `Pages/Account/Apps`, `Pages/Account/AppLink` |
+| Marks and development | `Services/Library/Marks.cs` (`PhotoMarks`, `DevelopSettings`, `MarkFilter`), `MarkService.cs`, `XmpSidecar.cs` |
+| Developed pictures | `Services/Library/DevelopEngine.cs` (ThixPhoto's pipeline on ImageMagick pixels), `DevelopRenderer.cs` (cache, on demand) |
+| Trash, moves, albums by path | `TrashService.cs`, `MediaActions.MoveAsync`, `AlbumService.CreateAtAsync/RenameAtAsync/TrashAtAsync` |
+| Change feed | the sequence `LibraryRevision` and the triggers of the migration `AppApi` |
+| Tests | `tests/MatPhoto.Tests/AppApiTests.cs` (the contract, read with the shapes of ThixPhoto's client), `MarksTests.cs` |
+
+## The marks live in the sidecar
+
+Ratings (0–5, −1 = rejected), flags (`pick`/`reject`), colour labels, keywords (`Familie|Julius`), title, caption, creator and copyright, and the development, are
+written into the XMP sidecar beside the file (`IMG_2041.JPG.xmp`) with the property names of ThixPhoto's FORMAT.md (`xmp:Rating`, `xmp:Label`, `thixphoto:Flag`,
+`dc:subject` + `lr:hierarchicalSubject`, `crs:Exposure2012` …, `thixphoto:Rotation`/`Crop*`). Every other property of the file stays (a sidecar of Lightroom keeps
+its tone curve); a sidecar of Lightroom (`IMG_2041.xmp`) is read when there is no own one. The write is atomic (a hidden temporary file, then renamed). The record
+of the photo keeps a copy for queries; **the file is the truth**: every scan reads the sidecars that are new, changed or gone, so marks set by ThixPhoto in a folder
+library on the same NAS (or by Lightroom) appear in MatPhoto. A sidecar moves with its photo (another album, the trash and back).
+
+Setting marks writes into the storage, so it needs the role Editor; everybody who sees a photo sees its marks.
+
+## The development is rendered by the server
+
+`PUT …/develop` stores the settings in the sidecar; the thumbnail, the preview and a developed download are made from the original with ThixPhoto's pipeline
+(geometry, white balance and exposure in linear light, tone curve, colour, vignette, clarity, sharpening), kept in the cache under a key of the content and the
+settings (the picture as it was stays under its own key). They are made right after the change and otherwise when they are first asked for. `original` is always
+the untouched file (with ranges).
+
+## The change feed
+
+Every change that an app shows – a photo added, moved, renamed, trashed or restored, what was read from its file, its marks or development; an album made, renamed or
+trashed; a list changed – takes the next number of the PostgreSQL sequence `LibraryRevision` (triggers on `Media`, `Album`, `Collection`, so the scan, imports
+and the web count as well as the API; faces and thumbnails do not). The revision of a library is the largest of its rows. `changes?since=` answers the photos
+changed since (with their album, so a move is a change), the ids gone, the albums new or renamed and whether a collection changed.
+
+## Trash and collections
+
+What MatPhoto moves into `.matphoto-trash/` (the web, the API, a trashed album) is recorded, so `trash` lists it and `trash/restore` puts it back with its id,
+favourites, lists and marks. **`trash/empty` deletes the files for good** – the one place MatPhoto deletes, only what it moved there itself and only when an Editor
+asks for it (files trashed before this version are not recorded and stay).
+
+A collection of ThixPhoto is a MatPhoto list that belongs to the library (`Collection.StorageId`, its id is the GUID of the device, `Collection.Uid`): it shows
+under Lists in the web too; a smart one (`smartFilter`) shows every photo of its library that matches.
+
+## In the web
+
+The viewer shows and sets the marks (stars, pick/reject, colour, keywords with suggestions, title, caption; keys 0–5, P, X, U, 6–9 like Lightroom); the selection
+sets stars, flag, colour or a keyword for many photos at once; tiles show the marks; every grid has a filter (stars, flag, colour, kept in the address); the search
+finds keywords, titles and captions. A developed photo is shown developed everywhere and can be downloaded developed.

@@ -194,6 +194,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         // ---- 1. list every folder ------------------------------------------------------------------------------------------------
         var excluded = MediaFormats.ParseExcluded(storage.ExcludeFolders);
         var files = new Dictionary<string, StorageEntry>(StringComparer.Ordinal);
+        var sidecars = new Dictionary<string, StorageEntry>(StringComparer.Ordinal);
         var folders = new HashSet<string>(StringComparer.Ordinal) { string.Empty };
         var open = new Stack<string>();
         open.Push(string.Empty);
@@ -224,6 +225,10 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
                 else if (MediaFormats.IsMedia(entry.Name))
                 {
                     files[entry.Path] = entry;
+                }
+                else if (XmpSidecar.IsSidecar(entry.Name))
+                {
+                    sidecars[entry.Path] = entry;
                 }
             }
 
@@ -340,6 +345,10 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         progress.Current = null;
         await PairLivePhotosAsync(db, storage.Id, ct);
         await RecountAlbumsAsync(db, storage.Id, ct);
+
+        // ---- 6. the marks and the development of the sidecars that are new, changed or gone (ThixPhoto, Lightroom, another MatPhoto) --------------------------------
+        db.ChangeTracker.Clear();
+        await MarkService.SyncAsync(db, provider, storage.Id, sidecars, ct);
     }
 
     private sealed record Known(long Id, string Path, long Size, DateTime FileModified, string ContentHash, ThumbState ThumbState);

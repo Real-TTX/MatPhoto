@@ -15,6 +15,12 @@ public sealed record IdsRequest(long[]? Ids, bool On = true);
 
 public sealed record NameRequest(string? Name);
 
+/// <summary>The marks of one photo as the viewer sends them (every part).</summary>
+public sealed record MarksRequest(int? Rating, string? Flag, string? Label, string[]? Keywords, string? Title, string? Caption, string? Creator, string? Copyright);
+
+/// <summary>A change of the marks of the selection: what is sent changes, the rest stays (a keyword is added).</summary>
+public sealed record MarksManyRequest(long[]? Ids, int? Rating, string? Flag, string? Label, string? Keyword);
+
 /// <summary>The services of the library (one call in Program.cs): the indexer, the cache, the scanner, the import worker.</summary>
 public static class LibrarySetup
 {
@@ -24,6 +30,7 @@ public static class LibrarySetup
         services.AddSingleton<ThumbnailCache>();
         services.AddSingleton<VideoTools>();
         services.AddSingleton<MediaIndexer>();
+        services.AddSingleton<DevelopRenderer>();
         services.AddSingleton<LibraryScanner>();
         services.AddHostedService(sp => sp.GetRequiredService<LibraryScanner>());
         services.AddSingleton<ImportWorker>();
@@ -52,8 +59,24 @@ public static class LibraryEndpoints
         StorageErrors.Log ??= app.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("MatPhoto.Storages");
 
         // ---- pictures ----------------------------------------------------------------------------------------------------------
-        app.MapGet("/media/{id:long}/thumb", (long id, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache) => Picture(id, ThumbKind.Thumb, http, db, me, cache));
-        app.MapGet("/media/{id:long}/preview", (long id, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache) => Picture(id, ThumbKind.Preview, http, db, me, cache));
+        app.MapGet("/media/{id:long}/thumb", (long id, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache, DevelopRenderer renderer)
+            => Picture(id, ThumbKind.Thumb, http, db, me, cache, renderer));
+        app.MapGet("/media/{id:long}/preview", (long id, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache, DevelopRenderer renderer)
+            => Picture(id, ThumbKind.Preview, http, db, me, cache, renderer));
+
+        // the photo developed in full size (a JPEG made each time; the original stays as it is)
+        app.MapGet("/media/{id:long}/developed", async (long id, HttpContext http, AppDbContext db, CurrentUser me, DevelopRenderer renderer) =>
+        {
+            var media = await LibraryService.FindAsync(db, me.RequiredId, id, http.RequestAborted);
+            var data = media?.DevelopHash is null ? null : await renderer.FullAsync(media, http.RequestAborted);
+            if (data is null)
+            {
+                return Results.NotFound();
+            }
+
+            OriginalHeaders(http);
+            return Results.File(data, "image/jpeg", Text.T("Viewer.EditedFile", Path.GetFileNameWithoutExtension(media!.FileName)));
+        });
         app.MapMethods("/media/{id:long}/original", ["GET", "HEAD"], async (long id, bool? download, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) =>
         {
             var media = await LibraryService.FindAsync(db, me.RequiredId, id, http.RequestAborted);
@@ -118,10 +141,10 @@ public static class LibraryEndpoints
             return d is null ? Results.NotFound() : Results.Json(Describe(d, view), Json);
         });
 
-        shared.MapGet("/media/{id:long}/thumb", (string token, long id, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory, ThumbnailCache cache)
-            => SharedPicture(token, id, ThumbKind.Thumb, http, db, settings, memory, cache));
-        shared.MapGet("/media/{id:long}/preview", (string token, long id, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory, ThumbnailCache cache)
-            => SharedPicture(token, id, ThumbKind.Preview, http, db, settings, memory, cache));
+        shared.MapGet("/media/{id:long}/thumb", (string token, long id, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory, ThumbnailCache cache,
+            DevelopRenderer renderer) => SharedPicture(token, id, ThumbKind.Thumb, http, db, settings, memory, cache, renderer));
+        shared.MapGet("/media/{id:long}/preview", (string token, long id, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory, ThumbnailCache cache,
+            DevelopRenderer renderer) => SharedPicture(token, id, ThumbKind.Preview, http, db, settings, memory, cache, renderer));
 
         // the original: a video always plays; a photo in full size and every download only when the link allows downloads
         shared.MapMethods("/media/{id:long}/original", ["GET", "HEAD"], async (string token, long id, bool? download, HttpContext http, AppDbContext db, LibrarySettings settings,
@@ -150,11 +173,66 @@ public static class LibraryEndpoints
         // ---- the JSON of the grids and the viewer ----------------------------------------------------------------------------------
         var live = app.MapGroup("/live").AddEndpointFilter(Antiforgery);
 
-        live.MapGet("/timeline", async (string? scope, AppDbContext db, CurrentUser me, CancellationToken ct) =>
-            Timeline(await LibraryService.BucketsAsync(db, me.RequiredId, MediaScope.Parse(scope), ct)));
+        live.MapGet("/timeline", async (string? scope, HttpContext http, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            Timeline(await LibraryService.BucketsAsync(db, me.RequiredId, MediaScope.Parse(scope), ct, GridFilter(http.Request.Query))));
 
-        live.MapGet("/items", async (string? scope, string? bucket, int? offset, int? limit, AppDbContext db, CurrentUser me, CancellationToken ct) =>
-            Items(await LibraryService.ItemsAsync(db, me.RequiredId, MediaScope.Parse(scope), bucket ?? string.Empty, offset ?? 0, limit ?? 500, ct), favorites: true));
+        live.MapGet("/items", async (string? scope, string? bucket, int? offset, int? limit, HttpContext http, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            Items(await LibraryService.ItemsAsync(db, me.RequiredId, MediaScope.Parse(scope), bucket ?? string.Empty, offset ?? 0, limit ?? 500, ct, GridFilter(http.Request.Query)),
+                favorites: true));
+
+        // ---- the marks: stars, flag, colour, keywords, title, caption (written into the sidecar beside the file) ----------------------------
+        live.MapPost("/media/{id:long}/marks", async (long id, MarksRequest body, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+        {
+            var flag = PhotoMarks.FlagOf(body.Flag);
+            var label = PhotoMarks.LabelOf(body.Label);
+            if (body.Rating is < 0 or > 5 || flag is null || label is null)
+            {
+                return Problem(Text.T("Marks.Error.Invalid"));
+            }
+
+            var marks = new PhotoMarks
+            {
+                Rating = body.Rating ?? 0, Flag = flag.Value, Label = label.Value, Keywords = body.Keywords ?? [], Title = body.Title ?? string.Empty,
+                Caption = body.Caption ?? string.Empty, Creator = body.Creator ?? string.Empty, Copyright = body.Copyright ?? string.Empty,
+            };
+            var change = await MarkService.SetAsync(db, connections, me.RequiredId, id, null, marks, null, ct);
+            return change.Status switch
+            {
+                ChangeStatus.Ok => Results.Json(new { marks = MarksJson(PhotoMarks.Of(change.Value!)), message = Text.T("Marks.Saved") }, Json),
+                ChangeStatus.NotFound => Results.NotFound(),
+                _ => Problem(change.Message),
+            };
+        });
+
+        live.MapPost("/media/marks", async (MarksManyRequest body, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+        {
+            var flag = body.Flag is null ? null : PhotoMarks.FlagOf(body.Flag);
+            var label = body.Label is null ? null : PhotoMarks.LabelOf(body.Label);
+            if (body.Rating is < 0 or > 5 || (body.Flag is not null && flag is null) || (body.Label is not null && label is null))
+            {
+                return Problem(Text.T("Marks.Error.Invalid"));
+            }
+
+            var keyword = (body.Keyword ?? string.Empty).Trim();
+            var result = await MarkService.ChangeManyAsync(db, connections, me.RequiredId, Ids(body.Ids), m => m with
+            {
+                Rating = body.Rating ?? m.Rating,
+                Flag = flag ?? m.Flag,
+                Label = label ?? m.Label,
+                Keywords = keyword.Length == 0 ? m.Keywords : [.. m.Keywords, keyword],
+            }, ct);
+            return Results.Json(new
+            {
+                changed = result.Changed,
+                refused = result.Refused,
+                errors = result.Errors,
+                message = Text.T("Marks.Changed", result.Changed) + (result.Refused > 0 ? " " + Text.T("Marks.Refused", result.Refused) : string.Empty),
+            }, Json);
+        });
+
+        // the keywords there are (the field of the viewer suggests them)
+        live.MapGet("/keywords", async (string? q, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            Results.Json(new { keywords = await LibraryService.KeywordsAsync(db, me.RequiredId, q, ct) }, Json));
 
         live.MapGet("/media/{id:long}", async (long id, AppDbContext db, CurrentUser me, CancellationToken ct) =>
         {
@@ -389,22 +467,56 @@ public static class LibraryEndpoints
     // ---- pictures ------------------------------------------------------------------------------------------------------------------
 
     /// <summary>A thumbnail or a preview from the cache. The address carries the start of the content hash (<c>?v=</c>), so the browser keeps it for a year.</summary>
-    private static async Task<IResult> Picture(long id, ThumbKind kind, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache)
+    private static async Task<IResult> Picture(long id, ThumbKind kind, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache, DevelopRenderer renderer)
     {
         var media = await LibraryService.FindAsync(db, me.RequiredId, id, http.RequestAborted);
-        return media is null ? Results.NotFound() : await PictureAsync(media.ContentHash, kind, http, cache);
+        return media is null ? Results.NotFound() : await MediaPictureAsync(media, kind, http, cache, renderer);
     }
 
     /// <summary>A thumbnail or a preview of a photo of a link (only of the album or the list it shows).</summary>
     private static async Task<IResult> SharedPicture(string token, long id, ThumbKind kind, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory,
-        ThumbnailCache cache)
+        ThumbnailCache cache, DevelopRenderer renderer)
     {
         var view = await OpenShareAsync(token, http, db, settings, memory);
         var file = view is null ? null : await ShareService.FileAsync(db, view, id, http.RequestAborted);
-        return file is null ? Results.NotFound() : await PictureAsync(file.Hash, kind, http, cache);
+        if (file is null)
+        {
+            return Results.NotFound();
+        }
+
+        var media = await db.Media.AsNoTracking().Include(m => m.Storage).FirstOrDefaultAsync(m => m.Id == id, http.RequestAborted);
+        return media is null ? await PictureAsync(file.Hash, kind, http, cache) : await MediaPictureAsync(media, kind, http, cache, renderer);
     }
 
-    private static async Task<IResult> PictureAsync(string hash, ThumbKind kind, HttpContext http, ThumbnailCache cache)
+    /// <summary>
+    /// The picture of a photo: developed when it has a development and the address asks for it (<c>?v=</c> the start of the key of the development, or no version),
+    /// else as it is (an address with the content hash keeps showing the photo as it was).
+    /// </summary>
+    private static async Task<IResult> MediaPictureAsync(Media media, ThumbKind kind, HttpContext http, ThumbnailCache cache, DevelopRenderer renderer)
+    {
+        var version = http.Request.Query["v"].ToString();
+        if (media.DevelopHash is { } key && (version.Length == 0 || key.StartsWith(version, StringComparison.Ordinal)))
+        {
+            var etag = $"\"{key}{(kind == ThumbKind.Thumb ? "t" : "p")}\"";
+            if (http.Request.Headers.IfNoneMatch.ToString().Contains(etag, StringComparison.Ordinal))
+            {
+                return Results.StatusCode(StatusCodes.Status304NotModified);
+            }
+
+            if (await renderer.ReadAsync(media, kind, http.RequestAborted) is { } developed)
+            {
+                http.Response.Headers.CacheControl = version.Length > 0 ? "private, max-age=31536000, immutable" : "private, no-cache";
+                http.Response.Headers.ETag = etag;
+                return Results.Bytes(developed, "image/jpeg");
+            }
+
+            return await PictureAsync(media.ContentHash, kind, http, cache, immutable: false);
+        }
+
+        return await PictureAsync(media.ContentHash, kind, http, cache);
+    }
+
+    private static async Task<IResult> PictureAsync(string hash, ThumbKind kind, HttpContext http, ThumbnailCache cache, bool immutable = true)
     {
         var etag = new EntityTagHeaderValue($"\"{hash}{(kind == ThumbKind.Thumb ? "t" : "p")}\"");
         if (http.Request.Headers.IfNoneMatch.ToString().Contains(etag.Tag.ToString(), StringComparison.Ordinal))
@@ -418,10 +530,33 @@ public static class LibraryEndpoints
             return Results.NotFound();
         }
 
-        http.Response.Headers.CacheControl = http.Request.Query.ContainsKey("v") ? "private, max-age=31536000, immutable" : "private, no-cache";
+        http.Response.Headers.CacheControl = immutable && http.Request.Query.ContainsKey("v") ? "private, max-age=31536000, immutable" : "private, no-cache";
         http.Response.Headers.ETag = etag.ToString();
         return Results.Bytes(data, "image/jpeg");
     }
+
+    /// <summary>The filter of a grid from its address: <c>r</c> at least so many stars, <c>flag</c> pick/reject/none, <c>label</c> a colour, <c>kw</c> a keyword.</summary>
+    private static MarkFilter? GridFilter(IQueryCollection query)
+    {
+        var rating = int.TryParse(query["r"], NumberStyles.None, CultureInfo.InvariantCulture, out var r) ? Math.Clamp(r, 0, 5) : 0;
+        var flag = query.ContainsKey("flag") ? PhotoMarks.FlagOf(query["flag"]) : null;
+        var label = query.ContainsKey("label") ? PhotoMarks.LabelOf(query["label"]) : null;
+        var keyword = query["kw"].ToString().Trim();
+        var filter = new MarkFilter { MinRating = rating, Flag = flag, Label = label, Keyword = keyword.Length > 200 ? keyword[..200] : keyword };
+        return filter.IsEmpty ? null : filter;
+    }
+
+    private static object MarksJson(PhotoMarks m) => new
+    {
+        rating = m.Rating,
+        flag = PhotoMarks.FlagName(m.Flag),
+        label = PhotoMarks.LabelName(m.Label),
+        keywords = m.Keywords,
+        title = m.Title,
+        caption = m.Caption,
+        creator = m.Creator,
+        copyright = m.Copyright,
+    };
 
     /// <summary>
     /// The file itself: from a local storage with the ranges of ASP.NET Core; from a remote one streamed from the asked offset (one range: what a video player asks).
@@ -636,6 +771,11 @@ public static class LibraryEndpoints
             f = favorites && i.Favorite ? 1 : 0,
             t = i.HasThumb ? 1 : 0,
             d = i.Date.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture),
+
+            // the marks on the tile (not for the visitors of a link)
+            r = favorites ? i.Rating : 0,
+            p = favorites ? (int)i.Flag : 0,
+            c = favorites ? (int)i.Label : 0,
         }),
     }, Json);
 
@@ -688,6 +828,10 @@ public static class LibraryEndpoints
 
         var traits = Enum.GetValues<MediaTraits>().Where(t => t is not MediaTraits.None and not MediaTraits.LiveVideo && d.Traits.HasFlag(t)).Select(t => Text.T("Viewer.Trait." + t)).ToList();
         Row("tag", Text.T("Viewer.Recognised"), string.Join(", ", traits));
+        if (share is null && d.Developed)
+        {
+            Row("sliders", Text.T("Viewer.Developed"), Text.T("Viewer.Developed"), Text.T("Viewer.DevelopedText"));
+        }
         return new
         {
             id = d.Id,
@@ -704,6 +848,8 @@ public static class LibraryEndpoints
             live = d.LiveVideoId,
             browserCanShow = d.BrowserCanShow,
             albumId = share is null ? d.AlbumId : 0,
+            marks = share is null && d.Marks is { } marks ? MarksJson(marks) : null,
+            developed = d.Developed,
             lists = share is null ? d.Lists.Select(l => new { id = l.Id, name = l.Name }) : [],
             people = (share is null ? d.People : []).Select(p => new
             {

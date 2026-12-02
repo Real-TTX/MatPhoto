@@ -70,7 +70,7 @@ public static class AlbumService
             })
             .ToListAsync(ct);
         var coverIds = page.Where(p => p.Cover != null).Select(p => p.Cover!.Value).ToList();
-        var hashes = await db.Media.Where(m => coverIds.Contains(m.Id)).ToDictionaryAsync(m => m.Id, m => m.ContentHash, ct);
+        var hashes = await db.Media.Where(m => coverIds.Contains(m.Id)).ToDictionaryAsync(m => m.Id, m => m.DevelopHash ?? m.ContentHash, ct);
         var names = grants.ToDictionary(g => g.Id, g => g.Name);
         var years = await all.Where(a => a.StartDate != null).Select(a => a.StartDate!.Value.Year).Distinct().OrderByDescending(y => y).ToListAsync(ct);
         return new AlbumList(
@@ -225,7 +225,7 @@ public static class AlbumService
             return Outcome<string>.Fail(Text.T("Albums.Error.Root"));
         }
 
-        var target = $"{MediaFormats.TrashFolder}/{DateTime.UtcNow:yyyyMMdd-HHmmss} {AlbumNames.FolderName(album.Path)}";
+        var target = $"{MediaFormats.TrashFolder}/{TrashService.Stamp()} {AlbumNames.FolderName(album.Path)}";
         try
         {
             await connections.Create(album.Storage).MoveAsync(album.Path, target, overwrite: false, ct);
@@ -236,6 +236,14 @@ public static class AlbumService
         }
 
         var below = album.Path + "/";
+
+        // every photo of it can be put back on its own
+        var inside = await db.Media.AsNoTracking().Where(m => m.StorageId == album.StorageId && (m.AlbumId == id || m.Path.StartsWith(below))).ToListAsync(ct);
+        foreach (var m in inside)
+        {
+            TrashService.Record(db, m, target + m.Path[album.Path.Length..], m.SidecarSize is not null);
+        }
+
         await db.Media.Where(m => m.StorageId == album.StorageId && (m.AlbumId == id || m.Path.StartsWith(below)))
             .ExecuteUpdateAsync(u => u.SetProperty(m => m.UpdateState, SoftEntity.Deleted).SetProperty(m => m.UpdateDate, DateTime.UtcNow), ct);
         await db.Albums.Where(a => a.StorageId == album.StorageId && (a.Id == id || a.Path.StartsWith(below)))
@@ -243,6 +251,182 @@ public static class AlbumService
         ActivityLog.Add(db, userId, "album", album.Name, "trash", storageId: album.StorageId, albumId: id);
         await db.SaveChangesAsync(ct);
         return Outcome<string>.Success(album.Name);
+    }
+
+    /// <summary>
+    /// An album path as an app sends it (<c>2024/2024.07.14 Sommer am See</c>), checked: relative, every part a name every file system takes, no folder a scan skips
+    /// (hidden, the trash, the NAS's own). Null when it is none of that.
+    /// </summary>
+    public static string? CleanPath(string? path)
+    {
+        string normalized;
+        try
+        {
+            normalized = PathGuard.Normalize((path ?? string.Empty).Trim().Replace('\\', '/'));
+        }
+        catch (StorageException)
+        {
+            return null;
+        }
+
+        var parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return parts.All(p => AlbumNames.Clean(p) == p && MediaFormats.IsScanned(p)) && normalized.Length <= 1000 ? string.Join('/', parts) : null;
+    }
+
+    /// <summary>The record of the album of a folder: the one there is, one deleted before (it comes back), or a new one.</summary>
+    internal static async Task<Album> EnsureRecordAsync(AppDbContext db, long storageId, string folder, CancellationToken ct)
+    {
+        var album = await db.Albums.IgnoreQueryFilters().Where(a => a.StorageId == storageId && a.Path == folder)
+            .OrderBy(a => a.UpdateState == SoftEntity.Deleted).ThenByDescending(a => a.Id).FirstOrDefaultAsync(ct);
+        if (album is null)
+        {
+            var name = folder.Length == 0
+                ? await db.Storages.Where(s => s.Id == storageId).Select(s => s.Name).FirstAsync(ct)
+                : AlbumNames.FolderName(folder);
+            var (date, title) = AlbumNames.Parse(name);
+            album = db.Albums.Add(new Album { StorageId = storageId, Path = folder, Name = name, Title = title, AlbumDate = date }).Entity;
+        }
+        else if (album.UpdateState == SoftEntity.Deleted)
+        {
+            album.UpdateState = SoftEntity.Updated;
+        }
+
+        await db.SaveChangesAsync(ct);
+        return album;
+    }
+
+    /// <summary>The album of a folder of a library (for the app API, which names albums by their path); null when there is none or the person may not see it.</summary>
+    public static async Task<(Album Album, AccessRole Role)?> FindByPathAsync(AppDbContext db, long userId, long storageId, string? path, CancellationToken ct = default)
+    {
+        if (CleanPath(path) is not { } folder || await StorageAccess.FindAsync(db, userId, storageId, ct: ct) is not { Storage.IsLibrary: true } found)
+        {
+            return null;
+        }
+
+        var album = await db.Albums.FirstOrDefaultAsync(a => a.StorageId == storageId && a.Path == folder, ct);
+        return album is null ? null : (album, found.Role);
+    }
+
+    /// <summary>Makes an album by its path (its folder and the folders above it); Conflict when it exists.</summary>
+    public static async Task<LibraryChange<Album>> CreateAtAsync(AppDbContext db, StorageConnections connections, long userId, long storageId, string? path, CancellationToken ct = default)
+    {
+        var found = await StorageAccess.FindAsync(db, userId, storageId, ct: ct);
+        if (found is not { Storage.IsLibrary: true })
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.NotFound);
+        }
+
+        if (found.Value.Role < AccessRole.Editor)
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
+        }
+
+        if (CleanPath(path) is not { Length: > 0 } folder)
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "path");
+        }
+
+        if (await db.Albums.AnyAsync(a => a.StorageId == storageId && a.Path == folder, ct))
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.Conflict, Text.T("Albums.Error.Exists"), "path");
+        }
+
+        try
+        {
+            await StorageFolders.EnsureAsync(connections.Create(found.Value.Storage), folder, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex), "path");
+        }
+
+        var album = await EnsureRecordAsync(db, storageId, folder, ct);
+        ActivityLog.Add(db, userId, "album", album.Name, "create", storageId: storageId, albumId: album.Id);
+        await db.SaveChangesAsync(ct);
+        return LibraryChange<Album>.Success(album);
+    }
+
+    /// <summary>Renames an album or moves it to another place of the library (its folder with everything in it); its photos keep their ids.</summary>
+    public static async Task<LibraryChange<Album>> RenameAtAsync(AppDbContext db, StorageConnections connections, long userId, long storageId, string? path, string? newPath,
+        CancellationToken ct = default)
+    {
+        if (await FindByPathAsync(db, userId, storageId, path, ct) is not { } found)
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.NotFound);
+        }
+
+        if (found.Role < AccessRole.Editor)
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
+        }
+
+        var album = found.Album;
+        if (album.Path.Length == 0)
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Root"), "path");
+        }
+
+        if (CleanPath(newPath) is not { Length: > 0 } target || target.StartsWith(album.Path + "/", StringComparison.Ordinal))
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "newPath");
+        }
+
+        if (target == album.Path)
+        {
+            return LibraryChange<Album>.Success(album);
+        }
+
+        var caseOnly = string.Equals(target, album.Path, StringComparison.OrdinalIgnoreCase);
+        if (!caseOnly && await db.Albums.AnyAsync(a => a.StorageId == storageId && a.Path == target, ct))
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.Conflict, Text.T("Albums.Error.Exists"), "newPath");
+        }
+
+        var storage = await db.Storages.AsNoTracking().FirstAsync(s => s.Id == storageId, ct);
+        var provider = connections.Create(storage);
+        try
+        {
+            if (!caseOnly && await provider.GetAsync(target, ct) is not null)
+            {
+                return LibraryChange<Album>.Fail(ChangeStatus.Conflict, Text.T("Albums.Error.Exists"), "newPath");
+            }
+
+            await StorageFolders.EnsureAsync(provider, AlbumNames.ParentOf(target), ct);
+            await provider.MoveAsync(album.Path, target, overwrite: false, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return LibraryChange<Album>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex), "newPath");
+        }
+
+        var old = album.Path;
+        await MovePathsAsync(db, storageId, old, target, ct);
+        var tracked = await db.Albums.FirstAsync(a => a.Id == album.Id, ct);
+        tracked.Path = target;
+        tracked.Name = AlbumNames.FolderName(target);
+        (tracked.AlbumDate, tracked.Title) = AlbumNames.Parse(tracked.Name);
+        ActivityLog.Add(db, userId, "album", tracked.Name, $"rename from {old}", storageId: storageId, albumId: album.Id);
+        await db.SaveChangesAsync(ct);
+        return LibraryChange<Album>.Success(tracked);
+    }
+
+    /// <summary>Moves an album with its photos into the trash of its storage (each photo can be put back).</summary>
+    public static async Task<LibraryChange<string>> TrashAtAsync(AppDbContext db, StorageConnections connections, long userId, long storageId, string? path, CancellationToken ct = default)
+    {
+        if (await FindByPathAsync(db, userId, storageId, path, ct) is not { } found)
+        {
+            return LibraryChange<string>.Fail(ChangeStatus.NotFound);
+        }
+
+        if (found.Role < AccessRole.Editor)
+        {
+            return LibraryChange<string>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
+        }
+
+        var outcome = await DeleteAsync(db, connections, userId, found.Album.Id, ct);
+        return outcome.Ok ? LibraryChange<string>.Success(outcome.Value!)
+            : outcome.NotAllowed ? LibraryChange<string>.Fail(ChangeStatus.NotFound)
+            : LibraryChange<string>.Fail(found.Album.Path.Length == 0 ? ChangeStatus.Invalid : ChangeStatus.Failed, outcome.Error, "path");
     }
 
     /// <summary>The paths of everything below a folder that moved (<c>old/…</c> becomes <c>new/…</c>): the albums and the photos.</summary>

@@ -17,7 +17,9 @@ person checks the names and MatPhoto copies or moves the files into folders. Not
 Part of the Mat family on **MatPlatform 2.4** (MatDesign `docs/APP-MODEL.md`): MatPhoto **consumes** `identity.oidc` (sign-in through **MatIdentity**) and
 `mail.smtp` (**MatSMTP**), both optional; it **contributes** the launcher Photos (quick actions Import, Albums, Explore, Favourites) and two admin widgets. **People**:
 faces are found and grouped into people on the server itself (YuNet + SFace of the OpenCV model zoo with ONNX Runtime, CPU only; off until an administrator switches
-it on). Other AI features are not part of it yet.
+it on). Other AI features are not part of it yet. **Apps**: the desktop app **ThixPhoto** works on MatPhoto libraries through the API for apps
+(`/api/apps/v1`, device sign-in, bearer tokens; contract: ThixPhoto's `docs/MATPHOTO-API.md`, notes in `docs/APP-API.md`). **Marks** (stars, pick/reject,
+colour, keywords, title, caption) and a non-destructive **development** live in the XMP sidecar beside each file and are shown, set and filtered in the web too.
 
 Stack: ASP.NET Core on **.NET 10**, C#, **Razor Pages**, EF Core + **PostgreSQL**, the **MatUi** toolkit of MatDesign (`wwwroot/matui`, release **0.12.0**,
 bundled from `origin/main`: never edit by hand), plain JavaScript ES modules without a build step. Magick.NET (ImageMagick), MetadataExtractor (EXIF/XMP/QuickTime),
@@ -32,6 +34,9 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   `LibraryDbTests`: scan, visibility, moves, album rename and trash, duplicates, lists, shared links (what a link shows, expiry, withdrawal), people (grouping, naming, joining, "not this person", forgetting). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: names, dates, places, scopes, the import suggestion, dHash,
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German.
   `StorageRemoteTests` run against real SFTP/SMB/FTP/WebDAV servers when `MATPHOTO_TEST_STORAGES` is set (see the class).
+  `AppApiTests`: every endpoint of the API for apps against its contract (MatPhoto in memory, answers read with the shapes and JSON options of ThixPhoto's
+  client), the sign-in of a device, 401/403/404, sidecars written and read by the scan, the trash, uploads, collections, the filter of the web.
+  `MarksTests`: the sidecar format (names of FORMAT.md, foreign properties kept, −1 = rejected, no DTD), the develop pipeline (turn, crop, straighten clockwise).
 - **Run / test the app: always rebuild the container** (`./scripts/redeploy.ps1`, `-Clean` for empty volumes). CSS, JS and cshtml are baked into the image.
 - **Sample photos:** `dotnet run --project tools/SampleData -- sample-data` (48 files with EXIF dates, GPS, cameras, screenshots, a duplicate, a panorama, an inbox).
   The local compose mounts `./sample-data` as `/storage/sample` (Administration → Storages → New → Local folder `/storage/sample`). `sample-data/` is not committed.
@@ -54,14 +59,20 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
 src/MatPhoto
   Program.cs                 composition root: services, cookie auth (+ MatIdentity), antiforgery header, razor conventions, rate limit, static files, endpoints
   Infrastructure.cs          HealthCheck (--healthcheck), Database.MigrateWithRetry, SecurityHeaders (CSP), MaintenanceService (InstanceService.CleanUpAsync every 6 h)
-  Data/                      Entities.cs (User, UserSession, Storage(+StorageAccess), Album, Media, MediaFavorite, Collection(+Item), Share, DuplicateDismissal,
-                             ImportSession/Group/Item, Activity, SystemSetting), AppDbContext.cs, Migrations/
+  Data/                      Entities.cs (User, UserSession, Storage(+StorageAccess), Album, Media (+ marks, Develop, DevelopHash, Revision), MediaFavorite,
+                             Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item, Activity,
+                             SystemSetting, TrashItem, AppToken, DeviceLink), AppDbContext.cs, Migrations/ (AppApi: the sequence LibraryRevision and its triggers)
+  Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, the change feed,
+                             collections, the upload), AppAccess (device sign-in, tokens, "Connected apps", AppTokenHandler: the bearer scheme, only for /api/apps/v1)
   Services/Storages/         the providers (like MatFile): IStorageProvider + Local/Smb/Sftp/Ftp/WebDav, PathGuard (every path), ConnectionPool, StorageConnections
                              (providers, secrets, reachability), StorageMonitor (check every 5 min), StorageAdmin (administrators: list, save with secrets encrypted – the administrator who adds a storage becomes its Editor –,
                              test, delete, access), StorageAccess (the role of a person; VisibleIdsAsync limits EVERY query of the library), StorageFolders, StorageErrors
   Services/Library/          THE business layer of the photos, static classes taking the AppDbContext and the person:
                              LibraryService (grids by MediaScope in month buckets, details, favourites, Explore, search), AlbumService (folders: list, create, rename,
-                             trash), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar, dismiss), MediaActions (trash), ImportService (sessions, uploads,
+                             trash; by path for the apps), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar,
+                             dismiss), MediaActions (trash, move), TrashService (recorded trash: list, restore, empty), MarkService (marks and development: sidecar first,
+                             then the record; the scan's sync of sidecars), Marks (PhotoMarks, DevelopSettings, MarkFilter), XmpSidecar (FORMAT.md of ThixPhoto),
+                             DevelopEngine (ThixPhoto's develop pipeline on Magick pixels), DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads,
                              Suggest, decisions), ActivityLog; the machinery: LibraryScanner (hosted: sync of the storages), MediaIndexer (hash, metadata, thumbnails;
                              large remote videos as head + tail), ImageRenderer (Magick.NET, dHash; a RAW is read by its format: the embedded camera JPEG turned by the EXIF orientation, LibRaw develops only when there is none), VideoTools (ffprobe/ffmpeg), MetadataReader (MetadataExtractor,
                              dates from names), GeoPlaces (offline towns), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),
@@ -80,9 +91,9 @@ src/MatPhoto
   Platform/                  MatPhotoPlatform (tiles, settings, actions scanAll/checkStorages/cleanUp, launcher, widgets, health), MatPhotoIdentityUsers
   Controls/                  ONE code base per control: <md-field>, <md-buttons>, <md-table>, <md-tabs>/<md-tab>
   Pages/                     Photos (timeline), Explore (+View?scope=), People (Index, View/{id} with "who is this?", Edit/{id}), Albums (Index, View/{id}, Edit), Lists (Index, View/{id}, Edit), Shares (Index, Edit: the links of the person), Link (`/s/{token}`, anonymous, `_LayoutShare`), Favorites, Search,
-                             Duplicates, Import (Index, Review/{token}, History), Account, Admin (Users, Storages: Edit/Access, Scans, System with tabs, Connections,
+                             Duplicates, Import (Index, Review/{token}, History), Account (+ Apps: "Verbundene Apps", Apps/Link: the code of a device), Admin (Users, Storages: Edit/Access, Scans, System with tabs, Connections,
                              Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _GridZoom
-  wwwroot/js/                photos.js (grid: buckets, justified rows, virtualisation, selection, viewer with preload/swipe/zoom/slideshow), import.js (uploads, the viewer of the review page,
+  wwwroot/js/                photos.js (grid: buckets, justified rows, virtualisation, selection, the filter by marks, viewer with preload/swipe/zoom/slideshow and the marks), import.js (uploads, the viewer of the review page,
                              folders, progress), scans.js, util.js, offline.js, pwa.js; sw.js (shell cache, thumbnails cache-first, grids network-first)
   wwwroot/css/app.css        accent + the styles of the app (prefix md-)
   Resources/Geo/             cities.tsv.gz + countries.tsv (GeoNames, CC BY 4.0: towns of 15,000 people or more)
@@ -106,6 +117,16 @@ bytes) and sees the album or list through the eyes of the person who made it (`L
 A photo outside of it answers 404 (`ShareService.FileAsync`, the video of a Live Photo of it included). The visitor's viewer shows no place, folder, album, people,
 lists or favourites; originals of photos and every download only with `AllowDownload` (a video always plays). The endpoints keep an open link 30 s in memory
 (`LibraryEndpoints.ForgetShare` after a change); the page counts visits (not those of the person who made it), sends `noindex` and no referrer.
+
+**Apps**: `/api/apps/v1` takes only the bearer token of `AppTokenHandler` (`mpa_…`, its SHA-256 in `AppToken`), never the cookie; the token never opens a page.
+Its errors are JSON `{ message, field }` in German (the status pages stay out). A device signs in with a code the person allows on `/Account/Apps/Link`.
+**Marks and development**: the XMP sidecar `IMG.JPG.xmp` is the truth (property names of ThixPhoto's FORMAT.md, foreign properties kept, written atomically;
+Lightroom's `IMG.xmp` read when there is no own one); `MarkService` writes it first, then the copy on `Media`; the scan reads sidecars that changed; a sidecar moves
+with its file. Setting marks needs Editor. A developed photo has `Media.DevelopHash` (the key of its developed tile/preview in the cache, made on demand by
+`DevelopRenderer`); the web asks `?v=<DevelopHash>` and gets it developed, an address with the content hash still gives the picture as it is. **Change feed**:
+`Revision` of `Media`/`Album`/`Collection` is set by triggers from the sequence `LibraryRevision` (only for what an app shows); never write it from code.
+**Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API is the only delete
+for good, of recorded items only.
 
 **Library**: a scan lists, adds new files at once (`ThumbState.Pending`, resumable), then indexes new/changed/pending files newest first (3 at a time); a new path with
 the hash and size of a vanished record takes that record (favourites and lists survive moves). Live Photos: photo + video ≤ 5 s of the same name. Folders a NAS keeps

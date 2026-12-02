@@ -39,21 +39,39 @@ public static class ImageRenderer
     /// <param name="orientation">The EXIF orientation of the file (1 to 8): a camera RAW keeps it beside its embedded preview, not in it.</param>
     public static RenderedImage Render(byte[] data, string extension, int thumbHeight, int previewSize, int quality, int orientation = 1)
     {
+        using var image = Decode(data, extension, previewSize * 2, orientation, out var stored, out var animated);
+        return Finish(image, thumbHeight, previewSize, quality, stored, animated);
+    }
+
+    /// <summary>
+    /// Reads a picture as it is shown: the first frame, turned as the camera says. A JPEG is decoded at about <paramref name="decodeSize"/> (0 = its full size), a RAW
+    /// from the picture the camera embedded. <paramref name="stored"/> is the size of the original when it was decoded smaller.
+    /// </summary>
+    public static MagickImage Decode(byte[] data, string extension, int decodeSize, int orientation, out (uint Width, uint Height)? stored, out bool animated)
+    {
         var ext = extension.ToLowerInvariant();
+        animated = false;
         if (RawFormats.TryGetValue(ext, out var raw))
         {
-            using var picture = ReadRaw(data, raw, previewSize, orientation, out var size);
-            return Finish(picture, thumbHeight, previewSize, quality, size, animated: false);
+            return ReadRaw(data, raw, decodeSize <= 0 ? 4096 : decodeSize / 2, orientation, out stored);
         }
 
         var settings = new MagickReadSettings { FrameIndex = 0, FrameCount = 1 };
+        stored = null;
         if (ext is ".jpg" or ".jpeg" or ".jpe")
         {
-            // the decoder of JPEG can skip detail it will throw away: decode at about twice the size of the preview
-            settings.SetDefines(new ImageMagick.Formats.JpegReadDefines { Size = new MagickGeometry((uint)previewSize * 2, (uint)previewSize * 2) });
+            // the original size of a JPEG decoded smaller: the decoder tells it before scaling
+            var info = new MagickImageInfo(data);
+            stored = (info.Width, info.Height);
+
+            // the decoder of JPEG can skip detail it will throw away: decode at about twice the size of the preview – only smaller, never larger (libjpeg-turbo
+            // also scales up to meet a size)
+            if (decodeSize > 0 && decodeSize < Math.Max(info.Width, info.Height))
+            {
+                settings.SetDefines(new ImageMagick.Formats.JpegReadDefines { Size = new MagickGeometry((uint)decodeSize, (uint)decodeSize) });
+            }
         }
 
-        var animated = false;
         if (ext is ".gif" or ".webp")
         {
             using var frames = new MagickImageCollection();
@@ -61,18 +79,41 @@ public static class ImageRenderer
             animated = frames.Count > 1;
         }
 
-        using var image = new MagickImage(data, settings);
+        var image = new MagickImage(data, settings);
         image.AutoOrient();
 
-        // the original size of a JPEG decoded smaller: the decoder told it before scaling
-        (uint Width, uint Height)? stored = null;
-        if (ext is ".jpg" or ".jpeg" or ".jpe")
+        return image;
+    }
+
+    /// <summary>A picture made ready to be shown: sRGB, on white, without metadata (no position in a thumbnail).</summary>
+    public static void Normalize(MagickImage image)
+    {
+        if (image.GetColorProfile() is not null)
         {
-            var info = new MagickImageInfo(data);
-            stored = (info.Width, info.Height);
+            image.TransformColorSpace(ColorProfiles.SRGB);
         }
 
-        return Finish(image, thumbHeight, previewSize, quality, stored, animated);
+        if (image.HasAlpha)
+        {
+            image.BackgroundColor = MagickColors.White;
+            image.Alpha(AlphaAction.Remove);
+        }
+
+        image.Strip();
+    }
+
+    /// <summary>Runs <paramref name="work"/> while at most two pictures are decoded at once (memory).</summary>
+    public static async Task<T> GatedAsync<T>(Func<T> work, CancellationToken ct)
+    {
+        await Gate.WaitAsync(ct);
+        try
+        {
+            return work();
+        }
+        finally
+        {
+            Gate.Release();
+        }
     }
 
     /// <summary>
@@ -142,18 +183,7 @@ public static class ImageRenderer
     /// <summary>The common end: sRGB, onto white, without metadata, the preview and the tile as JPEG, the picture hash. <paramref name="stored"/>: the size of the original when the picture was decoded smaller.</summary>
     private static RenderedImage Finish(MagickImage image, int thumbHeight, int previewSize, int quality, (uint Width, uint Height)? stored, bool animated)
     {
-        if (image.GetColorProfile() is not null)
-        {
-            image.TransformColorSpace(ColorProfiles.SRGB);
-        }
-
-        if (image.HasAlpha)
-        {
-            image.BackgroundColor = MagickColors.White;
-            image.Alpha(AlphaAction.Remove);
-        }
-
-        image.Strip();
+        Normalize(image);
         var width = (int)image.Width;
         var height = (int)image.Height;
         if (stored is { } original && original.Width > 0 && original.Height > 0)
@@ -209,7 +239,19 @@ public static class ImageRenderer
     /// <summary>The number of bits two picture hashes differ in (0 = the same picture).</summary>
     public static int Distance(long a, long b) => System.Numerics.BitOperations.PopCount(unchecked((ulong)(a ^ b)));
 
-    private static byte[] Jpeg(IMagickImage<byte> image, int quality)
+    /// <summary>The tile and the preview of a picture that is ready (developed): the preview at most <paramref name="previewSize"/>, the tile <paramref name="thumbHeight"/> high.</summary>
+    public static (byte[] Thumb, byte[] Preview) Renditions(MagickImage image, int thumbHeight, int previewSize, int quality)
+    {
+        using var preview = image.Clone();
+        preview.Resize(new MagickGeometry((uint)previewSize, (uint)previewSize) { Greater = true });
+        var previewBytes = Jpeg(preview, quality);
+        using var thumb = preview.Clone();
+        thumb.Resize(new MagickGeometry((uint)thumbHeight * 4, (uint)thumbHeight) { Greater = true });
+        thumb.Sharpen(0, 0.5);
+        return (Jpeg(thumb, quality), previewBytes);
+    }
+
+    public static byte[] Jpeg(IMagickImage<byte> image, int quality)
     {
         image.Quality = (uint)quality;
         image.Settings.Interlace = Interlace.Plane;

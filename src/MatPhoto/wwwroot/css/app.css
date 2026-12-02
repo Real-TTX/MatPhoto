@@ -389,3 +389,53 @@ a.md-viewer__person-main:hover { background: var(--mat-surface-2); }
   .md-share-link__row { flex-wrap: wrap; }
   .md-share-link__row .mat-input { flex-basis: 100%; }
 }
+
+/* ---- The marks (stars, flag, colour, keywords: the XMP sidecar beside the file, as ThixPhoto and Lightroom write it) ------------- */
+.md-label { display: inline-block; width: 12px; height: 12px; flex: none; border-radius: 50%; border: 1px solid rgba(0, 0, 0, .25); background: var(--md-label); }
+.md-label--red { --md-label: #e5484d; }
+.md-label--yellow { --md-label: #f5c518; }
+.md-label--green { --md-label: #30a46c; }
+.md-label--blue { --md-label: #3e7bfa; }
+.md-label--purple { --md-label: #8e4ec6; }
+.md-tile__marks { position: absolute; right: 6px; bottom: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 999px; background: rgba(0, 0, 0, .55); color: #fff; font-size: 11px; line-height: 1.2; pointer-events: none; }
+.md-tile__marks .md-label { width: 10px; height: 10px; border-color: rgba(255, 255, 255, .7); }
+.md-tile__flag .mat-icon { width: 12px; height: 12px; }
+.md-tile__stars { color: #ffd54a; letter-spacing: -1px; }
+.md-tile.is-rejected img { opacity: .4; }
+
+/* the filter above a grid */
+.md-gridfilter { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--mat-space-2); margin-bottom: var(--mat-space-3); color: var(--mat-text-muted); }
+.md-gridfilter .mat-select { width: auto; min-width: 9rem; }
+
+/* the marks in the info of the viewer */
+.md-marks { display: flex; flex-direction: column; gap: var(--mat-space-3); margin: 0 0 var(--mat-space-5); padding-bottom: var(--mat-space-4); border-bottom: 1px solid var(--mat-border); }
+.md-marks__row { display: flex; align-items: center; justify-content: space-between; gap: var(--mat-space-3); }
+.md-marks__stars, .md-marks__flags, .md-marks__labels { display: flex; align-items: center; gap: 2px; }
+.md-marks__labels { gap: var(--mat-space-2); }
+.md-star, .md-flag { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: var(--mat-radius); background: transparent; color: var(--mat-text-muted); cursor: pointer; }
+.md-star .mat-icon, .md-flag .mat-icon { width: 20px; height: 20px; }
+.md-star.is-on { color: #e0a800; }
+.md-star.is-on .mat-icon { fill: currentColor; }
+.md-flag--pick.is-on { color: var(--mat-success, #30a46c); }
+.md-flag--reject.is-on { color: var(--mat-danger, #e5484d); }
+.md-star:hover:not(:disabled), .md-flag:hover:not(:disabled) { background: var(--mat-surface-2); }
+.md-star:disabled, .md-flag:disabled { cursor: default; }
+.md-marks__labels .md-label { width: 22px; height: 22px; padding: 0; cursor: pointer; }
+.md-marks__labels .md-label:disabled { cursor: default; opacity: .35; }
+.md-marks__labels .md-label.is-on { opacity: 1; outline: 2px solid var(--mat-text); outline-offset: 2px; }
+.md-marks__labels .md-label:focus-visible, .md-star:focus-visible, .md-flag:focus-visible { outline: 3px solid var(--mat-accent); outline-offset: 2px; }
+.md-marks__title { font-weight: 600; }
+.md-marks__text { margin: 0; white-space: pre-line; }
+.md-marks__caption { width: 100%; resize: vertical; }
+.md-marks__kw { display: flex; flex-direction: column; gap: var(--mat-space-2); }
+.md-marks__add { display: flex; gap: var(--mat-space-1); }
+.md-marks__add .mat-input { flex: 1; min-width: 0; }
+
+/* the dialog "Mark" of the selection */
+.md-marks-dialog { display: flex; flex-direction: column; gap: var(--mat-space-4); }
+.md-markrow__title { margin: 0 0 var(--mat-space-2); font-size: var(--mat-fs-sm); color: var(--mat-text-muted); }
+.md-markrow__buttons { display: flex; flex-wrap: wrap; gap: var(--mat-space-2); }
+.md-markrow__buttons .md-label { width: 12px; height: 12px; }
+
+/* the code of a device that signs in (Connected apps) */
+.md-device-code { margin: 0 0 var(--mat-space-4); font-family: var(--mat-font-mono, ui-monospace, monospace); font-size: 2rem; font-weight: 700; letter-spacing: .15em; text-align: center; }

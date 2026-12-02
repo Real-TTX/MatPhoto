@@ -60,7 +60,7 @@ builder.Services.AddStorages();
 builder.Services.AddLibrary();
 
 // The Mat platform contract (MatDesign docs/PLATFORM.md, contract 2): /api, /api/health, /api/state, /api/configure, /api/actions with MAT_API_KEY or a token of
-// MatIdentity, the bindings of what MatPhoto consumes (identity.oidc, mail.smtp; shown in Administration → Connections) and the contributions to a shell. The
+// MatIdentity, the bindings of what MatPhoto consumes (identity.oidc, mail.smtp; shown in Administration â†’ Connections) and the contributions to a shell. The
 // package MatPlatform (a copy in MatPlatform/) serves the endpoints; MatPhotoPlatform describes MatPhoto and supplies the values through the services.
 // MAT_PUBLIC_URL fixes the public address.
 var publicUrl = MatPlatformSettings.From(builder.Configuration, MatPhotoPlatform.AppId).AppPublicUrl;
@@ -111,6 +111,9 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         };
     })
 
+    // The API for apps (ThixPhoto): a bearer token of a connected device, only for /api/apps/v1 (never the pages).
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, MatPhoto.Services.Apps.AppTokenHandler>(MatPhoto.Services.Apps.AppTokenHandler.SchemeName, null)
+
     // Sign-in through MatIdentity, only when MATIDENTITY_AUTHORITY is set (nothing changes without it); with it also the back-channel logout.
     .AddMatIdentitySignIn<MatPhotoIdentityUsers>(platform, o =>
     {
@@ -146,6 +149,11 @@ builder.Services.AddRateLimiter(o =>
     o.AddPolicy("signin", http => RateLimitPartition.GetFixedWindowLimiter(
         http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+
+    // the sign-in of a device: a start and a poll every five seconds, with room for a few devices behind one address
+    o.AddPolicy("device", http => RateLimitPartition.GetFixedWindowLimiter(
+        http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
 
 builder.Services.Configure<ForwardedHeadersOptions>(o =>
@@ -192,6 +200,13 @@ app.UseRouting();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseRequestLocalization();
+
+// the API for apps speaks German (the language of ThixPhoto), whatever the device sends
+app.UseWhen(http => http.Request.Path.StartsWithSegments(MatPhoto.Services.Apps.AppApiEndpoints.Prefix), branch => branch.Use((http, next) =>
+{
+    CultureInfo.CurrentUICulture = Languages.UiCulture("de");
+    return next(http);
+}));
 app.UseAuthorization();
 
 // The language switch (EN / DE): the cookie for the pages without an account, and the account of a signed-in person.
@@ -214,6 +229,7 @@ app.MapPost("/language", async (HttpContext http, CurrentUser me, AppDbContext d
 app.MapGet("/health", async (AppDbContext db) => await db.Database.CanConnectAsync() ? Results.Ok("ok") : Results.StatusCode(503)).AllowAnonymous();
 
 app.MapLibraryEndpoints();
+MatPhoto.Services.Apps.AppApiEndpoints.MapAppApi(app);
 app.MapMatPlatform();
 app.MapRazorPages();
 

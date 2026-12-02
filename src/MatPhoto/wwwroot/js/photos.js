@@ -20,6 +20,25 @@ const previewUrl = item => `${base}/media/${item.i}/preview?v=${item.k}`;
 const originalUrl = id => `${base}/media/${id}/original`;
 const lang = () => document.documentElement.lang || 'en';
 
+// the marks of a photo (written into the XMP sidecar beside the file): the colours and flags as the server numbers them on a tile (c, p)
+const LABELS = ['none', 'red', 'yellow', 'green', 'blue', 'purple'];
+const FLAGS = ['none', 'pick', 'reject'];
+
+/** The filter of a grid as the address keeps it (?r=3&flag=pick&label=red): at least so many stars, a flag, a colour. */
+function readFilter() {
+  const q = new URLSearchParams(location.search);
+  return { r: q.get('r') || '', flag: q.get('flag') || '', label: q.get('label') || '' };
+}
+
+/** The marks on a tile: the colour, the flag, the stars. */
+function tileMarks(item) {
+  if (!item.r && !item.p && !item.c) return null;
+  return el('span', { class: 'md-tile__marks' },
+    item.c ? el('span', { class: `md-label md-label--${LABELS[item.c]}`, title: t('Grid.Label.' + LABELS[item.c]) }) : null,
+    item.p ? el('span', { class: 'md-tile__flag', title: item.p === 1 ? t('Grid.Picked') : t('Grid.Rejected') }, icon(item.p === 1 ? 'check-circle' : 'x-circle')) : null,
+    item.r ? el('span', { class: 'md-tile__stars', 'aria-label': t('Grid.Stars', item.r), text: '★'.repeat(item.r) }) : null);
+}
+
 function duration(ms) {
   const s = Math.round(ms / 1000);
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
@@ -73,9 +92,64 @@ class PhotoGrid {
     this.size = localStorage.getItem(sizeKey) || 'm';
     this.viewer = null;
     this.frame = 0;
+    this.filter = this.share ? { r: '', flag: '', label: '' } : readFilter();
     this.selectionBar = new SelectionBar(this, root.querySelector('[data-selbar]'));
+    if (!this.share) this.filterBar();
     this.wire();
     this.start();
+  }
+
+  /** The part of the address of /live/timeline and /live/items that filters by the marks. */
+  get filterQuery() {
+    const f = this.filter;
+    return (f.r ? `&r=${encodeURIComponent(f.r)}` : '') + (f.flag ? `&flag=${encodeURIComponent(f.flag)}` : '') + (f.label ? `&label=${encodeURIComponent(f.label)}` : '');
+  }
+
+  /** The filter above the grid: stars, flag, colour (kept in the address, so a link and the back button keep it). */
+  filterBar() {
+    const select = (name, label, options) => {
+      const s = el('select', { class: 'mat-select mat-select--sm', name, 'aria-label': label, title: label }, options.map(([value, text]) => el('option', { value, text })));
+      s.value = this.filter[name];
+      s.addEventListener('change', () => this.setFilter({ ...this.filter, [name]: s.value }));
+      return s;
+    };
+    const bar = el('div', { class: 'md-gridfilter', role: 'group', 'aria-label': t('Grid.Filter') }, icon('filter'),
+      select('r', t('Grid.Rating'), [['', t('Grid.AnyRating')], ...[1, 2, 3, 4, 5].map(n => [String(n), '★'.repeat(n) + (n < 5 ? ' ' + t('Grid.OrMore') : '')])]),
+      select('flag', t('Grid.Flag'), [['', t('Grid.AnyFlag')], ['pick', t('Grid.Picked')], ['reject', t('Grid.Rejected')], ['none', t('Grid.Unflagged')]]),
+      select('label', t('Grid.Label'), [['', t('Grid.AnyLabel')], ...LABELS.slice(1).map(l => [l, t('Grid.Label.' + l)]), ['none', t('Grid.NoLabel')]]));
+    this.status.before(bar);
+  }
+
+  /** Shows the grid with another filter: the months are read again. */
+  async setFilter(filter) {
+    this.filter = filter;
+    const url = new URL(location.href);
+    for (const key of ['r', 'flag', 'label']) {
+      if (filter[key]) url.searchParams.set(key, filter[key]); else url.searchParams.delete(key);
+    }
+    history.replaceState(history.state, '', url);
+    for (const s of this.sections) s.node?.remove();
+    this.sections = [];
+    this.selected.clear();
+    this.selectionBar.update();
+    this.root.querySelector('[data-grid-empty]').hidden = true;
+    this.root.querySelector('[data-grid-scrubber]')?.setAttribute('hidden', '');
+    this.status.replaceChildren(el('span', { class: 'mat-spinner mat-spinner--sm', 'aria-hidden': 'true' }), el('span', { text: t('Grid.Loading') }));
+    this.status.hidden = false;
+    this.measure();
+    await this.start();
+  }
+
+  /** Changes the marks of photos in the grid (after the viewer or the selection set them). */
+  setMarks(ids, change) {
+    const set = new Set(ids);
+    for (const item of this.flat()) {
+      if (!set.has(item.i)) continue;
+      if (change.rating !== undefined) item.r = change.rating;
+      if (change.flag !== undefined) item.p = Math.max(0, FLAGS.indexOf(change.flag));
+      if (change.label !== undefined) item.c = Math.max(0, LABELS.indexOf(change.label));
+    }
+    this.redraw();
   }
 
   get target() {
@@ -85,9 +159,15 @@ class PhotoGrid {
 
   async start() {
     try {
-      const data = await request('GET', `${base}/live/timeline?scope=${encodeURIComponent(this.scope)}`);
+      const data = await request('GET', `${base}/live/timeline?scope=${encodeURIComponent(this.scope)}${this.filterQuery}`);
       this.status.hidden = true;
       if (!data.buckets.length) {
+        if (this.filterQuery) {
+          // nothing matches the filter: say so (the empty state speaks of a library without photos)
+          this.status.replaceChildren(icon('filter'), el('span', { text: t('Grid.NoMatch') }));
+          this.status.hidden = false;
+          return;
+        }
         this.root.querySelector('[data-grid-empty]').hidden = false;
         return;
       }
@@ -277,7 +357,7 @@ class PhotoGrid {
       const items = [];
       try {
         while (items.length < s.count) {
-          const data = await request('GET', `${base}/live/items?scope=${encodeURIComponent(this.scope)}&bucket=${s.key}&offset=${items.length}&limit=1000`);
+          const data = await request('GET', `${base}/live/items?scope=${encodeURIComponent(this.scope)}&bucket=${s.key}&offset=${items.length}&limit=1000${this.filterQuery}`);
           items.push(...data.items);
           if (data.items.length < 1000) break;
         }
@@ -326,12 +406,13 @@ class PhotoGrid {
     const item = b.item;
     const on = this.selected.has(item.i);
     const label = (item.v ? t('Grid.Video') : t('Grid.Photo')) + ', ' + new Date(item.d).toLocaleString(lang(), { dateStyle: 'medium', timeStyle: 'short' });
-    const node = el('a', { class: 'md-tile' + (on ? ' is-selected' : '') + (item.t ? '' : ' is-missing'), href: `#m${item.i}`, role: 'listitem', draggable: 'false', 'aria-label': label, dataset: { id: item.i } },
+    const node = el('a', { class: 'md-tile' + (on ? ' is-selected' : '') + (item.t ? '' : ' is-missing') + (item.p === 2 ? ' is-rejected' : ''), href: `#m${item.i}`, role: 'listitem', draggable: 'false', 'aria-label': label, dataset: { id: item.i } },
       item.t ? el('img', { src: thumbUrl(item), alt: '', loading: 'lazy', decoding: 'async', draggable: 'false' }) : icon(item.v ? 'video' : 'image', 'md-tile__placeholder'),
       this.share ? null : el('span', { class: 'md-tile__check', role: 'button', tabindex: '-1', 'aria-pressed': on ? 'true' : 'false', 'aria-label': t('Grid.Select'), dataset: { tileCheck: '1' } }, icon('check')),
       item.v ? el('span', { class: 'md-tile__badge' }, icon('play'), el('span', { text: duration(item.v) })) : null,
       item.l ? el('span', { class: 'md-tile__badge md-tile__badge--live', title: 'Live' }, icon('live')) : null,
-      item.f ? el('span', { class: 'md-tile__fav', 'aria-label': t('Grid.IsFavorite') }, icon('heart')) : null);
+      item.f ? el('span', { class: 'md-tile__fav', 'aria-label': t('Grid.IsFavorite') }, icon('heart')) : null,
+      this.share ? null : tileMarks(item));
     node.style.left = b.x + 'px';
     node.style.top = b.y + 'px';
     node.style.width = b.w + 'px';
@@ -485,6 +566,8 @@ class SelectionBar {
         toast(allFavorites ? t('Grid.Unfavorited', ids.length) : t('Grid.Favorited', ids.length), 'success');
       } else if (action === 'list') {
         if (await addToList(ids)) this.grid.clearSelection();
+      } else if (action === 'marks') {
+        await markDialog(this.grid, ids);
       } else if (action === 'unlist') {
         const data = await request('POST', `/live/lists/${this.grid.listId}/remove`, { ids });
         toast(data.message, 'success');
@@ -566,6 +649,65 @@ export async function addToList(ids) {
   });
 }
 
+/**
+ * The dialog "Rate" of the selection: stars, a flag, a colour and a keyword for every selected photo at once (each click is saved; photos the person may only look
+ * at stay as they are).
+ */
+function markDialog(grid, ids) {
+  return new Promise(resolve => {
+    const send = async change => {
+      try {
+        const data = await request('POST', '/live/media/marks', { ids, ...change });
+        toast(data.message, data.refused || data.errors?.length ? 'warning' : 'success');
+        if (data.errors?.length) window.MatUi.alert(data.errors.join('\n'), { title: t('Grid.MarksErrors') });
+        if (data.refused || data.errors?.length) grid.setFilter(grid.filter); // read again what really changed
+        else grid.setMarks(ids, change);
+      } catch (e) {
+        toast(e.body?.error || t('Grid.Failed'), 'danger');
+      }
+    };
+    const row = (title, buttons) => el('div', { class: 'md-markrow' }, el('h3', { class: 'md-markrow__title', text: title }), el('div', { class: 'md-markrow__buttons' }, buttons));
+    const keyword = el('input', { class: 'mat-input', id: 'md-sel-keyword', name: 'keyword', autocomplete: 'off', maxlength: '200', list: 'md-keywords-sel', placeholder: t('Viewer.AddKeyword') });
+    const keywords = el('datalist', { id: 'md-keywords-sel' });
+    keyword.addEventListener('focus', () => fillKeywords(keywords), { once: true });
+    const dialog = el('dialog', { class: 'mat-dialog mat-dialog--sm', 'aria-labelledby': 'md-marks-t' },
+      el('div', { class: 'mat-dialog__head' }, icon('star'), el('h2', { class: 'mat-dialog__title', id: 'md-marks-t', text: t('Grid.MarksTitle', ids.length) }),
+        el('button', { type: 'button', class: 'mat-btn mat-btn--ghost mat-btn--icon mat-dialog__close', 'data-dialog-close': '', 'aria-label': t('Common.Close') }, icon('x'))),
+      el('div', { class: 'mat-dialog__body md-marks-dialog' },
+        row(t('Grid.Rating'), [0, 1, 2, 3, 4, 5].map(n => el('button', { type: 'button', class: 'mat-btn mat-btn--secondary mat-btn--sm', onclick: () => send({ rating: n }),
+          text: n === 0 ? t('Grid.NoStars') : '★'.repeat(n) }))),
+        row(t('Grid.Flag'), [['pick', 'check-circle', t('Grid.Picked')], ['reject', 'x-circle', t('Grid.Rejected')], ['none', 'minus', t('Grid.Unflagged')]].map(([flag, ico, text]) =>
+          el('button', { type: 'button', class: 'mat-btn mat-btn--secondary mat-btn--sm', onclick: () => send({ flag }) }, icon(ico), el('span', { text })))),
+        row(t('Grid.Label'), LABELS.map(label => el('button', { type: 'button', class: 'mat-btn mat-btn--secondary mat-btn--sm', onclick: () => send({ label }) },
+          label === 'none' ? icon('minus') : el('span', { class: `md-label md-label--${label}` }), el('span', { text: label === 'none' ? t('Grid.NoLabel') : t('Grid.Label.' + label) })))),
+        el('form', { class: 'md-newlist', dataset: { addKeyword: '1' } },
+          el('div', { class: 'mat-field' }, el('label', { class: 'mat-label', for: 'md-sel-keyword', text: t('Viewer.Keywords') }), el('div', { class: 'mat-row' }, keyword, keywords,
+            el('button', { type: 'submit', class: 'mat-btn mat-btn--secondary' }, icon('tag'), el('span', { text: t('Viewer.Add') })))))),
+      el('div', { class: 'mat-dialog__foot' }, el('div', { class: 'mat-btn-row mat-btn-row--plain' },
+        el('button', { type: 'button', class: 'mat-btn mat-btn--primary', 'data-dialog-close': '', text: t('Common.Close') }))));
+    dialog.querySelector('[data-add-keyword]').addEventListener('submit', async e => {
+      e.preventDefault();
+      const value = keyword.value.trim();
+      if (!value) { keyword.focus(); return; }
+      await send({ keyword: value });
+      keyword.value = '';
+    });
+    dialog.addEventListener('close', () => { resolve(); setTimeout(() => dialog.remove(), 0); });
+    document.body.append(dialog);
+    window.MatUi.refresh?.(dialog);
+    window.MatUi.dialog.open(dialog);
+  });
+}
+
+/** The keywords there are, as suggestions of a field (read once per page). */
+let knownKeywords = null;
+async function fillKeywords(datalist) {
+  if (!knownKeywords) {
+    try { knownKeywords = (await request('GET', '/live/keywords')).keywords; } catch { knownKeywords = []; }
+  }
+  datalist.replaceChildren(...knownKeywords.map(k => el('option', { value: k })));
+}
+
 // ---- the viewer -----------------------------------------------------------------------------------------------------------
 
 class Viewer {
@@ -589,6 +731,7 @@ class Viewer {
     this.favButton = button('favorite', t('Viewer.Favorite'), 'heart', { 'aria-pressed': 'false' });
     this.infoButton = button('info', t('Viewer.Info'), 'info', { 'aria-pressed': 'false' });
     this.trashButton = button('trash', t('Grid.Trash'), 'trash');
+    this.editedButton = button('edited', t('Viewer.DownloadEdited'), 'sliders', { hidden: true });
     this.liveButton = el('button', { type: 'button', class: 'md-viewer__live', dataset: { v: 'live' }, hidden: true }, icon('live'), el('span', { text: 'LIVE' }));
     this.stage = el('div', { class: 'md-viewer__stage' });
     this.info = el('aside', { class: 'md-viewer__info', 'aria-label': t('Viewer.Info'), hidden: true });
@@ -606,6 +749,7 @@ class Viewer {
           share ? null : this.favButton,
           share ? null : button('list', t('Grid.AddToList'), 'list-plus'),
           this.grid.canDownload ? button('download', t('Viewer.Download'), 'download') : null,
+          share ? null : this.editedButton,
           share ? null : this.trashButton,
           this.infoButton)),
       el('div', { class: 'md-viewer__body' }, this.stage, this.prev, this.next, this.info));
@@ -716,8 +860,10 @@ class Viewer {
     this.favButton.setAttribute('aria-pressed', d.favorite ? 'true' : 'false');
     this.favButton.classList.toggle('is-on', d.favorite);
     this.trashButton.hidden = !d.canEdit;
+    this.editedButton.hidden = !d.developed;
     this.info.replaceChildren(...[
       el('h2', { class: 'md-viewer__info-title', text: t('Viewer.Info') }),
+      this.marksSection(d),
       this.peopleSection(d),
       el('ul', { class: 'md-facts' }, d.rows.map(r => el('li', { class: 'md-fact' },
         icon(r.icon),
@@ -726,6 +872,73 @@ class Viewer {
           el('small', { class: 'md-fact__label', text: r.secondary || r.label }))))),
       d.lists.length ? el('div', { class: 'md-viewer__lists' }, el('h3', { text: t('Lists.Title') }),
         el('div', { class: 'mat-chips' }, d.lists.map(l => el('a', { class: 'mat-chip', href: `/Lists/View/${l.id}` }, el('span', { class: 'mat-chip__text', text: l.name }))))) : null].filter(Boolean));
+  }
+
+  /**
+   * The marks of the photo (the XMP sidecar beside the file, the same as ThixPhoto and Lightroom read): stars, pick or reject, a colour, keywords, title and caption.
+   * An Editor of the storage sets them here (and with the keys 0–5, P, X, U, 6–9); everybody else sees them.
+   */
+  marksSection(d) {
+    const m = d.marks;
+    if (!m) return null;
+    const edit = d.canEdit;
+    const any = m.rating || m.flag !== 'none' || m.label !== 'none' || m.keywords.length || m.title || m.caption;
+    if (!edit && !any) return null;
+    const stars = el('div', { class: 'md-marks__stars', role: 'group', 'aria-label': t('Grid.Rating') }, [1, 2, 3, 4, 5].map(n =>
+      el('button', { type: 'button', class: 'md-star' + (n <= m.rating ? ' is-on' : ''), disabled: !edit, 'aria-label': t('Grid.Stars', n), 'aria-pressed': n === m.rating ? 'true' : 'false',
+        onclick: () => this.setMarks({ rating: m.rating === n ? 0 : n }) }, icon('star'))));
+    const flag = (name, ico, label) => el('button', { type: 'button', class: 'md-flag md-flag--' + name + (m.flag === name ? ' is-on' : ''), disabled: !edit, 'aria-label': label, title: label,
+      'aria-pressed': m.flag === name ? 'true' : 'false', onclick: () => this.setMarks({ flag: m.flag === name ? 'none' : name }) }, icon(ico));
+    const flags = el('div', { class: 'md-marks__flags', role: 'group', 'aria-label': t('Grid.Flag') }, flag('pick', 'check-circle', t('Grid.Picked')), flag('reject', 'x-circle', t('Grid.Rejected')));
+    const labels = el('div', { class: 'md-marks__labels', role: 'group', 'aria-label': t('Grid.Label') }, LABELS.slice(1).map(name =>
+      el('button', { type: 'button', class: `md-label md-label--${name}` + (m.label === name ? ' is-on' : ''), disabled: !edit, 'aria-label': t('Grid.Label.' + name), title: t('Grid.Label.' + name),
+        'aria-pressed': m.label === name ? 'true' : 'false', onclick: () => this.setMarks({ label: m.label === name ? 'none' : name }) })));
+    const chips = el('div', { class: 'mat-chips md-marks__keywords' }, m.keywords.map(k => el('span', { class: 'mat-chip' },
+      el('span', { class: 'mat-chip__text', text: k.split('|').join(' › ') }),
+      edit ? el('button', { type: 'button', class: 'mat-chip__x', 'aria-label': t('Viewer.RemoveKeyword', k), onclick: () => this.setMarks({ keywords: m.keywords.filter(x => x !== k) }) }, icon('x')) : null)));
+    let add = null;
+    if (edit) {
+      const input = el('input', { class: 'mat-input mat-input--sm', id: 'md-keyword', name: 'keyword', autocomplete: 'off', maxlength: '200', list: 'md-keywords', placeholder: t('Viewer.AddKeyword'), 'aria-label': t('Viewer.AddKeyword') });
+      const list = el('datalist', { id: 'md-keywords' });
+      input.addEventListener('focus', () => fillKeywords(list), { once: true });
+      add = el('form', { class: 'md-marks__add' }, input, list, el('button', { type: 'submit', class: 'mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm', 'aria-label': t('Viewer.Add') }, icon('plus')));
+      add.addEventListener('submit', e => {
+        e.preventDefault();
+        const value = input.value.trim();
+        if (value && !m.keywords.includes(value)) this.setMarks({ keywords: [...m.keywords, value] });
+      });
+    }
+    const text = (name, label, value, multi) => {
+      if (!edit) return value ? el('p', { class: 'md-marks__text' + (multi ? '' : ' md-marks__title'), text: value }) : null;
+      const field = el(multi ? 'textarea' : 'input', { class: multi ? 'mat-textarea md-marks__caption' : 'mat-input mat-input--sm', name, rows: multi ? '2' : null, maxlength: multi ? '4000' : '500',
+        placeholder: label, 'aria-label': label });
+      field.value = value;
+      field.addEventListener('change', () => this.setMarks({ [name]: field.value }));
+      return field;
+    };
+    return el('div', { class: 'md-marks' },
+      el('div', { class: 'md-marks__row' }, stars, flags),
+      labels,
+      text('title', t('Viewer.Title'), m.title, false),
+      text('caption', t('Viewer.Caption'), m.caption, true),
+      m.keywords.length || edit ? el('div', { class: 'md-marks__kw' }, chips, add) : null);
+  }
+
+  /** Saves a change of the marks of the photo shown (the sidecar is written by the server) and shows it on its tile. */
+  async setMarks(change) {
+    const id = this.id;
+    const current = this.detail?.marks;
+    if (!current || !this.detail.canEdit) return;
+    try {
+      const data = await request('POST', `/live/media/${id}/marks`, { ...current, ...change });
+      if (this.id !== id) return;
+      this.detail.marks = data.marks;
+      this.describe(this.detail);
+      this.grid.setMarks([id], { rating: data.marks.rating, flag: data.marks.flag, label: data.marks.label });
+      if (change.keywords) knownKeywords = null;
+    } catch (e) {
+      toast(e.body?.error || t('Grid.Failed'), 'danger');
+    }
   }
 
   /**
@@ -811,6 +1024,14 @@ class Viewer {
         break;
       }
       case 'list': await addToList([id]); this.show(id); break;
+      case 'edited': {
+        // the photo with its development, in full size (made by the server; the original stays as it is)
+        const a = el('a', { href: `/media/${id}/developed`, download: '' });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        break;
+      }
       case 'download': {
         const a = el('a', { href: originalUrl(id) + '?download=true', download: this.detail?.name || '' });
         document.body.append(a);
@@ -861,8 +1082,23 @@ class Viewer {
     else if (e.key === 'ArrowLeft') { e.preventDefault(); this.go(-1); }
     else if (e.key === 'i') this.action('info');
     else if (e.key === 'f' && !this.grid.share) this.action('favorite');
+    else if (this.detail?.canEdit && this.detail.marks && !e.ctrlKey && !e.metaKey && !e.altKey && this.markKey(e.key)) e.preventDefault();
     else if (e.key === 'z') this.toggleZoom();
     else if (e.key === ' ' && !this.stage.querySelector('video')) { e.preventDefault(); this.toggleSlideshow(); }
+  }
+
+  /** The keys of Lightroom: 0–5 stars, P pick, X reject, U neither, 6–9 red, yellow, green, blue (again: off). True when the key was one of them. */
+  markKey(key) {
+    const m = this.detail.marks;
+    if (/^[0-5]$/.test(key)) this.setMarks({ rating: Number(key) });
+    else if (key === 'p' || key === 'P') this.setMarks({ flag: m.flag === 'pick' ? 'none' : 'pick' });
+    else if (key === 'x' || key === 'X') this.setMarks({ flag: m.flag === 'reject' ? 'none' : 'reject' });
+    else if (key === 'u' || key === 'U') this.setMarks({ flag: 'none' });
+    else if (/^[6-9]$/.test(key)) {
+      const label = LABELS[Number(key) - 5];
+      this.setMarks({ label: m.label === label ? 'none' : label });
+    } else return false;
+    return true;
   }
 
   swipe() {

@@ -49,8 +49,19 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
 
     public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
 
+    public DbSet<TrashItem> TrashItems => Set<TrashItem>();
+
+    public DbSet<AppToken> AppTokens => Set<AppToken>();
+
+    public DbSet<DeviceLink> DeviceLinks => Set<DeviceLink>();
+
+    /// <summary>The sequence every change of a photo, an album or a list that matters to an app takes its revision from (set by triggers, see the migration AppApi).</summary>
+    public const string RevisionSequence = "LibraryRevision";
+
     protected override void OnModelCreating(ModelBuilder b)
     {
+        b.HasSequence<long>(RevisionSequence);
+
         // the time a photo was taken is the wall clock of the camera: no time zone
         const string LocalTime = "timestamp without time zone";
 
@@ -119,6 +130,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
             e.Property(x => x.Description).HasMaxLength(2000);
             e.Property(x => x.StartDate).HasColumnType(LocalTime);
             e.Property(x => x.EndDate).HasColumnType(LocalTime);
+            e.Property(x => x.Revision).ValueGeneratedOnAddOrUpdate();
+            e.HasIndex(x => new { x.StorageId, x.Revision });
             e.HasQueryFilter(x => x.UpdateState != SoftEntity.Deleted);
         });
 
@@ -150,7 +163,50 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
             e.Property(x => x.CountryCode).HasMaxLength(2);
             e.Property(x => x.VideoCodec).HasMaxLength(40);
             e.Property(x => x.ThumbError).HasMaxLength(500);
+            e.Property(x => x.Title).HasMaxLength(500);
+            e.Property(x => x.Caption).HasMaxLength(4000);
+            e.Property(x => x.Creator).HasMaxLength(200);
+            e.Property(x => x.Copyright).HasMaxLength(500);
+            e.Property(x => x.Develop).HasMaxLength(4000);
+            e.Property(x => x.DevelopHash).HasMaxLength(64);
+            e.Property(x => x.Revision).ValueGeneratedOnAddOrUpdate();
+            e.HasIndex(x => new { x.StorageId, x.Revision });
+            e.HasIndex(x => x.Rating).HasFilter("\"Rating\" > 0");
             e.HasQueryFilter(x => x.UpdateState != SoftEntity.Deleted);
+        });
+
+        b.Entity<TrashItem>(e =>
+        {
+            e.ToTable("TrashItem");
+            e.HasIndex(x => x.StorageId);
+            e.HasIndex(x => x.MediaId);
+            e.HasOne(x => x.Storage).WithMany().HasForeignKey(x => x.StorageId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.OriginalPath).HasMaxLength(2000);
+            e.Property(x => x.TrashPath).HasMaxLength(2000);
+            e.Property(x => x.FileName).HasMaxLength(255);
+        });
+
+        b.Entity<AppToken>(e =>
+        {
+            e.ToTable("AppToken");
+            e.HasIndex(x => x.TokenHash).IsUnique();
+            e.HasIndex(x => x.UserId);
+            e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.Client).HasMaxLength(40);
+            e.Property(x => x.DeviceName).HasMaxLength(120);
+            e.Property(x => x.TokenHash).HasMaxLength(64);
+            e.Property(x => x.LastIpAddress).HasMaxLength(64);
+        });
+
+        b.Entity<DeviceLink>(e =>
+        {
+            e.ToTable("DeviceLink");
+            e.HasIndex(x => x.DeviceCodeHash).IsUnique();
+            e.HasIndex(x => x.UserCode);
+            e.Property(x => x.DeviceCodeHash).HasMaxLength(64);
+            e.Property(x => x.UserCode).HasMaxLength(9);
+            e.Property(x => x.Client).HasMaxLength(40);
+            e.Property(x => x.DeviceName).HasMaxLength(120);
         });
 
         b.Entity<MediaFavorite>(e =>
@@ -169,6 +225,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
             e.Property(x => x.Name).HasMaxLength(120);
             e.Property(x => x.Description).HasMaxLength(2000);
             e.Property(x => x.Colour).HasMaxLength(7);
+            e.Property(x => x.SmartFilter).HasMaxLength(4000);
+            e.Property(x => x.Uid).HasDefaultValueSql("gen_random_uuid()");
+            e.HasIndex(x => x.Uid).IsUnique();
+            e.HasIndex(x => new { x.StorageId, x.Revision });
+            e.Property(x => x.Revision).ValueGeneratedOnAddOrUpdate();
+            e.HasOne<Storage>().WithMany().HasForeignKey(x => x.StorageId).OnDelete(DeleteBehavior.Cascade);
             e.HasQueryFilter(x => x.UpdateState != SoftEntity.Deleted);
         });
 

@@ -8,8 +8,12 @@ namespace MatPhoto.Services.Library;
 /// <summary>One month of a grid (or the whole of a list): the key the browser asks for, and how many photos it holds.</summary>
 public sealed record TimelineBucket(string Key, int Year, int Month, int Count);
 
-/// <summary>A tile of the grid: what the browser needs to lay it out and to show it.</summary>
-public sealed record GridItem(long Id, int Width, int Height, string Hash, MediaType Type, int? DurationMs, bool Live, bool Favorite, DateTime Date, bool HasThumb);
+/// <summary>
+/// A tile of the grid: what the browser needs to lay it out and to show it. <see cref="Hash"/> is the key of its thumbnail (of the development when it has one), its
+/// marks are shown on the tile.
+/// </summary>
+public sealed record GridItem(long Id, int Width, int Height, string Hash, MediaType Type, int? DurationMs, bool Live, bool Favorite, DateTime Date, bool HasThumb,
+    int Rating = 0, PhotoFlag Flag = PhotoFlag.None, ColorLabel Label = ColorLabel.None);
 
 /// <summary>Everything the info panel of the viewer shows about one photo.</summary>
 public sealed record MediaDetail(
@@ -52,7 +56,9 @@ public sealed record MediaDetail(
     bool Favorite,
     IReadOnlyList<(long Id, string Name)> Lists,
     bool BrowserCanShow,
-    IReadOnlyList<Faces.PhotoPerson> People);
+    IReadOnlyList<Faces.PhotoPerson> People,
+    PhotoMarks? Marks = null,
+    bool Developed = false);
 
 /// <summary>A card of Explore: an automatic album with its number of photos and the photo on its cover.</summary>
 public sealed record ExploreCard(string Scope, string Title, string? Subtitle, int Count, long? CoverId, string? CoverHash, string Icon);
@@ -86,6 +92,13 @@ public static class LibraryService
                 if (!await CollectionService.CanSeeAsync(db, userId, scope.Id ?? 0, ct))
                 {
                     return null;
+                }
+
+                // a smart list (made in ThixPhoto) shows every photo of its library that matches its filter
+                var smart = await db.Collections.Where(c => c.Id == scope.Id).Select(c => new { c.SmartFilter, c.StorageId }).FirstAsync(ct);
+                if (MarkFilter.FromJson(smart.SmartFilter) is { } filter)
+                {
+                    return Filter(smart.StorageId is { } library ? query.Where(m => m.StorageId == library) : query, filter);
                 }
 
                 return query.Where(m => db.CollectionItems.Any(i => i.CollectionId == scope.Id && i.MediaId == m.Id));
@@ -129,14 +142,16 @@ public static class LibraryService
         }
     }
 
-    /// <summary>The months of a grid with their numbers (a list: one bucket with all of it).</summary>
-    public static async Task<IReadOnlyList<TimelineBucket>?> BucketsAsync(AppDbContext db, long userId, MediaScope scope, CancellationToken ct = default)
+    /// <summary>The months of a grid with their numbers (a list: one bucket with all of it); <paramref name="filter"/> narrows it (stars, flag, colour …).</summary>
+    public static async Task<IReadOnlyList<TimelineBucket>?> BucketsAsync(AppDbContext db, long userId, MediaScope scope, CancellationToken ct = default, MarkFilter? filter = null)
     {
         var query = await QueryAsync(db, userId, scope, ct);
         if (query is null)
         {
             return null;
         }
+
+        query = filter is null ? query : Filter(query, filter);
 
         if (scope.IsList)
         {
@@ -152,13 +167,16 @@ public static class LibraryService
     }
 
     /// <summary>The tiles of one bucket (a month <c>2023-11</c>, or <c>all</c> of a list), <paramref name="limit"/> at a time.</summary>
-    public static async Task<IReadOnlyList<GridItem>?> ItemsAsync(AppDbContext db, long userId, MediaScope scope, string bucket, int offset, int limit, CancellationToken ct = default)
+    public static async Task<IReadOnlyList<GridItem>?> ItemsAsync(AppDbContext db, long userId, MediaScope scope, string bucket, int offset, int limit, CancellationToken ct = default,
+        MarkFilter? filter = null)
     {
         var query = await QueryAsync(db, userId, scope, ct);
         if (query is null)
         {
             return null;
         }
+
+        query = filter is null ? query : Filter(query, filter);
 
         limit = Math.Clamp(limit, 1, MaxItemsPerCall);
         offset = Math.Max(0, offset);
@@ -180,12 +198,12 @@ public static class LibraryService
         }
 
         var rows = await query.Skip(offset).Take(limit)
-            .Select(m => new { m.Id, m.Width, m.Height, m.ContentHash, m.Type, m.DurationMs, m.Traits, m.SortDate, m.ThumbState })
+            .Select(m => new { m.Id, m.Width, m.Height, m.ContentHash, m.DevelopHash, m.Type, m.DurationMs, m.Traits, m.SortDate, m.ThumbState, m.Rating, m.Flag, m.Label })
             .ToListAsync(ct);
         var ids = rows.Select(r => r.Id).ToList();
         var favorites = (await db.Favorites.Where(f => f.UserId == userId && ids.Contains(f.MediaId)).Select(f => f.MediaId).ToListAsync(ct)).ToHashSet();
-        return rows.Select(r => new GridItem(r.Id, r.Width, r.Height, r.ContentHash, r.Type, r.DurationMs, (r.Traits & MediaTraits.LivePhoto) != 0, favorites.Contains(r.Id), r.SortDate,
-            r.ThumbState == ThumbState.Ready)).ToList();
+        return rows.Select(r => new GridItem(r.Id, r.Width, r.Height, r.DevelopHash ?? r.ContentHash, r.Type, r.DurationMs, (r.Traits & MediaTraits.LivePhoto) != 0,
+            favorites.Contains(r.Id), r.SortDate, r.ThumbState == ThumbState.Ready, r.Rating, r.Flag, r.Label)).ToList();
     }
 
     /// <summary>The details of one photo for the viewer; null when the person may not see it.</summary>
@@ -206,8 +224,68 @@ public static class LibraryService
         var format = MediaFormats.Of(m.FileName);
         return new MediaDetail(m.Id, m.FileName, m.Path, m.Type, m.Traits, m.MimeType, m.Size, m.Width, m.Height, m.TakenDate, m.DateSource, m.SortDate, m.CameraMake, m.CameraModel,
             m.LensModel, m.FNumber, m.ExposureTime, m.Iso, m.FocalLength, m.Latitude, m.Longitude, m.Altitude, m.City, m.Region, m.Country, m.CountryCode, m.DurationMs, m.VideoCodec,
-            m.LiveVideoId, m.ContentHash, m.ThumbState == ThumbState.Ready, m.AlbumId, m.Album?.Name ?? string.Empty, m.StorageId, m.Storage?.Name ?? string.Empty, canEdit, favorite,
-            lists.Select(l => (l.CollectionId, l.Name)).ToList(), format?.BrowserCanShow ?? false, await Faces.PeopleService.OnPhotoAsync(db, mediaId, ct));
+            m.LiveVideoId, m.DevelopHash ?? m.ContentHash, m.ThumbState == ThumbState.Ready, m.AlbumId, m.Album?.Name ?? string.Empty, m.StorageId, m.Storage?.Name ?? string.Empty,
+            canEdit, favorite, lists.Select(l => (l.CollectionId, l.Name)).ToList(), format?.BrowserCanShow ?? false, await Faces.PeopleService.OnPhotoAsync(db, mediaId, ct),
+            PhotoMarks.Of(m), m.DevelopHash is not null);
+    }
+
+    /// <summary>
+    /// Narrows photos by their marks and what was read from them (a smart list, the filter of a grid): every word in the name, the folder, the keywords, the title,
+    /// the caption, the creator or the camera; at least so many stars; a flag; a colour; a keyword (or one below it: <c>Familie</c> finds <c>Familie|Julius</c>); a
+    /// camera; a time span of the day it was taken. ThixPhoto filters the same way.
+    /// </summary>
+    public static IQueryable<Media> Filter(IQueryable<Media> query, MarkFilter filter)
+    {
+        static string Like(string text) => text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+        foreach (var word in filter.Search.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(8))
+        {
+            var like = "%" + Like(word) + "%";
+            query = query.Where(m => EF.Functions.ILike(m.Path, like) || EF.Functions.ILike(m.Title ?? string.Empty, like) || EF.Functions.ILike(m.Caption ?? string.Empty, like)
+                || EF.Functions.ILike(m.Creator ?? string.Empty, like) || EF.Functions.ILike((m.CameraMake ?? string.Empty) + " " + (m.CameraModel ?? string.Empty), like)
+                || EF.Functions.ILike(m.LensModel ?? string.Empty, like) || m.Keywords.Any(k => EF.Functions.ILike(k, like)));
+        }
+
+        if (filter.MinRating > 0)
+        {
+            var min = (short)Math.Clamp(filter.MinRating, 1, 5);
+            query = query.Where(m => m.Rating >= min);
+        }
+
+        if (filter.Flag is { } flag)
+        {
+            query = query.Where(m => m.Flag == flag);
+        }
+
+        if (filter.Label is { } label)
+        {
+            query = query.Where(m => m.Label == label);
+        }
+
+        if (filter.Keyword.Length > 0)
+        {
+            var prefix = Like(filter.Keyword) + "%";
+            query = query.Where(m => m.Keywords.Any(k => EF.Functions.ILike(k, prefix)));
+        }
+
+        if (filter.Camera.Length > 0)
+        {
+            var camera = "%" + Like(filter.Camera.Split(' ', StringSplitOptions.RemoveEmptyEntries).Last()) + "%";
+            query = query.Where(m => EF.Functions.ILike((m.CameraMake ?? string.Empty) + " " + (m.CameraModel ?? string.Empty), camera));
+        }
+
+        if (filter.TakenFrom is { } from)
+        {
+            var start = from.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+            query = query.Where(m => m.SortDate >= start);
+        }
+
+        if (filter.TakenTo is { } to)
+        {
+            var end = to.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+            query = query.Where(m => m.SortDate < end);
+        }
+
+        return query;
     }
 
     /// <summary>The record of a photo the person may see (to read its file or its thumbnail); null otherwise.</summary>
@@ -217,11 +295,21 @@ public static class LibraryService
         return await db.Media.AsNoTracking().Include(m => m.Storage).FirstOrDefaultAsync(m => m.Id == mediaId && visible.Contains(m.StorageId), ct);
     }
 
+    /// <summary>The keywords on the photos the person sees, the most used first (those that start with <paramref name="prefix"/>; at most 30).</summary>
+    public static async Task<IReadOnlyList<string>> KeywordsAsync(AppDbContext db, long userId, string? prefix, CancellationToken ct = default)
+    {
+        var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
+        var start = (prefix ?? string.Empty).Trim();
+        var like = start.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+        return await Shown(db, visible).Where(m => m.Keywords.Length > 0).SelectMany(m => m.Keywords).Where(k => EF.Functions.ILike(k, like))
+            .GroupBy(k => k).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Select(g => g.Key).Take(30).ToListAsync(ct);
+    }
+
     /// <summary>The content hashes of several photos the person may see (the thumbnails of a whole page in one query).</summary>
     public static async Task<Dictionary<long, string>> HashesAsync(AppDbContext db, long userId, IReadOnlyCollection<long> ids, CancellationToken ct = default)
     {
         var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
-        return await db.Media.AsNoTracking().Where(m => ids.Contains(m.Id) && visible.Contains(m.StorageId)).ToDictionaryAsync(m => m.Id, m => m.ContentHash, ct);
+        return await db.Media.AsNoTracking().Where(m => ids.Contains(m.Id) && visible.Contains(m.StorageId)).ToDictionaryAsync(m => m.Id, m => m.DevelopHash ?? m.ContentHash, ct);
     }
 
     /// <summary>Marks or unmarks photos as favourites of the person (only photos they may see). Answers how many changed.</summary>
@@ -276,7 +364,7 @@ public static class LibraryService
 
         var covers = cities.Select(c => c.Cover).Concat(countries.Select(c => c.Cover)).Concat(cameras.Select(c => c.Cover)).Concat(years.Select(y => y.Cover))
             .Concat(types.Select(t => t.Cover ?? 0)).Distinct().ToList();
-        var hashes = await db.Media.Where(m => covers.Contains(m.Id) && m.ThumbState == ThumbState.Ready).ToDictionaryAsync(m => m.Id, m => m.ContentHash, ct);
+        var hashes = await db.Media.Where(m => covers.Contains(m.Id) && m.ThumbState == ThumbState.Ready).ToDictionaryAsync(m => m.Id, m => m.DevelopHash ?? m.ContentHash, ct);
         ExploreCard Card(string scope, string title, string? subtitle, int count, long? cover, string icon)
             => new(scope, title, subtitle, count, cover, cover is { } c && hashes.TryGetValue(c, out var h) ? h : null, icon);
 
@@ -365,6 +453,7 @@ public static class LibraryService
             var like = "%" + word.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
             query = query.Where(m => EF.Functions.ILike(m.FileName, like) || EF.Functions.ILike(m.Album!.Name, like) || EF.Functions.ILike(m.City ?? string.Empty, like)
                 || EF.Functions.ILike(m.Country ?? string.Empty, like) || EF.Functions.ILike(m.Region ?? string.Empty, like) || EF.Functions.ILike(m.CameraModel ?? string.Empty, like)
+                || EF.Functions.ILike(m.Title ?? string.Empty, like) || EF.Functions.ILike(m.Caption ?? string.Empty, like) || m.Keywords.Any(k => EF.Functions.ILike(k, like))
                 || db.Faces.Any(f => f.MediaId == m.Id && !f.IsIgnored && f.Person!.Name != null && EF.Functions.ILike(f.Person.Name, like)));
         }
 

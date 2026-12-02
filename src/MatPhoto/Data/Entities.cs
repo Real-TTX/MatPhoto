@@ -231,6 +231,9 @@ public sealed class Album : SoftEntity
     public long? CoverMediaId { get; set; }
 
     public string? Description { get; set; }
+
+    /// <summary>The revision of its last change of path or existence (set by the database; the change feed of the app API).</summary>
+    public long Revision { get; set; }
 }
 
 public enum MediaType
@@ -367,6 +370,150 @@ public sealed class Media : SoftEntity
 
     /// <summary>Whether the faces of the photo were looked for (people); a changed file starts again.</summary>
     public FaceState FaceState { get; set; }
+
+    // ---- the marks and the development: a copy of the XMP sidecar beside the file (IMG_0001.JPG.xmp), which is the truth ----------------------------------------
+
+    /// <summary>0 (none) to 5 stars.</summary>
+    public short Rating { get; set; }
+
+    public PhotoFlag Flag { get; set; }
+
+    public ColorLabel Label { get; set; }
+
+    /// <summary>The keywords; a hierarchy is written with <c>|</c> (<c>Familie|Julius</c>).</summary>
+    public string[] Keywords { get; set; } = [];
+
+    public string? Title { get; set; }
+
+    public string? Caption { get; set; }
+
+    public string? Creator { get; set; }
+
+    public string? Copyright { get; set; }
+
+    /// <summary>The non-destructive development as JSON (<see cref="Services.Library.DevelopSettings"/>); null = none.</summary>
+    public string? Develop { get; set; }
+
+    /// <summary>The key of the developed thumbnails in the cache (a hash of the content and the development); null = the photo is shown as it is.</summary>
+    public string? DevelopHash { get; set; }
+
+    /// <summary>The size and time of the sidecar when it was read last: a scan reads it again only when they change.</summary>
+    public long? SidecarSize { get; set; }
+
+    public DateTime? SidecarModified { get; set; }
+
+    /// <summary>The revision of the last change that matters to an app (set by the database: the sequence <c>LibraryRevision</c>); the change feed of the app API.</summary>
+    public long Revision { get; set; }
+}
+
+/// <summary>The flag of a photo (like Lightroom's pick and reject).</summary>
+public enum PhotoFlag : short
+{
+    None = 0,
+    Pick = 1,
+    Reject = 2,
+}
+
+/// <summary>The colour label of a photo (the five labels of Lightroom and Bridge, <c>xmp:Label</c>).</summary>
+public enum ColorLabel : short
+{
+    None = 0,
+    Red = 1,
+    Yellow = 2,
+    Green = 3,
+    Blue = 4,
+    Purple = 5,
+}
+
+/// <summary>
+/// A file MatPhoto moved into the trash folder of its storage (<c>.matphoto-trash/…</c>): where it was and where it lies now, so it can be put back (the record of the
+/// photo stays, deleted softly, and comes back with it) or deleted for good when somebody empties the trash.
+/// </summary>
+public sealed class TrashItem : Entity
+{
+    public long StorageId { get; set; }
+
+    public Storage? Storage { get; set; }
+
+    /// <summary>The photo (its record is deleted softly while it lies in the trash).</summary>
+    public long? MediaId { get; set; }
+
+    /// <summary>The path it had (relative to the storage).</summary>
+    public string OriginalPath { get; set; } = string.Empty;
+
+    /// <summary>The path in the trash folder.</summary>
+    public string TrashPath { get; set; } = string.Empty;
+
+    public string FileName { get; set; } = string.Empty;
+
+    public long Size { get; set; }
+
+    public MediaType Type { get; set; }
+
+    /// <summary>The sidecar moved with it (<c>…/IMG_0001.JPG.xmp</c> in the trash).</summary>
+    public bool HasSidecar { get; set; }
+}
+
+/// <summary>
+/// An app a person connected (ThixPhoto on a computer): it calls the API for apps (<c>/api/apps/v1</c>) with a bearer token, with the rights of the person. Only the
+/// hash of the token is kept; the person can disconnect it under "Connected apps".
+/// </summary>
+public sealed class AppToken : Entity
+{
+    public long UserId { get; set; }
+
+    public User? User { get; set; }
+
+    /// <summary>The app (<c>thixphoto</c>).</summary>
+    public string Client { get; set; } = string.Empty;
+
+    /// <summary>The name the device gave itself (<c>ThixPhoto auf ANNA-PC</c>).</summary>
+    public string DeviceName { get; set; } = string.Empty;
+
+    /// <summary>SHA-256 of the token (hex); the token itself is shown once to the device.</summary>
+    public string TokenHash { get; set; } = string.Empty;
+
+    public DateTime? LastUsedDate { get; set; }
+
+    public string? LastIpAddress { get; set; }
+
+    public bool IsRevoked { get; set; }
+}
+
+public enum DeviceLinkState : short
+{
+    Pending = 0,
+    Approved = 1,
+    Denied = 2,
+
+    /// <summary>The device fetched its token.</summary>
+    Done = 3,
+}
+
+/// <summary>
+/// The sign-in of a device: the device asks for a code (<see cref="UserCode"/>), the person confirms it in the browser, the device polls with its secret
+/// <see cref="DeviceCodeHash">device code</see> and gets a token once.
+/// </summary>
+public sealed class DeviceLink : Entity
+{
+    /// <summary>SHA-256 of the secret the device polls with (hex).</summary>
+    public string DeviceCodeHash { get; set; } = string.Empty;
+
+    /// <summary>What the person sees and confirms (<c>WXYZ-1234</c>).</summary>
+    public string UserCode { get; set; } = string.Empty;
+
+    public string Client { get; set; } = string.Empty;
+
+    public string DeviceName { get; set; } = string.Empty;
+
+    public DeviceLinkState State { get; set; }
+
+    /// <summary>The person who confirmed (or denied) it.</summary>
+    public long? UserId { get; set; }
+
+    public DateTime ExpiresDate { get; set; }
+
+    public long? AppTokenId { get; set; }
 }
 
 public enum FaceState : short
@@ -472,6 +619,18 @@ public sealed class Collection : SoftEntity
     public long? CoverMediaId { get; set; }
 
     public ICollection<CollectionItem> Items { get; set; } = [];
+
+    /// <summary>The id an app knows the list by (ThixPhoto's collections are GUIDs made on the device).</summary>
+    public Guid Uid { get; set; } = Guid.NewGuid();
+
+    /// <summary>The library the list belongs to (a collection of an app); null = a list of the web over every library.</summary>
+    public long? StorageId { get; set; }
+
+    /// <summary>A smart list: the filter as JSON (<see cref="Services.Library.MarkFilter"/>); it shows every photo that matches instead of its items.</summary>
+    public string? SmartFilter { get; set; }
+
+    /// <summary>The revision of its last change (set by the database; the change feed of the app API).</summary>
+    public long Revision { get; set; }
 }
 
 public sealed class CollectionItem : Entity

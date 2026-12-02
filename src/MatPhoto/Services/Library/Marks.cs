@@ -1,0 +1,359 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MatPhoto.Data;
+
+namespace MatPhoto.Services.Library;
+
+/// <summary>
+/// What a person marks on a photo: stars, a flag, a colour, keywords, title, caption, creator and copyright. Written into the XMP sidecar beside the file (the
+/// names of ThixPhoto's FORMAT.md, which Lightroom, Bridge and darktable read too) and kept as a copy on the record of the photo.
+/// </summary>
+public sealed record PhotoMarks
+{
+    public const int MaxKeywords = 200;
+    public const int KeywordMax = 200;
+    public const int TitleMax = 500;
+    public const int CaptionMax = 4000;
+    public const int CreatorMax = 200;
+    public const int CopyrightMax = 500;
+
+    public static readonly PhotoMarks Empty = new();
+
+    /// <summary>0 (none) to 5 stars.</summary>
+    public int Rating { get; init; }
+
+    public PhotoFlag Flag { get; init; }
+
+    public ColorLabel Label { get; init; }
+
+    /// <summary>Keywords; a hierarchy is written with <c>|</c> (<c>Familie|Julius</c>).</summary>
+    public IReadOnlyList<string> Keywords { get; init; } = [];
+
+    public string Title { get; init; } = string.Empty;
+
+    public string Caption { get; init; } = string.Empty;
+
+    public string Creator { get; init; } = string.Empty;
+
+    public string Copyright { get; init; } = string.Empty;
+
+    public bool IsEmpty => Rating == 0 && Flag == PhotoFlag.None && Label == ColorLabel.None && Keywords.Count == 0 && Title.Length == 0 && Caption.Length == 0
+        && Creator.Length == 0 && Copyright.Length == 0;
+
+    public bool Equals(PhotoMarks? other) =>
+        other is not null && Rating == other.Rating && Flag == other.Flag && Label == other.Label && Title == other.Title && Caption == other.Caption
+        && Creator == other.Creator && Copyright == other.Copyright && Keywords.SequenceEqual(other.Keywords, StringComparer.Ordinal);
+
+    public override int GetHashCode() => HashCode.Combine(Rating, Flag, Label, Title, Caption, Keywords.Count);
+
+    /// <summary>The marks as the record of a photo holds them.</summary>
+    public static PhotoMarks Of(Media m) => new()
+    {
+        Rating = m.Rating,
+        Flag = m.Flag,
+        Label = m.Label,
+        Keywords = m.Keywords ?? [],
+        Title = m.Title ?? string.Empty,
+        Caption = m.Caption ?? string.Empty,
+        Creator = m.Creator ?? string.Empty,
+        Copyright = m.Copyright ?? string.Empty,
+    };
+
+    /// <summary>Copies the marks into the record of a photo.</summary>
+    public void ApplyTo(Media m)
+    {
+        m.Rating = (short)Math.Clamp(Rating, 0, 5);
+        m.Flag = Flag;
+        m.Label = Label;
+        m.Keywords = [.. Keywords];
+        m.Title = Title.Length == 0 ? null : Title;
+        m.Caption = Caption.Length == 0 ? null : Caption;
+        m.Creator = Creator.Length == 0 ? null : Creator;
+        m.Copyright = Copyright.Length == 0 ? null : Copyright;
+    }
+
+    /// <summary>
+    /// The marks as a person or an app sent them, cleaned: stars 0 to 5 (−1 = rejected, as Lightroom writes it), keywords trimmed (also each part of a hierarchy) and
+    /// without doubles, texts trimmed and cut to their length.
+    /// </summary>
+    public PhotoMarks Normalized()
+    {
+        var flag = Flag;
+        var rating = Rating;
+        if (rating < 0)
+        {
+            rating = 0;
+            flag = PhotoFlag.Reject;
+        }
+
+        var keywords = (Keywords ?? [])
+            .Select(k => string.Join('|', (k ?? string.Empty).Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)))
+            .Where(k => k.Length > 0)
+            .Select(k => k.Length > KeywordMax ? k[..KeywordMax] : k)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(MaxKeywords)
+            .ToList();
+        return this with
+        {
+            Rating = Math.Clamp(rating, 0, 5),
+            Flag = flag,
+            Keywords = keywords,
+            Title = Cut(Title, TitleMax),
+            Caption = Cut(Caption, CaptionMax),
+            Creator = Cut(Creator, CreatorMax),
+            Copyright = Cut(Copyright, CopyrightMax),
+        };
+    }
+
+    public static string FlagName(PhotoFlag flag) => flag switch
+    {
+        PhotoFlag.Pick => "pick",
+        PhotoFlag.Reject => "reject",
+        _ => "none",
+    };
+
+    public static PhotoFlag? FlagOf(string? text) => text?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "none" => PhotoFlag.None,
+        "pick" or "picked" => PhotoFlag.Pick,
+        "reject" or "rejected" => PhotoFlag.Reject,
+        _ => null,
+    };
+
+    /// <summary>The name of a label on the wire (<c>green</c>); in the sidecar it is capitalised (<c>Green</c>).</summary>
+    public static string LabelName(ColorLabel label) => label == ColorLabel.None ? "none" : label.ToString().ToLowerInvariant();
+
+    /// <summary>A label by its name (English or German, as Lightroom and Bridge write them); null for a name that is none of them.</summary>
+    public static ColorLabel? LabelOf(string? text) => text?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "none" => ColorLabel.None,
+        "red" or "rot" => ColorLabel.Red,
+        "yellow" or "gelb" => ColorLabel.Yellow,
+        "green" or "grün" or "gruen" => ColorLabel.Green,
+        "blue" or "blau" => ColorLabel.Blue,
+        "purple" or "violett" or "lila" => ColorLabel.Purple,
+        _ => null,
+    };
+
+    private static string Cut(string? text, int max)
+    {
+        var value = (text ?? string.Empty).Trim();
+        return value.Length > max ? value[..max] : value;
+    }
+}
+
+/// <summary>
+/// How a photo is developed – never in the file (non-destructive): the settings live in the photo's XMP sidecar with the names of Adobe Camera Raw
+/// (<c>crs:Exposure2012</c> …) and ThixPhoto's geometry (<c>thixphoto:Rotation</c>, crop). MatPhoto applies them when it makes the thumbnails, the preview and a
+/// developed download (<see cref="DevelopEngine"/>, the same pipeline as ThixPhoto).
+/// </summary>
+public sealed record DevelopSettings
+{
+    public static readonly DevelopSettings Default = new();
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { NumberHandling = JsonNumberHandling.AllowReadingFromString };
+
+    /// <summary>Exposure in stops, −5 to +5.</summary>
+    public double Exposure { get; init; }
+
+    /// <summary>−100 to +100 (the same for every slider below unless it says otherwise).</summary>
+    public double Contrast { get; init; }
+
+    public double Highlights { get; init; }
+
+    public double Shadows { get; init; }
+
+    public double Whites { get; init; }
+
+    public double Blacks { get; init; }
+
+    public double Temperature { get; init; }
+
+    public double Tint { get; init; }
+
+    public double Vibrance { get; init; }
+
+    public double Saturation { get; init; }
+
+    public double Clarity { get; init; }
+
+    public double Dehaze { get; init; }
+
+    /// <summary>0 to 150.</summary>
+    public double Sharpness { get; init; }
+
+    public double Vignette { get; init; }
+
+    public bool Grayscale { get; init; }
+
+    /// <summary>Quarter turns to the right (0 to 3).</summary>
+    public int Rotation { get; init; }
+
+    public bool FlipHorizontal { get; init; }
+
+    /// <summary>Straightening in degrees, −45 to +45.</summary>
+    public double Angle { get; init; }
+
+    /// <summary>The crop as a share of the turned photo (0 to 1); the whole photo is 0, 0, 1, 1.</summary>
+    public double CropLeft { get; init; }
+
+    public double CropTop { get; init; }
+
+    public double CropRight { get; init; } = 1;
+
+    public double CropBottom { get; init; } = 1;
+
+    [JsonIgnore]
+    public bool HasCrop => CropLeft > 0.0001 || CropTop > 0.0001 || CropRight < 0.9999 || CropBottom < 0.9999 || Math.Abs(Angle) > 0.001;
+
+    [JsonIgnore]
+    public bool HasGeometry => HasCrop || Rotation != 0 || FlipHorizontal;
+
+    [JsonIgnore]
+    public bool HasTone => Exposure != 0 || Contrast != 0 || Highlights != 0 || Shadows != 0 || Whites != 0 || Blacks != 0 || Temperature != 0 || Tint != 0
+        || Vibrance != 0 || Saturation != 0 || Clarity != 0 || Dehaze != 0 || Sharpness != 0 || Vignette != 0 || Grayscale;
+
+    [JsonIgnore]
+    public bool IsDefault => !HasTone && !HasGeometry;
+
+    /// <summary>Every value in its range (what an app sends is never trusted).</summary>
+    public DevelopSettings Clamped()
+    {
+        static double C(double value, double min, double max) => double.IsFinite(value) ? Math.Clamp(value, min, max) : 0;
+        var left = C(CropLeft, 0, 1);
+        var top = C(CropTop, 0, 1);
+        var right = double.IsFinite(CropRight) ? Math.Clamp(CropRight, 0, 1) : 1;
+        var bottom = double.IsFinite(CropBottom) ? Math.Clamp(CropBottom, 0, 1) : 1;
+        if (right <= left)
+        {
+            (left, right) = (0, 1);
+        }
+
+        if (bottom <= top)
+        {
+            (top, bottom) = (0, 1);
+        }
+
+        return this with
+        {
+            Exposure = C(Exposure, -5, 5),
+            Contrast = C(Contrast, -100, 100),
+            Highlights = C(Highlights, -100, 100),
+            Shadows = C(Shadows, -100, 100),
+            Whites = C(Whites, -100, 100),
+            Blacks = C(Blacks, -100, 100),
+            Temperature = C(Temperature, -100, 100),
+            Tint = C(Tint, -100, 100),
+            Vibrance = C(Vibrance, -100, 100),
+            Saturation = C(Saturation, -100, 100),
+            Clarity = C(Clarity, -100, 100),
+            Dehaze = C(Dehaze, -100, 100),
+            Sharpness = C(Sharpness, 0, 150),
+            Vignette = C(Vignette, -100, 100),
+            Rotation = ((Rotation % 4) + 4) % 4,
+            Angle = C(Angle, -45, 45),
+            CropLeft = left,
+            CropTop = top,
+            CropRight = right,
+            CropBottom = bottom,
+        };
+    }
+
+    /// <summary>The settings as the record keeps them (null for none).</summary>
+    public string? ToJson() => IsDefault ? null : JsonSerializer.Serialize(this, Json);
+
+    public static DevelopSettings FromJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return Default;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<DevelopSettings>(json, Json)?.Clamped() ?? Default;
+        }
+        catch (JsonException)
+        {
+            return Default;
+        }
+    }
+
+    /// <summary>The key of the developed thumbnails of a photo in the cache: a hash of its content and of the settings (null when nothing is developed).</summary>
+    public string? CacheKey(string contentHash)
+    {
+        if (IsDefault || !ThumbnailCache.IsHash(contentHash))
+        {
+            return null;
+        }
+
+        object[] values = ["develop-1", contentHash, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Vibrance, Saturation,
+            Clarity, Dehaze, Sharpness, Vignette, Grayscale, Rotation, FlipHorizontal, Angle, CropLeft, CropTop, CropRight, CropBottom];
+        var text = string.Join('|', values.Select(v => Convert.ToString(v, CultureInfo.InvariantCulture)));
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    }
+}
+
+/// <summary>
+/// The filter of a smart list (ThixPhoto's smart collection): words in the name, album, keywords, title, caption or camera; at least so many stars; a flag; a colour;
+/// a keyword (or a keyword below it); a camera; a time span. Null and empty mean "any".
+/// </summary>
+public sealed record MarkFilter
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+    };
+
+    public string Search { get; init; } = string.Empty;
+
+    public int MinRating { get; init; }
+
+    public PhotoFlag? Flag { get; init; }
+
+    public ColorLabel? Label { get; init; }
+
+    public string Keyword { get; init; } = string.Empty;
+
+    public string Camera { get; init; } = string.Empty;
+
+    public DateOnly? TakenFrom { get; init; }
+
+    public DateOnly? TakenTo { get; init; }
+
+    [JsonIgnore]
+    public bool IsEmpty => Search.Length == 0 && MinRating == 0 && Flag is null && Label is null && Keyword.Length == 0 && Camera.Length == 0 && TakenFrom is null && TakenTo is null;
+
+    public MarkFilter Normalized() => this with
+    {
+        Search = (Search ?? string.Empty).Trim(),
+        MinRating = Math.Clamp(MinRating, 0, 5),
+        Keyword = (Keyword ?? string.Empty).Trim(),
+        Camera = (Camera ?? string.Empty).Trim(),
+    };
+
+    public string ToJson() => JsonSerializer.Serialize(this, Json);
+
+    public static MarkFilter? FromJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<MarkFilter>(json, Json)?.Normalized();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static JsonSerializerOptions JsonOptions => Json;
+}

@@ -289,6 +289,10 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
     {
         var now = DateTime.UtcNow;
         var sessions = await db.Sessions.Where(s => s.IsRevoked || s.ExpiresDate < now.AddDays(-1)).ExecuteDeleteAsync(ct);
+
+        // the sign-ins of devices that were never finished, and the tokens of apps that were disconnected
+        await db.DeviceLinks.Where(d => d.ExpiresDate < now.AddDays(-1)).ExecuteDeleteAsync(ct);
+        await db.AppTokens.Where(t => t.IsRevoked && t.UpdateDate < now.AddDays(-30)).ExecuteDeleteAsync(ct);
         var weekAgo = now.AddDays(-7);
         var old = await db.ImportSessions
             .Where(s => (s.State == ImportState.Cancelled || s.State == ImportState.Failed || s.State == ImportState.Collecting || s.State == ImportState.Review) && s.UpdateDate < weekAgo)

@@ -1,0 +1,396 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using MatPhoto.Data;
+using MatPhoto.Localization;
+using MatPhoto.Services.Library;
+using MatPhoto.Services.Storages;
+using Microsoft.EntityFrameworkCore;
+
+namespace MatPhoto.Services.Apps;
+
+// The shapes of the API for apps (ThixPhoto's docs/MATPHOTO-API.md, version 1), camelCase on the wire.
+
+public sealed record ApiLibrary(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat);
+
+public sealed record ApiMarks(int Rating, string Flag, string Label, IReadOnlyList<string> Keywords, string Title, string Caption, string Creator, string Copyright);
+
+public sealed record ApiMedia(
+    string Id,
+    string AlbumPath,
+    string FileName,
+    string Kind,
+    bool IsRaw,
+    long Size,
+    DateTimeOffset Modified,
+    DateTime TakenDate,
+    int Width,
+    int Height,
+    string? CameraMake,
+    string? CameraModel,
+    string? LensModel,
+    double? FNumber,
+    double? ExposureTime,
+    int? Iso,
+    double? FocalLength,
+    double? Latitude,
+    double? Longitude,
+    ApiMarks Marks,
+    DevelopSettings? Develop,
+    string Version);
+
+public sealed record ApiMediaPage(IReadOnlyList<ApiMedia> Items, string? Next, long Revision);
+
+public sealed record ApiChanges(IReadOnlyList<ApiMedia> Items, IReadOnlyList<string> Deleted, IReadOnlyList<string> Albums, long Revision, bool CollectionsChanged);
+
+public sealed record ApiAlbum(string Path, int PhotoCount);
+
+public sealed record ApiTrashItem(string Id, string OriginalPath, string FileName, long Size, DateTimeOffset DeletedDate, string Kind);
+
+public sealed record ApiCollection(string Id, string Name, string Description, IReadOnlyList<string> MediaIds, MarkFilter? SmartFilter, DateTimeOffset UpdateDate);
+
+/// <summary>What an app sends to set the marks of a photo (every part; what is left out is empty).</summary>
+public sealed record ApiMarksInput(int? Rating, string? Flag, string? Label, string[]? Keywords, string? Title, string? Caption, string? Creator, string? Copyright);
+
+public sealed record ApiCollectionInput(string? Id, string? Name, string? Description, string[]? MediaIds, MarkFilter? SmartFilter);
+
+/// <summary>
+/// The library as the API for apps sees it: a library is a library storage the person may see (its id is the id of the storage), an album is named by its folder,
+/// a photo by the id of its record. Every query goes through <see cref="StorageAccess"/> like the pages; what a person may not see does not exist (404).
+/// The change feed rests on the revision every change of a photo, an album or a list takes from one sequence of the database (triggers, migration AppApi).
+/// </summary>
+public static class AppLibrary
+{
+    public const int DefaultPageSize = 500;
+    public const int MaxPageSize = 1000;
+
+    /// <summary>The libraries of the person with the number of their photos and whether they may change them.</summary>
+    public static async Task<IReadOnlyList<ApiLibrary>> LibrariesAsync(AppDbContext db, long userId, LibraryOptions options, CancellationToken ct = default)
+    {
+        var grants = (await StorageAccess.ListForPersonAsync(db, userId, ct)).Where(g => g.IsLibrary).ToList();
+        var ids = grants.Select(g => g.Id).ToArray();
+        var counts = await LibraryService.Shown(db, ids).GroupBy(m => m.StorageId).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct);
+        return grants.Select(g => new ApiLibrary(g.Id.ToString(CultureInfo.InvariantCulture), g.Name, counts.GetValueOrDefault(g.Id), g.Role >= AccessRole.Editor, options.AlbumDateFormat))
+            .ToList();
+    }
+
+    /// <summary>The library of an address (<c>libraries/{lib}</c>) with the role of the person; null when it is none they may see.</summary>
+    public static async Task<(Storage Storage, AccessRole Role)?> OpenAsync(AppDbContext db, long userId, string? library, CancellationToken ct = default)
+    {
+        if (!long.TryParse(library, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id <= 0)
+        {
+            return null;
+        }
+
+        return await StorageAccess.FindAsync(db, userId, id, ct: ct) is { Storage.IsLibrary: true } found ? found : null;
+    }
+
+    /// <summary>The revision of a library: the last change of a photo, an album or a list of it.</summary>
+    public static async Task<long> RevisionAsync(AppDbContext db, long storageId, CancellationToken ct = default)
+    {
+        var media = await db.Media.IgnoreQueryFilters().Where(m => m.StorageId == storageId).MaxAsync(m => (long?)m.Revision, ct) ?? 0;
+        var albums = await db.Albums.IgnoreQueryFilters().Where(a => a.StorageId == storageId).MaxAsync(a => (long?)a.Revision, ct) ?? 0;
+        var lists = await db.Collections.IgnoreQueryFilters().Where(c => c.StorageId == storageId).MaxAsync(c => (long?)c.Revision, ct) ?? 0;
+        return Math.Max(media, Math.Max(albums, lists));
+    }
+
+    /// <summary>A page of the photos of a library in a stable order (by id); the cursor is the last id of the page before.</summary>
+    public static async Task<ApiMediaPage> MediaAsync(AppDbContext db, long storageId, string? cursor, int? limit, CancellationToken ct = default)
+    {
+        var revision = await RevisionAsync(db, storageId, ct);
+        var take = Math.Clamp(limit ?? DefaultPageSize, 1, MaxPageSize);
+        var after = long.TryParse(cursor, NumberStyles.None, CultureInfo.InvariantCulture, out var last) ? last : 0;
+        var rows = await LibraryService.Shown(db, [storageId]).Where(m => m.Id > after).OrderBy(m => m.Id).Take(take).ToListAsync(ct);
+        var next = rows.Count == take ? rows[^1].Id.ToString(CultureInfo.InvariantCulture) : null;
+        return new ApiMediaPage(rows.Select(ToApi).ToList(), next, revision);
+    }
+
+    /// <summary>What changed in a library since a revision: photos changed or moved, photos gone, albums new or renamed, whether the lists changed.</summary>
+    public static async Task<ApiChanges> ChangesAsync(AppDbContext db, long userId, long storageId, long since, CancellationToken ct = default)
+    {
+        var revision = await RevisionAsync(db, storageId, ct);
+        var items = await LibraryService.Shown(db, [storageId]).Where(m => m.Revision > since).OrderBy(m => m.Id).ToListAsync(ct);
+        var deleted = await db.Media.IgnoreQueryFilters().AsNoTracking()
+            .Where(m => m.StorageId == storageId && m.Revision > since && (m.UpdateState == SoftEntity.Deleted || (m.Traits & MediaTraits.LiveVideo) != 0))
+            .OrderBy(m => m.Id).Select(m => m.Id).ToListAsync(ct);
+        var albums = await db.Albums.AsNoTracking().Where(a => a.StorageId == storageId && a.Revision > since).OrderBy(a => a.Path).Select(a => a.Path).ToListAsync(ct);
+        var lists = await db.Collections.IgnoreQueryFilters()
+            .AnyAsync(c => c.StorageId == storageId && c.Revision > since && (c.OwnerId == userId || c.IsShared), ct);
+        return new ApiChanges(items.Select(ToApi).ToList(), deleted.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToList(), albums, revision, lists);
+    }
+
+    /// <summary>Every album of a library, also the empty ones (made by an app and not filled yet).</summary>
+    public static async Task<IReadOnlyList<ApiAlbum>> AlbumsAsync(AppDbContext db, long storageId, CancellationToken ct = default)
+        => await db.Albums.AsNoTracking().Where(a => a.StorageId == storageId).OrderBy(a => a.Path).Select(a => new ApiAlbum(a.Path, a.MediaCount)).ToListAsync(ct);
+
+    /// <summary>A photo of a library the person may see (with its storage, to read its file); null otherwise.</summary>
+    public static Task<Media?> FindAsync(AppDbContext db, long storageId, string? id, CancellationToken ct = default)
+        => long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var mediaId)
+            ? db.Media.AsNoTracking().Include(m => m.Storage).FirstOrDefaultAsync(m => m.Id == mediaId && m.StorageId == storageId && (m.Traits & MediaTraits.LiveVideo) == 0, ct)
+            : Task.FromResult<Media?>(null);
+
+    /// <summary>The marks as an app sent them; null and a field when a value is none of those allowed.</summary>
+    public static (PhotoMarks? Marks, string? Field) ReadMarks(ApiMarksInput? input)
+    {
+        if (input is null)
+        {
+            return (null, "marks");
+        }
+
+        if (input.Rating is < -1 or > 5)
+        {
+            return (null, "rating");
+        }
+
+        if (PhotoMarks.FlagOf(input.Flag) is not { } flag)
+        {
+            return (null, "flag");
+        }
+
+        if (PhotoMarks.LabelOf(input.Label) is not { } label)
+        {
+            return (null, "label");
+        }
+
+        var marks = new PhotoMarks
+        {
+            Rating = input.Rating ?? 0,
+            Flag = flag,
+            Label = label,
+            Keywords = input.Keywords ?? [],
+            Title = input.Title ?? string.Empty,
+            Caption = input.Caption ?? string.Empty,
+            Creator = input.Creator ?? string.Empty,
+            Copyright = input.Copyright ?? string.Empty,
+        };
+        return (marks.Normalized(), null);
+    }
+
+    // ---- trash --------------------------------------------------------------------------------------------------------------------------
+
+    public static ApiTrashItem ToApi(TrashItem t) => new(t.Id.ToString(CultureInfo.InvariantCulture), t.OriginalPath, t.FileName, t.Size,
+        new DateTimeOffset(DateTime.SpecifyKind(t.CreateDate, DateTimeKind.Utc)), t.Type == MediaType.Video ? "video" : "photo");
+
+    // ---- collections ------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>The lists of a library the person sees (theirs and the shared ones), with the photos of that library on them.</summary>
+    public static async Task<IReadOnlyList<ApiCollection>> CollectionsAsync(AppDbContext db, long userId, long storageId, CancellationToken ct = default)
+    {
+        var rows = await db.Collections.AsNoTracking().Where(c => c.StorageId == storageId && (c.OwnerId == userId || c.IsShared)).OrderBy(c => c.Name)
+            .Select(c => new
+            {
+                c.Uid, c.Name, c.Description, c.SmartFilter, c.UpdateDate,
+                Items = c.Items.Where(i => i.Media!.StorageId == storageId && i.Media.UpdateState != SoftEntity.Deleted).OrderBy(i => i.Position).Select(i => i.MediaId).ToList(),
+            })
+            .ToListAsync(ct);
+        return rows.Select(r => new ApiCollection(r.Uid.ToString("D"), r.Name, r.Description ?? string.Empty, r.Items.Select(i => i.ToString(CultureInfo.InvariantCulture)).ToList(),
+            MarkFilter.FromJson(r.SmartFilter), new DateTimeOffset(DateTime.SpecifyKind(r.UpdateDate, DateTimeKind.Utc)))).ToList();
+    }
+
+    /// <summary>
+    /// Makes or replaces a list of a library by the id the device gave it. The owner replaces everything; on a shared list of someone else only the photos change.
+    /// </summary>
+    public static async Task<LibraryChange<Guid>> SaveCollectionAsync(AppDbContext db, long userId, long storageId, string? id, ApiCollectionInput? input, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(id, out var uid) || uid == Guid.Empty)
+        {
+            return LibraryChange<Guid>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.CollectionId"), "id");
+        }
+
+        if (input is null)
+        {
+            return LibraryChange<Guid>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.Body"));
+        }
+
+        var name = (input.Name ?? string.Empty).Trim();
+        if (name.Length == 0)
+        {
+            return LibraryChange<Guid>.Fail(ChangeStatus.Invalid, Text.T("Common.NameRequired"), "name");
+        }
+
+        if (name.Length > CollectionService.NameMax)
+        {
+            return LibraryChange<Guid>.Fail(ChangeStatus.Invalid, Text.T("Lists.Error.NameTooLong", CollectionService.NameMax), "name");
+        }
+
+        var description = (input.Description ?? string.Empty).Trim();
+        if (description.Length > 2000)
+        {
+            return LibraryChange<Guid>.Fail(ChangeStatus.Invalid, Text.T("Lists.Error.TooLong"), "description");
+        }
+
+        var collection = await db.Collections.IgnoreQueryFilters().FirstOrDefaultAsync(c => c.Uid == uid, ct);
+        var owner = collection is null || collection.OwnerId == userId;
+        if (collection is not null && (collection.StorageId != storageId || (!owner && (!collection.IsShared || collection.UpdateState == SoftEntity.Deleted))))
+        {
+            return LibraryChange<Guid>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.CollectionTaken"), "id");
+        }
+
+        if (collection is null)
+        {
+            collection = db.Collections.Add(new Collection { Uid = uid, OwnerId = userId, StorageId = storageId }).Entity;
+        }
+        else if (collection.UpdateState == SoftEntity.Deleted)
+        {
+            collection.UpdateState = SoftEntity.Updated;
+        }
+
+        if (owner)
+        {
+            collection.Name = name;
+            collection.Description = description.Length == 0 ? null : description;
+            collection.SmartFilter = input.SmartFilter?.Normalized().ToJson();
+        }
+
+        collection.UpdateDate = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+
+        // the photos of this library on it: as the device sent them, in its order (only photos of the library the person sees)
+        var wanted = (input.MediaIds ?? []).Select(s => long.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out var mediaId) ? mediaId : 0).Where(m => m > 0).Distinct().ToList();
+        var allowed = (await db.Media.Where(m => m.StorageId == storageId && wanted.Contains(m.Id)).Select(m => m.Id).ToListAsync(ct)).ToHashSet();
+        await db.CollectionItems.Where(i => i.CollectionId == collection.Id && i.Media!.StorageId == storageId).ExecuteDeleteAsync(ct);
+        var position = await db.CollectionItems.Where(i => i.CollectionId == collection.Id).MaxAsync(i => (int?)i.Position, ct) ?? 0;
+        foreach (var mediaId in wanted.Where(allowed.Contains))
+        {
+            db.CollectionItems.Add(new CollectionItem { CollectionId = collection.Id, MediaId = mediaId, Position = ++position });
+        }
+
+        await db.SaveChangesAsync(ct);
+        return LibraryChange<Guid>.Success(uid);
+    }
+
+    /// <summary>Deletes a list of a library (only its owner; the photos stay where they are).</summary>
+    public static async Task<LibraryChange<string>> DeleteCollectionAsync(AppDbContext db, long userId, long storageId, string? id, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(id, out var uid))
+        {
+            return LibraryChange<string>.Fail(ChangeStatus.NotFound);
+        }
+
+        var collection = await db.Collections.FirstOrDefaultAsync(c => c.Uid == uid && c.StorageId == storageId && (c.OwnerId == userId || c.IsShared), ct);
+        if (collection is null)
+        {
+            return LibraryChange<string>.Fail(ChangeStatus.NotFound);
+        }
+
+        if (collection.OwnerId != userId)
+        {
+            return LibraryChange<string>.Fail(ChangeStatus.Forbidden, Text.T("Api.Error.NotOwner"));
+        }
+
+        var name = await CollectionService.DeleteAsync(db, userId, collection.Id, ct);
+        return LibraryChange<string>.Success(name ?? collection.Name);
+    }
+
+    // ---- upload --------------------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Imports one file into an album of a library (made when it is missing): read and indexed like a scan does, written into the folder (a name that is taken gets
+    /// " (2)"), recorded. <paramref name="localFile"/> holds the bytes the app sent. A local storage keeps the time of the file the app had.
+    /// </summary>
+    public static async Task<LibraryChange<Media>> ImportAsync(AppDbContext db, StorageConnections connections, MediaIndexer indexer, long userId, long storageId,
+        string? albumPath, string? fileName, DateTimeOffset? modified, string localFile, CancellationToken ct = default)
+    {
+        var found = await StorageAccess.FindAsync(db, userId, storageId, ct: ct);
+        if (found is not { Storage.IsLibrary: true })
+        {
+            return LibraryChange<Media>.Fail(ChangeStatus.NotFound);
+        }
+
+        if (found.Value.Role < AccessRole.Editor)
+        {
+            return LibraryChange<Media>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
+        }
+
+        if (AlbumService.CleanPath(albumPath) is not { } folder)
+        {
+            return LibraryChange<Media>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "albumPath");
+        }
+
+        var name = AlbumNames.Clean(Path.GetFileName((fileName ?? string.Empty).Replace('\\', '/')));
+        if (name.Length == 0 || !MediaFormats.IsMedia(name))
+        {
+            return LibraryChange<Media>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.FileType"), "file");
+        }
+
+        var provider = connections.Create(found.Value.Storage);
+        try
+        {
+            var (date, _) = AlbumNames.Parse(AlbumNames.FolderName(folder));
+            var facts = await indexer.IndexLocalAsync(localFile, name, date, ct);
+            await StorageFolders.EnsureAsync(provider, folder, ct);
+            var album = await AlbumService.EnsureRecordAsync(db, storageId, folder, ct);
+            var target = await TrashService.FreePathAsync(db, provider, storageId, folder.Length == 0 ? name : $"{folder}/{name}", ct);
+            await using (var content = File.OpenRead(localFile))
+            {
+                await provider.WriteAsync(target, content, content.Length, overwrite: false, ct);
+            }
+
+            if (modified is { } time && provider.LocalPathOf(target) is { } local)
+            {
+                File.SetLastWriteTimeUtc(local, time.UtcDateTime);
+            }
+
+            var entry = await provider.GetAsync(target, ct) ?? throw new StorageException(StorageError.NotFound);
+            var media = new Media { StorageId = storageId, AlbumId = album.Id, Path = target, FileName = AlbumNames.FolderName(target) };
+            facts.ApplyTo(media);
+            media.FileModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);
+            if (facts.TakenDate is null)
+            {
+                media.SortDate = DateTime.SpecifyKind(MetadataReader.ToLocal(modified?.UtcDateTime ?? entry.Modified), DateTimeKind.Unspecified);
+            }
+
+            db.Media.Add(media);
+            ActivityLog.Add(db, userId, "import", media.FileName, "app", storageId: storageId, albumId: album.Id);
+            await db.SaveChangesAsync(ct);
+            await LibraryScanner.PairLivePhotosAsync(db, storageId, ct);
+            await LibraryScanner.RecountAlbumsAsync(db, storageId, ct);
+            return LibraryChange<Media>.Success(media);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return LibraryChange<Media>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex), "file");
+        }
+    }
+
+    // ---- the shape of a photo -------------------------------------------------------------------------------------------------------------
+
+    public static ApiMedia ToApi(Media m)
+    {
+        var develop = DevelopSettings.FromJson(m.Develop);
+        return new ApiMedia(
+            m.Id.ToString(CultureInfo.InvariantCulture),
+            AlbumNames.ParentOf(m.Path),
+            m.FileName,
+            m.Type == MediaType.Video ? "video" : "photo",
+            (m.Traits & MediaTraits.Raw) != 0,
+            m.Size,
+            new DateTimeOffset(DateTime.SpecifyKind(m.FileModified, DateTimeKind.Utc)),
+            DateTime.SpecifyKind(m.TakenDate ?? m.SortDate, DateTimeKind.Unspecified),
+            m.Width,
+            m.Height,
+            m.CameraMake,
+            m.CameraModel,
+            m.LensModel,
+            m.FNumber,
+            m.ExposureTime,
+            m.Iso,
+            m.FocalLength,
+            m.Latitude,
+            m.Longitude,
+            new ApiMarks(m.Rating, PhotoMarks.FlagName(m.Flag), PhotoMarks.LabelName(m.Label), m.Keywords ?? [], m.Title ?? string.Empty, m.Caption ?? string.Empty,
+                m.Creator ?? string.Empty, m.Copyright ?? string.Empty),
+            develop.IsDefault ? null : develop,
+            VersionOf(m));
+    }
+
+    /// <summary>A short fingerprint of what an app shows of a photo: the file, the marks, the development (a move does not change it).</summary>
+    public static string VersionOf(Media m)
+    {
+        var text = string.Join('\n', m.ContentHash, m.Size.ToString(CultureInfo.InvariantCulture), m.FileModified.Ticks.ToString(CultureInfo.InvariantCulture),
+            m.Rating.ToString(CultureInfo.InvariantCulture), ((int)m.Flag).ToString(CultureInfo.InvariantCulture), ((int)m.Label).ToString(CultureInfo.InvariantCulture),
+            string.Join('\u001f', m.Keywords ?? []), m.Title, m.Caption, m.Creator, m.Copyright, m.Develop, m.Width.ToString(CultureInfo.InvariantCulture),
+            m.Height.ToString(CultureInfo.InvariantCulture));
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
+    }
+}

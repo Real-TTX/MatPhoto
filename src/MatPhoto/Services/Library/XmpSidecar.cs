@@ -1,0 +1,422 @@
+using System.Globalization;
+using System.Text;
+using System.Xml;
+using System.Xml.Linq;
+using MatPhoto.Data;
+
+namespace MatPhoto.Services.Library;
+
+/// <summary>What a sidecar says about its photo.</summary>
+public sealed record SidecarContent(PhotoMarks Marks, DevelopSettings Develop);
+
+/// <summary>
+/// The XMP sidecar of a photo (<c>IMG_0001.JPG.xmp</c>): plain XML that Lightroom, Bridge, darktable, digiKam and ThixPhoto read. MatPhoto writes only the
+/// properties of ThixPhoto's FORMAT.md and keeps everything else in the file as it was (a sidecar of Lightroom keeps its tone curve, its masks, its history):
+/// <list type="bullet">
+/// <item><c>xmp:Rating</c> (0–5; −1 = rejected), <c>xmp:Label</c> (Red, Yellow, Green, Blue, Purple), <c>thixphoto:Flag</c> (pick, reject)</item>
+/// <item><c>dc:subject</c> and <c>lr:hierarchicalSubject</c> (keywords, <c>Familie|Julius</c>), <c>dc:title</c>, <c>dc:description</c>, <c>dc:creator</c>, <c>dc:rights</c></item>
+/// <item><c>crs:Exposure2012</c>, <c>crs:Contrast2012</c>, <c>crs:Highlights2012</c>, <c>crs:Shadows2012</c>, <c>crs:Whites2012</c>, <c>crs:Blacks2012</c>,
+/// <c>crs:IncrementalTemperature</c>, <c>crs:IncrementalTint</c>, <c>crs:Vibrance</c>, <c>crs:Saturation</c>, <c>crs:Clarity2012</c>, <c>crs:Dehaze</c>,
+/// <c>crs:Sharpness</c>, <c>crs:PostCropVignetteAmount</c>, <c>crs:ConvertToGrayscale</c></item>
+/// <item><c>thixphoto:Rotation</c>, <c>thixphoto:FlipHorizontal</c>, <c>thixphoto:Angle</c>, <c>thixphoto:CropLeft|Top|Right|Bottom</c></item>
+/// </list>
+/// A sidecar of Adobe (<c>IMG_0001.xmp</c>) is read when there is no own one; MatPhoto always writes its own name.
+/// </summary>
+public static class XmpSidecar
+{
+    /// <summary>A sidecar larger than this is not read (not a sidecar).</summary>
+    public const long MaxBytes = 4L * 1024 * 1024;
+
+    public static readonly XNamespace X = "adobe:ns:meta/";
+    public static readonly XNamespace Rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    public static readonly XNamespace Xmp = "http://ns.adobe.com/xap/1.0/";
+    public static readonly XNamespace Dc = "http://purl.org/dc/elements/1.1/";
+    public static readonly XNamespace Lr = "http://ns.adobe.com/lightroom/1.0/";
+    public static readonly XNamespace Crs = "http://ns.adobe.com/camera-raw-settings/1.0/";
+    public static readonly XNamespace Thix = "https://thixphoto.de/ns/1.0/";
+    private static readonly XNamespace XmlNs = XNamespace.Xml;
+
+    private static readonly (string Name, Func<DevelopSettings, double> Get, Func<DevelopSettings, double, DevelopSettings> Set, double Min, double Max)[] ToneProperties =
+    [
+        ("Exposure2012", s => s.Exposure, (s, v) => s with { Exposure = v }, -5, 5),
+        ("Contrast2012", s => s.Contrast, (s, v) => s with { Contrast = v }, -100, 100),
+        ("Highlights2012", s => s.Highlights, (s, v) => s with { Highlights = v }, -100, 100),
+        ("Shadows2012", s => s.Shadows, (s, v) => s with { Shadows = v }, -100, 100),
+        ("Whites2012", s => s.Whites, (s, v) => s with { Whites = v }, -100, 100),
+        ("Blacks2012", s => s.Blacks, (s, v) => s with { Blacks = v }, -100, 100),
+        ("IncrementalTemperature", s => s.Temperature, (s, v) => s with { Temperature = v }, -100, 100),
+        ("IncrementalTint", s => s.Tint, (s, v) => s with { Tint = v }, -100, 100),
+        ("Vibrance", s => s.Vibrance, (s, v) => s with { Vibrance = v }, -100, 100),
+        ("Saturation", s => s.Saturation, (s, v) => s with { Saturation = v }, -100, 100),
+        ("Clarity2012", s => s.Clarity, (s, v) => s with { Clarity = v }, -100, 100),
+        ("Dehaze", s => s.Dehaze, (s, v) => s with { Dehaze = v }, -100, 100),
+        ("Sharpness", s => s.Sharpness, (s, v) => s with { Sharpness = v }, 0, 150),
+        ("PostCropVignetteAmount", s => s.Vignette, (s, v) => s with { Vignette = v }, -100, 100),
+    ];
+
+    private static readonly (string Name, Func<DevelopSettings, double> Get, Func<DevelopSettings, double, DevelopSettings> Set, double Min, double Max, double Default)[] GeometryProperties =
+    [
+        ("Angle", s => s.Angle, (s, v) => s with { Angle = v }, -45, 45, 0),
+        ("CropLeft", s => s.CropLeft, (s, v) => s with { CropLeft = v }, 0, 1, 0),
+        ("CropTop", s => s.CropTop, (s, v) => s with { CropTop = v }, 0, 1, 0),
+        ("CropRight", s => s.CropRight, (s, v) => s with { CropRight = v }, 0, 1, 1),
+        ("CropBottom", s => s.CropBottom, (s, v) => s with { CropBottom = v }, 0, 1, 1),
+    ];
+
+    /// <summary>The sidecar MatPhoto writes for a file: <c>IMG_0001.JPG.xmp</c>.</summary>
+    public static string SidecarOf(string path) => path + ".xmp";
+
+    /// <summary>The sidecar Lightroom writes for a file: <c>IMG_0001.xmp</c> (read when there is no own one).</summary>
+    public static string AdobeSidecarOf(string path)
+    {
+        var slash = path.LastIndexOf('/');
+        var dot = path.LastIndexOf('.');
+        return (dot > slash ? path[..dot] : path) + ".xmp";
+    }
+
+    /// <summary>Whether a file name is a sidecar (<c>.xmp</c>).</summary>
+    public static bool IsSidecar(string fileName) => fileName.EndsWith(".xmp", StringComparison.OrdinalIgnoreCase) && !fileName.StartsWith('.');
+
+    /// <summary>Reads the text of a sidecar; null when it is no XMP (broken, or not XML).</summary>
+    public static SidecarContent? Read(string text)
+    {
+        try
+        {
+            var document = Parse(text);
+            return new SidecarContent(ReadMarks(document), ReadDevelop(document));
+        }
+        catch (XmlException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The text of a sidecar with these marks and this development: the properties of FORMAT.md are replaced, every other one of <paramref name="existing"/> stays.</summary>
+    public static string Write(string? existing, PhotoMarks marks, DevelopSettings develop)
+    {
+        XDocument? document = null;
+        if (!string.IsNullOrWhiteSpace(existing))
+        {
+            try
+            {
+                document = Parse(existing);
+            }
+            catch (XmlException)
+            {
+                // a broken file is replaced
+            }
+        }
+
+        return Serialize(Update(document, marks, develop));
+    }
+
+    /// <summary>Reads XMP text (a sidecar or the packet of a file). A DTD is refused (no entities from outside).</summary>
+    public static XDocument Parse(string text)
+    {
+        var start = text.IndexOf('<');
+        var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxBytes * 2 };
+        using var reader = XmlReader.Create(new StringReader(start > 0 ? text[start..] : text), settings);
+        return XDocument.Load(reader, LoadOptions.PreserveWhitespace);
+    }
+
+    public static PhotoMarks ReadMarks(XDocument document)
+    {
+        var descriptions = Descriptions(document).ToList();
+        var ratingText = Simple(descriptions, Xmp + "Rating");
+        var rating = double.TryParse(ratingText, NumberStyles.Float, CultureInfo.InvariantCulture, out var stars) ? (int)Math.Round(stars) : 0;
+        var flag = Simple(descriptions, Thix + "Flag") switch
+        {
+            "pick" => PhotoFlag.Pick,
+            "reject" => PhotoFlag.Reject,
+            "none" => PhotoFlag.None,
+            _ => rating < 0 ? PhotoFlag.Reject : PhotoFlag.None,
+        };
+
+        var hierarchical = Array(descriptions, Lr + "hierarchicalSubject");
+        var flat = Array(descriptions, Dc + "subject");
+        var keywords = new List<string>(hierarchical);
+
+        // a flat keyword that is a part of a hierarchical one is that one (Lightroom writes both)
+        foreach (var keyword in flat)
+        {
+            if (!keywords.Any(known => known.Split('|').Contains(keyword, StringComparer.OrdinalIgnoreCase)))
+            {
+                keywords.Add(keyword);
+            }
+        }
+
+        return new PhotoMarks
+        {
+            Rating = Math.Clamp(rating, 0, 5),
+            Flag = flag,
+            Label = PhotoMarks.LabelOf(Simple(descriptions, Xmp + "Label")) ?? ColorLabel.None,
+            Keywords = [.. keywords.Where(keyword => keyword.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)],
+            Title = Array(descriptions, Dc + "title").FirstOrDefault() ?? string.Empty,
+            Caption = Array(descriptions, Dc + "description").FirstOrDefault() ?? string.Empty,
+            Creator = Array(descriptions, Dc + "creator").FirstOrDefault() ?? string.Empty,
+            Copyright = Array(descriptions, Dc + "rights").FirstOrDefault() ?? string.Empty,
+        }.Normalized();
+    }
+
+    public static DevelopSettings ReadDevelop(XDocument document)
+    {
+        var descriptions = Descriptions(document).ToList();
+        var settings = DevelopSettings.Default;
+        foreach (var (name, _, set, min, max) in ToneProperties)
+        {
+            if (Number(descriptions, Crs + name) is { } value)
+            {
+                settings = set(settings, Math.Clamp(value, min, max));
+            }
+        }
+
+        foreach (var (name, _, set, min, max, _) in GeometryProperties)
+        {
+            if (Number(descriptions, Thix + name) is { } value)
+            {
+                settings = set(settings, Math.Clamp(value, min, max));
+            }
+        }
+
+        return (settings with
+        {
+            Grayscale = string.Equals(Simple(descriptions, Crs + "ConvertToGrayscale"), "True", StringComparison.OrdinalIgnoreCase),
+            Rotation = (int)(Number(descriptions, Thix + "Rotation") ?? 0) & 3,
+            FlipHorizontal = string.Equals(Simple(descriptions, Thix + "FlipHorizontal"), "True", StringComparison.OrdinalIgnoreCase),
+        }).Clamped();
+    }
+
+    /// <summary>The sidecar with these marks and this development: the properties of FORMAT.md are replaced, every other one stays.</summary>
+    public static XDocument Update(XDocument? existing, PhotoMarks marks, DevelopSettings develop)
+    {
+        var document = existing ?? NewDocument();
+        var descriptions = Descriptions(document).ToList();
+        if (descriptions.Count == 0)
+        {
+            var rdf = document.Descendants(Rdf + "RDF").FirstOrDefault();
+            if (rdf is null)
+            {
+                document = NewDocument();
+                rdf = document.Descendants(Rdf + "RDF").First();
+            }
+
+            rdf.Add(new XElement(Rdf + "Description", new XAttribute(Rdf + "about", string.Empty)));
+            descriptions = Descriptions(document).ToList();
+        }
+
+        var owned = new List<XName> { Xmp + "Rating", Xmp + "Label", Dc + "subject", Lr + "hierarchicalSubject", Dc + "title", Dc + "description", Dc + "creator",
+            Dc + "rights", Crs + "ConvertToGrayscale", Thix + "Flag", Thix + "Rotation", Thix + "FlipHorizontal" };
+        owned.AddRange(ToneProperties.Select(property => Crs + property.Name));
+        owned.AddRange(GeometryProperties.Select(property => Thix + property.Name));
+        foreach (var description in descriptions)
+        {
+            foreach (var name in owned)
+            {
+                description.Attribute(name)?.Remove();
+                description.Elements(name).Remove();
+            }
+        }
+
+        var target = descriptions[0];
+        EnsureNamespace(target, "xmp", Xmp);
+        EnsureNamespace(target, "dc", Dc);
+        EnsureNamespace(target, "lr", Lr);
+        EnsureNamespace(target, "crs", Crs);
+        EnsureNamespace(target, "thixphoto", Thix);
+
+        var rating = marks.Flag == PhotoFlag.Reject && marks.Rating == 0 ? -1 : marks.Rating;
+        if (rating != 0)
+        {
+            target.SetAttributeValue(Xmp + "Rating", rating.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (marks.Label != ColorLabel.None)
+        {
+            target.SetAttributeValue(Xmp + "Label", marks.Label.ToString());
+        }
+
+        if (marks.Flag != PhotoFlag.None)
+        {
+            target.SetAttributeValue(Thix + "Flag", PhotoMarks.FlagName(marks.Flag));
+        }
+
+        foreach (var (name, get, _, _, _) in ToneProperties)
+        {
+            var value = get(develop);
+            if (value != 0)
+            {
+                target.SetAttributeValue(Crs + name, FormatNumber(Crs + name, value));
+            }
+        }
+
+        if (develop.Grayscale)
+        {
+            target.SetAttributeValue(Crs + "ConvertToGrayscale", "True");
+        }
+
+        if (develop.Rotation != 0)
+        {
+            target.SetAttributeValue(Thix + "Rotation", develop.Rotation.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (develop.FlipHorizontal)
+        {
+            target.SetAttributeValue(Thix + "FlipHorizontal", "True");
+        }
+
+        foreach (var (name, get, _, _, _, defaultValue) in GeometryProperties)
+        {
+            var value = get(develop);
+            if (Math.Abs(value - defaultValue) > 0.00001)
+            {
+                target.SetAttributeValue(Thix + name, Math.Round(value, 5).ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        // keywords: the flat list for every program, the hierarchy for Lightroom
+        if (marks.Keywords.Count > 0)
+        {
+            var flat = marks.Keywords.SelectMany(keyword => keyword.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            target.Add(ArrayElement(Dc + "subject", "Bag", flat));
+            if (marks.Keywords.Any(keyword => keyword.Contains('|')))
+            {
+                target.Add(ArrayElement(Lr + "hierarchicalSubject", "Bag", marks.Keywords));
+            }
+        }
+
+        AddAlternative(target, Dc + "title", marks.Title);
+        AddAlternative(target, Dc + "description", marks.Caption);
+        if (marks.Creator.Length > 0)
+        {
+            target.Add(ArrayElement(Dc + "creator", "Seq", [marks.Creator]));
+        }
+
+        AddAlternative(target, Dc + "rights", marks.Copyright);
+        return document;
+    }
+
+    /// <summary>The text of a sidecar, as Adobe writes it (an xpacket, indented).</summary>
+    public static string Serialize(XDocument document)
+    {
+        var root = document.Root!;
+        var settings = new XmlWriterSettings { OmitXmlDeclaration = true, Indent = true, IndentChars = " ", Encoding = new UTF8Encoding(false) };
+        var builder = new StringBuilder();
+        builder.Append("<?xpacket begin=\"﻿\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n");
+        var clean = new XElement(root);
+        foreach (var text in clean.DescendantNodes().OfType<XText>().Where(text => string.IsNullOrWhiteSpace(text.Value)).ToList())
+        {
+            text.Remove();
+        }
+
+        using (var writer = XmlWriter.Create(builder, settings))
+        {
+            clean.WriteTo(writer);
+        }
+
+        builder.Append("\n<?xpacket end=\"w\"?>\n");
+        return builder.ToString().Replace("\r\n", "\n", StringComparison.Ordinal);
+    }
+
+    private static XDocument NewDocument() => new(
+        new XElement(X + "xmpmeta",
+            new XAttribute(XNamespace.Xmlns + "x", X),
+            new XAttribute(X + "xmptk", "MatPhoto"),
+            new XElement(Rdf + "RDF",
+                new XAttribute(XNamespace.Xmlns + "rdf", Rdf),
+                new XElement(Rdf + "Description", new XAttribute(Rdf + "about", string.Empty)))));
+
+    private static IEnumerable<XElement> Descriptions(XDocument document) => document.Descendants(Rdf + "Description");
+
+    private static void EnsureNamespace(XElement element, string prefix, XNamespace ns)
+    {
+        if (element.GetNamespaceOfPrefix(prefix) is null && element.GetPrefixOfNamespace(ns) is null)
+        {
+            element.SetAttributeValue(XNamespace.Xmlns + prefix, ns.NamespaceName);
+        }
+    }
+
+    /// <summary>A simple property: an attribute or an element of a description.</summary>
+    private static string? Simple(IEnumerable<XElement> descriptions, XName name)
+    {
+        foreach (var description in descriptions)
+        {
+            if (description.Attribute(name) is { } attribute)
+            {
+                return attribute.Value.Trim();
+            }
+
+            if (description.Element(name) is { } element && !element.HasElements)
+            {
+                return element.Value.Trim();
+            }
+        }
+
+        return null;
+    }
+
+    private static double? Number(IEnumerable<XElement> descriptions, XName name) =>
+        Simple(descriptions, name) is { } text && double.TryParse(text.TrimStart('+'), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value)
+            ? value
+            : null;
+
+    /// <summary>The items of an array property (Bag, Seq, Alt), or a simple value as one item.</summary>
+    private static List<string> Array(IEnumerable<XElement> descriptions, XName name)
+    {
+        foreach (var description in descriptions)
+        {
+            if (description.Element(name) is { } element)
+            {
+                var items = element.Descendants(Rdf + "li").Select(item => item.Value.Trim()).Where(item => item.Length > 0).ToList();
+                if (items.Count == 0 && !element.HasElements && element.Value.Trim().Length > 0)
+                {
+                    items.Add(element.Value.Trim());
+                }
+
+                // an Alt: the default language first
+                var alternative = element.Element(Rdf + "Alt")?.Elements(Rdf + "li").FirstOrDefault(item => (string?)item.Attribute(XmlNs + "lang") == "x-default");
+                if (alternative is not null && alternative.Value.Trim().Length > 0)
+                {
+                    items.Remove(alternative.Value.Trim());
+                    items.Insert(0, alternative.Value.Trim());
+                }
+
+                return items;
+            }
+
+            if (description.Attribute(name) is { } attribute && attribute.Value.Trim().Length > 0)
+            {
+                return [attribute.Value.Trim()];
+            }
+        }
+
+        return [];
+    }
+
+    private static XElement ArrayElement(XName name, string kind, IEnumerable<string> items) =>
+        new(name, new XElement(Rdf + kind, items.Select(item => new XElement(Rdf + "li", item))));
+
+    private static void AddAlternative(XElement target, XName name, string value)
+    {
+        if (value.Length > 0)
+        {
+            target.Add(new XElement(name, new XElement(Rdf + "Alt", new XElement(Rdf + "li", new XAttribute(XmlNs + "lang", "x-default"), value))));
+        }
+    }
+
+    /// <summary>Numbers as Adobe writes them: the exposure with a sign and two decimals, the sliders as whole numbers with a sign.</summary>
+    private static string FormatNumber(XName name, double value)
+    {
+        if (name == Crs + "Exposure2012")
+        {
+            return value.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture);
+        }
+
+        if (name == Crs + "Sharpness")
+        {
+            return Math.Round(value).ToString(CultureInfo.InvariantCulture);
+        }
+
+        return Math.Round(value).ToString("+0;-0;0", CultureInfo.InvariantCulture);
+    }
+}

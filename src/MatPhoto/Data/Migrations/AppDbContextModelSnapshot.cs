@@ -22,6 +22,8 @@ namespace MatPhoto.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.HasSequence("LibraryRevision");
+
             modelBuilder.Entity("MatPhoto.Data.Activity", b =>
                 {
                     b.Property<long>("Id")
@@ -120,6 +122,10 @@ namespace MatPhoto.Data.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<long>("Revision")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime?>("StartDate")
                         .HasColumnType("timestamp without time zone");
 
@@ -146,7 +152,67 @@ namespace MatPhoto.Data.Migrations
 
                     b.HasIndex("StorageId", "Path");
 
+                    b.HasIndex("StorageId", "Revision");
+
                     b.ToTable("Album", (string)null);
+                });
+
+            modelBuilder.Entity("MatPhoto.Data.AppToken", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Client")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTime>("CreateDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("CreateUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("DeviceName")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<bool>("IsRevoked")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("LastIpAddress")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime?>("LastUsedDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("UpdateDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("UpdateUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("UserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("AppToken", (string)null);
                 });
 
             modelBuilder.Entity("MatPhoto.Data.Collection", b =>
@@ -185,6 +251,22 @@ namespace MatPhoto.Data.Migrations
                     b.Property<long>("OwnerId")
                         .HasColumnType("bigint");
 
+                    b.Property<long>("Revision")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SmartFilter")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<long?>("StorageId")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("Uid")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
                     b.Property<DateTime>("UpdateDate")
                         .HasColumnType("timestamp with time zone");
 
@@ -197,6 +279,11 @@ namespace MatPhoto.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("OwnerId");
+
+                    b.HasIndex("Uid")
+                        .IsUnique();
+
+                    b.HasIndex("StorageId", "Revision");
 
                     b.ToTable("Collection", (string)null);
                 });
@@ -238,6 +325,68 @@ namespace MatPhoto.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("CollectionItem", (string)null);
+                });
+
+            modelBuilder.Entity("MatPhoto.Data.DeviceLink", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<long?>("AppTokenId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Client")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTime>("CreateDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("CreateUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("DeviceCodeHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("DeviceName")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTime>("ExpiresDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<short>("State")
+                        .HasColumnType("smallint");
+
+                    b.Property<DateTime>("UpdateDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("UpdateUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("UserCode")
+                        .IsRequired()
+                        .HasMaxLength(9)
+                        .HasColumnType("character varying(9)");
+
+                    b.Property<long?>("UserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeviceCodeHash")
+                        .IsUnique();
+
+                    b.HasIndex("UserCode");
+
+                    b.ToTable("DeviceLink", (string)null);
                 });
 
             modelBuilder.Entity("MatPhoto.Data.DuplicateDismissal", b =>
@@ -658,6 +807,10 @@ namespace MatPhoto.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("Caption")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
                     b.Property<string>("City")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
@@ -666,6 +819,10 @@ namespace MatPhoto.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Copyright")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<string>("Country")
                         .HasMaxLength(100)
@@ -681,8 +838,20 @@ namespace MatPhoto.Data.Migrations
                     b.Property<long?>("CreateUserId")
                         .HasColumnType("bigint");
 
+                    b.Property<string>("Creator")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<int>("DateSource")
                         .HasColumnType("integer");
+
+                    b.Property<string>("Develop")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<string>("DevelopHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<int?>("DurationMs")
                         .HasColumnType("integer");
@@ -704,6 +873,9 @@ namespace MatPhoto.Data.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<short>("Flag")
+                        .HasColumnType("smallint");
+
                     b.Property<double?>("FocalLength")
                         .HasColumnType("double precision");
 
@@ -712,6 +884,13 @@ namespace MatPhoto.Data.Migrations
 
                     b.Property<int?>("Iso")
                         .HasColumnType("integer");
+
+                    b.PrimitiveCollection<string[]>("Keywords")
+                        .IsRequired()
+                        .HasColumnType("text[]");
+
+                    b.Property<short>("Label")
+                        .HasColumnType("smallint");
 
                     b.Property<double?>("Latitude")
                         .HasColumnType("double precision");
@@ -739,9 +918,22 @@ namespace MatPhoto.Data.Migrations
                     b.Property<long?>("PerceptualHash")
                         .HasColumnType("bigint");
 
+                    b.Property<short>("Rating")
+                        .HasColumnType("smallint");
+
                     b.Property<string>("Region")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
+
+                    b.Property<long>("Revision")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime?>("SidecarModified")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("SidecarSize")
+                        .HasColumnType("bigint");
 
                     b.Property<long>("Size")
                         .HasColumnType("bigint");
@@ -761,6 +953,10 @@ namespace MatPhoto.Data.Migrations
 
                     b.Property<int>("ThumbState")
                         .HasColumnType("integer");
+
+                    b.Property<string>("Title")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<int>("Traits")
                         .HasColumnType("integer");
@@ -792,6 +988,9 @@ namespace MatPhoto.Data.Migrations
 
                     b.HasIndex("PerceptualHash");
 
+                    b.HasIndex("Rating")
+                        .HasFilter("\"Rating\" > 0");
+
                     b.HasIndex("SortDate");
 
                     b.HasIndex("ThumbState");
@@ -801,6 +1000,8 @@ namespace MatPhoto.Data.Migrations
                     b.HasIndex("CountryCode", "City");
 
                     b.HasIndex("StorageId", "Path");
+
+                    b.HasIndex("StorageId", "Revision");
 
                     b.ToTable("Media", (string)null);
                 });
@@ -1182,6 +1383,65 @@ namespace MatPhoto.Data.Migrations
                     b.ToTable("SystemSetting", (string)null);
                 });
 
+            modelBuilder.Entity("MatPhoto.Data.TrashItem", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreateDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("CreateUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<bool>("HasSidecar")
+                        .HasColumnType("boolean");
+
+                    b.Property<long?>("MediaId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("OriginalPath")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<long>("Size")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("StorageId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("TrashPath")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<int>("Type")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("UpdateDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("UpdateUserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MediaId");
+
+                    b.HasIndex("StorageId");
+
+                    b.ToTable("TrashItem", (string)null);
+                });
+
             modelBuilder.Entity("MatPhoto.Data.User", b =>
                 {
                     b.Property<long>("Id")
@@ -1343,6 +1603,17 @@ namespace MatPhoto.Data.Migrations
                     b.Navigation("Storage");
                 });
 
+            modelBuilder.Entity("MatPhoto.Data.AppToken", b =>
+                {
+                    b.HasOne("MatPhoto.Data.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("MatPhoto.Data.Collection", b =>
                 {
                     b.HasOne("MatPhoto.Data.User", "Owner")
@@ -1350,6 +1621,11 @@ namespace MatPhoto.Data.Migrations
                         .HasForeignKey("OwnerId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("MatPhoto.Data.Storage", null)
+                        .WithMany()
+                        .HasForeignKey("StorageId")
+                        .OnDelete(DeleteBehavior.Cascade);
 
                     b.Navigation("Owner");
                 });
@@ -1485,6 +1761,17 @@ namespace MatPhoto.Data.Migrations
                     b.Navigation("Storage");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("MatPhoto.Data.TrashItem", b =>
+                {
+                    b.HasOne("MatPhoto.Data.Storage", "Storage")
+                        .WithMany()
+                        .HasForeignKey("StorageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Storage");
                 });
 
             modelBuilder.Entity("MatPhoto.Data.UserSession", b =>
