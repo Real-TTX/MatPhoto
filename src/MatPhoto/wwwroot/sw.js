@@ -5,7 +5,7 @@
    - Thumbnails and previews (/media/{id}/thumb|preview?v=…): their address names their content, so they come from the cache first (the last 3000), and the
      photos you scrolled through are there offline too.
    - Originals, videos, uploads, the platform API and every change (POST) are never touched. */
-const VERSION = 'matphoto-v2';
+const VERSION = 'matphoto-v3';
 const PAGES = 'mp-pages';
 const THUMBS = 'mp-thumbs';
 const SHELL = [
