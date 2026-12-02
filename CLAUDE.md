@@ -21,7 +21,7 @@ it on). Other AI features are not part of it yet. **Apps**: the desktop app **Th
 (`/api/apps/v1`, device sign-in, bearer tokens; contract: ThixPhoto's `docs/MATPHOTO-API.md`, notes in `docs/APP-API.md`). **Marks** (stars, pick/reject,
 colour, keywords, title, caption) and a non-destructive **development** live in the XMP sidecar beside each file and are shown, set and filtered in the web too.
 
-Stack: ASP.NET Core on **.NET 10**, C#, **Razor Pages**, EF Core + **PostgreSQL**, the **MatUi** toolkit of MatDesign (`wwwroot/matui`, release **0.12.0**,
+Stack: ASP.NET Core on **.NET 10**, C#, **Razor Pages**, EF Core + **PostgreSQL**, the **MatUi** toolkit of MatDesign (`wwwroot/matui`, release **0.13.0**,
 bundled from `origin/main`: never edit by hand), plain JavaScript ES modules without a build step. Magick.NET (ImageMagick), MetadataExtractor (EXIF/XMP/QuickTime),
 ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web port **4830** (pgAdmin 4831, local Postgres 4832). UI languages: English and German
 (catalog in `Resources/Texts/*.json`, German with "du"). Accent: orchid `#b81f8a` (white text 5.8:1).
@@ -144,7 +144,7 @@ system leaves (`MediaFormats.IsLeftover`: `@eaDir`, `.DS_Store`, `Thumbs.db`) go
 
 **UI (MatDesign rules)**: CRUD = list page (toolbar above, table/cards, pager under it, actions left below) + separate edit page (Save, Back, space, Delete); a
 storage has **tabs** (General, Access), System has tabs (General, Thumbnails, Import). The grid and the viewer are the special UI of the app (the viewer on black),
-built on the toolkit. Icons via `Ui.Icon` (toolkit sprite + `wwwroot/img/app-icons.svg`). Every `td` has `data-label`. The version at the foot of the menu links to `/About`.
+built on the toolkit. Icons via `Ui.Icon` (toolkit sprite + `wwwroot/img/app-icons.svg`). Every `td` has `data-label`. The version at the foot of the menu links to `/About`. The look is `airy` (`data-look` on `<html>` in every layout, MatDesign rule COLOR-12).
 
 **Code**: Microsoft C# guidelines, file-scoped namespaces, `.editorconfig`. The business layer is static classes taking the `AppDbContext` and the person. No database
 queries in page models or views beyond calling the business layer (the admin page Scans reads counts directly – keep it small). English identifiers and comments,

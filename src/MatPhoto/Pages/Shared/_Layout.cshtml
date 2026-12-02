@@ -18,7 +18,7 @@
     var current = areas.First(a => a.Id == area);
 }
 <!DOCTYPE html>
-<html @ClientTexts.RootAttributes() data-app="@Ui.AppId" data-user="@user.Id" data-scheme="@user.Scheme"@Html.Raw(themeAttr)>
+<html @ClientTexts.RootAttributes() data-app="@Ui.AppId" data-look="airy" data-user="@user.Id" data-scheme="@user.Scheme"@Html.Raw(themeAttr)>
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
