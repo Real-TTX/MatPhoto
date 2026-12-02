@@ -929,11 +929,16 @@ class Viewer {
     const id = this.id;
     const current = this.detail?.marks;
     if (!current || !this.detail.canEdit) return;
+    // the panel is drawn again: the field that had the focus is gone (the keys of the viewer must go on working)
+    const field = this.info.contains(document.activeElement) ? document.activeElement.getAttribute('name') : null;
     try {
       const data = await request('POST', `/live/media/${id}/marks`, { ...current, ...change });
       if (this.id !== id) return;
       this.detail.marks = data.marks;
       this.describe(this.detail);
+      const again = field === 'keyword' ? this.info.querySelector('input[name="keyword"]') : null;
+      if (again) again.focus();
+      else if (!this.node.contains(document.activeElement)) this.node.focus({ preventScroll: true });
       this.grid.setMarks([id], { rating: data.marks.rating, flag: data.marks.flag, label: data.marks.label });
       if (change.keywords) knownKeywords = null;
     } catch (e) {
