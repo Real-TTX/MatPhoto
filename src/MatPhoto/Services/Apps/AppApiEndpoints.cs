@@ -76,12 +76,18 @@ public static class AppApiEndpoints
         lib.MapGet("", async (AppDbContext db, CurrentUser me, LibrarySettings settings, CancellationToken ct) =>
             Results.Json(await AppLibrary.LibrariesAsync(db, me.RequiredId, settings.Current, ct), Json));
 
-        lib.MapGet("{lib}/media", async (string lib, string? cursor, int? limit, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+        lib.MapGet("{lib}/media", async (string lib, string? cursor, int? limit, AppDbContext db, CurrentUser me, CancellationToken ct) =>
             await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found
-                ? Results.Json(await AppLibrary.MediaAsync(db, connections, found.Storage, cursor, limit, ct), Json)
+                ? Results.Json(await AppLibrary.MediaAsync(db, found.Storage.Id, cursor, limit, ct), Json)
                 : NotFound());
 
-        lib.MapGet("{lib}/changes", async (string lib, string? since, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+        // one photo as its sidecar says it (read first when an older reader read it): an app about to copy its development or open it asks for this
+        lib.MapGet("{lib}/media/{id}", async (string lib, string id, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+            await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found && await AppLibrary.PhotoAsync(db, connections, found.Storage, id, ct) is { } media
+                ? Results.Json(media, Json)
+                : NotFound());
+
+        lib.MapGet("{lib}/changes", async (string lib, string? since, AppDbContext db, CurrentUser me, CancellationToken ct) =>
         {
             if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is not { } found)
             {
@@ -89,7 +95,7 @@ public static class AppApiEndpoints
             }
 
             var revision = long.TryParse(since, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? Math.Max(0, value) : 0;
-            return Results.Json(await AppLibrary.ChangesAsync(db, connections, me.RequiredId, found.Storage, revision, ct), Json);
+            return Results.Json(await AppLibrary.ChangesAsync(db, me.RequiredId, found.Storage.Id, revision, ct), Json);
         });
 
         lib.MapGet("{lib}/albums", async (string lib, AppDbContext db, CurrentUser me, CancellationToken ct) =>

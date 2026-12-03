@@ -352,7 +352,7 @@ public sealed class FtpProvider(StorageSettings settings, ConnectionPool<AsyncFt
         }
         catch (FtpCommandException ex) when (ex.CompletionCode is "550" or "553")
         {
-            throw new StorageException(ex.Message.Contains("ermission", StringComparison.Ordinal) ? StorageError.AccessDenied : StorageError.NotFound, ex.Message, ex);
+            throw new StorageException(CodeOf550(ex.Message), ex.Message, ex);
         }
         catch (Exception ex) when (ex is TimeoutException)
         {
@@ -370,6 +370,16 @@ public sealed class FtpProvider(StorageSettings settings, ConnectionPool<AsyncFt
             throw new StorageException(StorageError.Remote, ex.Message, ex);
         }
     }
+
+    /// <summary>
+    /// What a 550 (553) means: the right is missing when the server says so ("Permission denied", "Access denied", "Not allowed", in any case), else the file is not
+    /// there.
+    /// </summary>
+    internal static StorageError CodeOf550(string? message) =>
+        message is not null && (message.Contains("denied", StringComparison.OrdinalIgnoreCase) || message.Contains("permission", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("not allowed", StringComparison.OrdinalIgnoreCase))
+            ? StorageError.AccessDenied
+            : StorageError.NotFound;
 
     private string Remote(string home, string relative) => PathGuard.Remote(_useHome ? home : _base, relative);
 

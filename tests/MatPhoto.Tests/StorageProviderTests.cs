@@ -117,6 +117,35 @@ public sealed class StorageProviderTests
     }
 
     [Fact]
+    public void A_lock_of_another_program_is_no_missing_right_and_an_ftp_550_says_which_it_is()
+    {
+        // a lock passes (SMB sharing violation, WebDAV 423): Locked, not AccessDenied
+        Assert.Equal(StorageError.Locked, Assert.Throws<StorageException>(() => SmbProvider.Check(SMBLibrary.NTStatus.STATUS_SHARING_VIOLATION)).Code);
+        Assert.Equal(StorageError.Locked, Assert.Throws<StorageException>(() => SmbProvider.Check(SMBLibrary.NTStatus.STATUS_FILE_LOCK_CONFLICT)).Code);
+        Assert.Equal(StorageError.AccessDenied, Assert.Throws<StorageException>(() => SmbProvider.Check(SMBLibrary.NTStatus.STATUS_ACCESS_DENIED)).Code);
+        using (var locked = new HttpResponseMessage((System.Net.HttpStatusCode)423))
+        {
+            Assert.Equal(StorageError.Locked, Assert.Throws<StorageException>(() => WebDavProvider.EnsureSuccess(locked)).Code);
+        }
+
+        using (var forbidden = new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden))
+        {
+            Assert.Equal(StorageError.AccessDenied, Assert.Throws<StorageException>(() => WebDavProvider.EnsureSuccess(forbidden)).Code);
+        }
+
+        // FTP: a 550 that names the missing right (in any words and case) is AccessDenied, any other one a file that is not there
+        foreach (var denied in new[] { "Permission denied", "/fotos/IMG_1.xmp: Access is denied.", "ACCESS DENIED", "Not allowed to read this file", "permission problem" })
+        {
+            Assert.Equal(StorageError.AccessDenied, FtpProvider.CodeOf550(denied));
+        }
+
+        foreach (var missing in new[] { "Failed to open file.", "No such file or directory", "/fotos/IMG_1.xmp: not found", null })
+        {
+            Assert.Equal(StorageError.NotFound, FtpProvider.CodeOf550(missing));
+        }
+    }
+
+    [Fact]
     public async Task The_pool_lends_one_connection_at_a_time_and_closes_broken_ones()
     {
         var closed = new List<int>();

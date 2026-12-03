@@ -26,6 +26,7 @@ Errors are `{ "message", "field" }` in German.
 | Developed pictures | `Services/Library/DevelopEngine.cs` (ThixPhoto's pipeline on ImageMagick pixels), `DevelopRenderer.cs` (cache, on demand) |
 | Trash, moves, albums by path | `TrashService.cs`, `MediaActions.MoveAsync`, `AlbumService.CreateAtAsync/RenameAtAsync/TrashAtAsync` |
 | Change feed | the sequence `LibraryRevision` and the triggers of the migration `AppApi` (`MediaRevisionDevelopHash`: also the key of the developed pictures) |
+| Sidecars read again (the update), one photo on demand | `MarkService.SyncAsync` (the scan), `MarkService.ReadIfOutdatedAsync` (`GET media/{id}`), `LibraryScanner.DueAsync` |
 | Tests | `tests/MatPhoto.Tests/AppApiTests.cs` (the contract, read with the shapes of ThixPhoto's client), `MarksTests.cs` |
 
 ## The marks live in the sidecar
@@ -39,11 +40,18 @@ library on the same NAS (or by Lightroom) appear in MatPhoto. A sidecar moves wi
 of the reader that read its sidecar (`Media.SidecarReader`); when MatPhoto learns to read more properties (`XmpSidecar.ReaderVersion`), the next scan reads every
 sidecar once more, changed or not (version 2: Lightroom's texture, grain, noise reduction and split toning of files read before), and what reads differently
 comes through the change feed. That scan does not wait for the interval of the library: the first look of the scanner after the start (15 s) scans every library
-with such a sidecar, also one that is scanned only by hand, and the library stays due until a scan of it succeeds (one somebody starts counts too): after a
-failed one (the NAS not mounted yet, gone during the scan) it is scanned again 5 minutes later, once the storage is not known to be unreachable. A sidecar
-MatPhoto may not read (another user's file) counts as read, so it does not make every start scan its library; every scan that runs anyway tries it again. Until
-the scan has read them, `media` and `changes` read the sidecar of such a photo before they answer: an app never gets the old reading (a copy of it, pasted onto
-another photo, would erase there what the reader learnt).
+with such a sidecar, also one that is scanned only by hand, and the library stays due until no such sidecar is left in it (a scan somebody starts counts too):
+after a scan that failed (the NAS not mounted yet, gone while the sidecars are read: that fails the scan) or could not read them all (another program holds a
+sidecar open or locked – SMB sharing violation, WebDAV 423: `StorageError.Locked`, read again) it is scanned again 5, 15, 60 minutes later, then every hour,
+while the storage is not known to be unreachable. A sidecar MatPhoto may not read (another user's file; FTP: a 550 that says "denied", "permission" or "not
+allowed") counts as read and gets the key of the engine of now, so it does not make every start scan its library; every scan that runs anyway tries it again.
+
+`media` and `changes` answer the records as they are and never read a file. **One photo**, `GET libraries/{lib}/media/{id}` (the Media of a page; 404 when
+the library has no such photo), reads the sidecar of a photo an older reader read first and saves the record at once, with the key of its developed pictures:
+an app asks for it before it copies a development or opens a photo to develop it, so it never starts from the old reading (a copy of it, pasted onto another
+photo, would erase there what the reader learnt). Any error of that read (a lock, the storage gone or known to be unreachable, an error of the file) answers
+the record as it is; a change made while the sidecar was read (a `PUT`, the web) wins over that read. The endpoint is an addition to version 1 of the
+contract: an older MatPhoto answers 404, and an app then works with what it has.
 
 Setting marks writes into the storage, so it needs the role Editor; everybody who sees a photo sees its marks. `PUT …/marks` changes only the marks: the
 development stays as the sidecar has it, and the answer shows it (ThixPhoto sends `develop` only when its development differs from that one).
@@ -99,7 +107,10 @@ changed – takes the next number of the PostgreSQL sequence `LibraryRevision` (
 count as well as the API; faces and thumbnails do not). The revision of a library is the largest of its rows. `changes?since=` answers the photos changed
 since (with their album, so a move is a change), the ids gone, the albums new or renamed and whether a collection changed. The `version` of a photo is a
 fingerprint of the file, the marks, the development and the key of its developed pictures (a photo without a development keeps the version it had before the
-key was part of it): an app that keeps the pictures of a photo by its version fetches them again when the server draws them otherwise.
+key was part of it). `pictureVersion` is a fingerprint of its pictures only (16 hex digits of the key of its developed pictures, or of the content of a photo
+without a development – the key `thumb` and `preview` are made by): it changes when the server draws the photo otherwise – a new file, another development,
+the engine draws a tool otherwise – and never with the marks. An app keeps the thumbnail and the preview it fetched by `pictureVersion` (by `version` every
+star would fetch them again); an older MatPhoto sends none.
 
 ## Trash and collections
 

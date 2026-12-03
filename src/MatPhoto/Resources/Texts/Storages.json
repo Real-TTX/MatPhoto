@@ -116,6 +116,7 @@
   "Storages.Error.FolderMissing": { "en": "The folder of the storage location does not exist on the server.", "de": "Der Ordner des Speicherorts existiert auf dem Server nicht." },
   "Storages.Error.Worded": { "en": "Something went wrong.", "de": "Etwas ist schiefgegangen." },
   "Storages.Error.Remote": { "en": "The server answered with an error.", "de": "Der Server hat mit einem Fehler geantwortet." },
+  "Storages.Error.Locked": { "en": "Another program has this file open or locked right now. Try again later.", "de": "Ein anderes Programm hat die Datei gerade geöffnet oder gesperrt. Versuche es später noch einmal." },
   "Storages.Error.NameTaken": { "en": "Another storage location has this name.", "de": "Ein anderer Speicherort hat diesen Namen." },
   "Storages.Error.NameTooLong": { "en": "At most {0} characters.", "de": "Höchstens {0} Zeichen." },
   "Storages.Error.TooLong": { "en": "This is too long.", "de": "Das ist zu lang." },

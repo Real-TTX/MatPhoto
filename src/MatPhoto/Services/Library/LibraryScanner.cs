@@ -55,15 +55,21 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
     /// <summary>A video of a Live Photo is at most this long.</summary>
     private const int LiveVideoMs = 5000;
 
-    /// <summary>A library whose sidecars wait to be read again is scanned once more so long after a scan of it failed (and only when it is not known to be unreachable).</summary>
-    private static readonly TimeSpan RereadRetry = TimeSpan.FromMinutes(5);
+    /// <summary>
+    /// A library whose sidecars wait to be read again is scanned once more so long after a scan of it that failed or left some unread: 5, 15, 60 minutes, then
+    /// every hour (and only when it is not known to be unreachable).
+    /// </summary>
+    private static readonly TimeSpan[] RereadRetry = [TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(60)];
 
     private readonly Channel<long> _requests = Channel.CreateUnbounded<long>();
     private readonly ConcurrentDictionary<long, ScanProgress> _progress = new();
     private readonly ConcurrentDictionary<long, byte> _queued = new();
 
-    /// <summary>The libraries with a sidecar an older reader read, found at the start (<see cref="MarkService.OutdatedAsync"/>): each waits until a scan of it succeeds.</summary>
-    private readonly ConcurrentDictionary<long, byte> _reread = new();
+    /// <summary>
+    /// The libraries with a sidecar an older reader read, found at the start (<see cref="MarkService.OutdatedAsync"/>), with the number of their scans since that
+    /// failed or left some unread: each stays until none is left in it (<see cref="MarkService.HasOutdatedAsync"/>).
+    /// </summary>
+    private readonly ConcurrentDictionary<long, int> _reread = new();
 
     /// <summary>The scans of this run of the app (running, queued, finished).</summary>
     public IReadOnlyList<ScanProgress> Progress => _progress.Values.OrderByDescending(p => p.Running).ThenByDescending(p => p.StartedUtc).ToList();
@@ -134,9 +140,9 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
     /// <summary>
     /// The library storages whose interval has passed or that have pictures to make, and those with a sidecar an older reader read, whatever their interval says:
     /// the update reads them again at once, not only at the next scan (which a storage scanned by hand never has), so the apps get the development the files
-    /// have. <paramref name="atStart"/> (the first look after the app started) finds them (<see cref="MarkService.OutdatedAsync"/>); each stays due until a scan
-    /// of it succeeds – one that failed (the NAS not mounted yet, gone during the scan) is tried again <see cref="RereadRetry"/> later, when the storage is not
-    /// known to be unreachable (<see cref="StorageMonitor"/>).
+    /// have. <paramref name="atStart"/> (the first look after the app started) finds them (<see cref="MarkService.OutdatedAsync"/>); each stays due until no such
+    /// sidecar is left in it – after a scan that failed (the NAS not mounted yet, gone during the scan) or could not read them all (a lock of another program),
+    /// it is tried again <see cref="RereadWait"/> later, when the storage is not known to be unreachable (<see cref="StorageMonitor"/>).
     /// </summary>
     internal async Task<List<long>> DueAsync(bool atStart, CancellationToken ct)
     {
@@ -153,7 +159,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
             }
         }
 
-        bool Reread(long id, DateTime? lastScan) => _reread.ContainsKey(id) && (atStart || lastScan is null || lastScan.Value + RereadRetry <= now)
+        bool Reread(long id, DateTime? lastScan) => _reread.TryGetValue(id, out var tries) && (lastScan is null || lastScan.Value + RereadWait(tries) <= now)
             && connections.StatusOf(id) is not { Reachable: false };
 
         return storages
@@ -162,6 +168,12 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
             .Select(s => s.Id)
             .ToList();
     }
+
+    /// <summary>How long the re-read of a library waits after its last scan: at once before the first, then 5, 15, 60 minutes and every hour after that.</summary>
+    internal static TimeSpan RereadWait(int tries) => tries <= 0 ? TimeSpan.Zero : RereadRetry[Math.Min(tries, RereadRetry.Length) - 1];
+
+    /// <summary>The scans since the start of a library whose sidecars wait to be read again that failed or left some unread (null: none wait).</summary>
+    internal int? RereadTries(long storageId) => _reread.TryGetValue(storageId, out var tries) ? tries : null;
 
     /// <summary>Scans one storage now (the background calls it; the tests too).</summary>
     public async Task<ScanProgress> ScanAsync(long storageId, CancellationToken ct)
@@ -184,7 +196,6 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         try
         {
             await RunAsync(storage, progress, ct);
-            _reread.TryRemove(storageId, out _); // its sidecars were read (also by a scan somebody asked for)
             progress.Phase = "done";
             progress.Result = Text.T("Scan.Result", progress.Files, progress.Added, progress.Removed, progress.Indexed, progress.Failed);
         }
@@ -207,6 +218,19 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
             {
                 ActivityLog.Add(db, null, "scan", storage.Name, progress.Result, storageId: storageId);
                 await db.SaveChangesAsync(ct);
+            }
+
+            // the re-read after an update: done once no sidecar an older reader read is left (also by a scan somebody asked for), else tried again later
+            if (_reread.ContainsKey(storageId))
+            {
+                if (await MarkService.HasOutdatedAsync(db, storageId, ct))
+                {
+                    _reread.AddOrUpdate(storageId, 1, (_, tries) => tries + 1);
+                }
+                else
+                {
+                    _reread.TryRemove(storageId, out _);
+                }
             }
         }
 
@@ -237,7 +261,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
             }
             catch (StorageException ex) when (folder.Length > 0 && ex.Code is StorageError.AccessDenied or StorageError.NotFound)
             {
-                continue; // a folder without the right to read it is left out, the rest is scanned
+                continue; // a folder without the right to read it is left out, the rest is scanned (a lock of another program passes: the scan fails instead)
             }
 
             foreach (var entry in entries)

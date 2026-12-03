@@ -186,6 +186,9 @@ public static class MarkService
         media.SidecarReader = sidecar is null ? 0 : XmpSidecar.ReaderVersion;
     }
 
+    /// <summary>Whether an older reader read the sidecar of a record (<see cref="XmpSidecar.ReaderVersion"/>: one that knew fewer properties).</summary>
+    public static bool IsOutdated(Media media) => media.SidecarSize is not null && media.SidecarReader < XmpSidecar.ReaderVersion;
+
     /// <summary>
     /// The storages with a photo whose sidecar an older reader read (<see cref="XmpSidecar.ReaderVersion"/>: one that knew fewer properties) – their next scan
     /// reads those sidecars again (<see cref="SyncAsync"/>).
@@ -193,15 +196,22 @@ public static class MarkService
     public static Task<List<long>> OutdatedAsync(AppDbContext db, CancellationToken ct) =>
         db.Media.Where(m => m.SidecarSize != null && m.SidecarReader < XmpSidecar.ReaderVersion).Select(m => m.StorageId).Distinct().ToListAsync(ct);
 
+    /// <summary>Whether a storage still has a photo whose sidecar an older reader read (a scan could not read it yet: a lock, an error of the file, the storage gone).</summary>
+    public static Task<bool> HasOutdatedAsync(AppDbContext db, long storageId, CancellationToken ct) =>
+        db.Media.AnyAsync(m => m.StorageId == storageId && m.SidecarSize != null && m.SidecarReader < XmpSidecar.ReaderVersion, ct);
+
     /// <summary>
     /// The part of a scan for the sidecars: every photo whose sidecar is new, changed or gone – or was read by an older reader (<see cref="XmpSidecar.ReaderVersion"/>:
-    /// one that knew fewer properties) – gets the marks and the development it says (a sidecar that cannot be read leaves them). <paramref name="sidecars"/> are
-    /// the <c>.xmp</c> files the scan listed, by path. Answers how many records changed.
+    /// one that knew fewer properties) – gets the marks and the development it says. <paramref name="sidecars"/> are the <c>.xmp</c> files the scan listed, by
+    /// path. A sidecar that cannot be read leaves its record as it is, to be read by the next scan (a lock of another program, a file gone since the listing, an
+    /// error of the file) – one that may not be read (no permission) counts as read (<see cref="MarkUnreadableAsync"/>); when the storage itself fails (not
+    /// reachable, no answer in time) the step stops and throws, so the scan fails. A record somebody changed while its sidecar was read keeps that change.
+    /// Answers how many records changed.
     /// </summary>
     public static async Task<int> SyncAsync(AppDbContext db, IStorageProvider provider, long storageId, IReadOnlyDictionary<string, StorageEntry> sidecars, CancellationToken ct)
     {
         var rows = await db.Media.AsNoTracking().Where(m => m.StorageId == storageId)
-            .Select(m => new { m.Id, m.Path, m.SidecarSize, m.SidecarModified, m.SidecarReader }).ToListAsync(ct);
+            .Select(m => new { m.Id, m.Path, m.SidecarSize, m.SidecarModified, m.SidecarReader, m.Revision }).ToListAsync(ct);
         var changed = 0;
         foreach (var row in rows)
         {
@@ -227,77 +237,131 @@ public static class MarkService
                 {
                     content = await ReadSidecarAsync(provider, entry, ct);
                 }
-                catch (StorageException ex)
+                catch (StorageException ex) when (ex.Code is StorageError.Unreachable or StorageError.Timeout)
                 {
-                    if (ex.Code == StorageError.AccessDenied && row.SidecarSize is not null && row.SidecarReader < XmpSidecar.ReaderVersion)
+                    throw; // the storage is gone: the scan fails (and a re-read after an update is tried again)
+                }
+                catch (StorageException ex) when (ex.Code == StorageError.AccessDenied)
+                {
+                    if (row.SidecarSize is not null && row.SidecarReader < XmpSidecar.ReaderVersion)
                     {
                         await MarkUnreadableAsync(db, row.Id, ct);
                     }
 
-                    continue; // read again by the next scan
+                    continue; // tried again by the next scan
+                }
+                catch (Exception ex) when (ex is not (OperationCanceledException or TimeoutException))
+                {
+                    StorageErrors.Log?.LogInformation("The sidecar {Path} could not be read: {Message}", entry.Path, ex.Message);
+                    continue; // a lock, gone since the listing, an error of the file: read again by the next scan (an outdated record stays outdated)
                 }
             }
 
-            var media = await db.Media.FirstOrDefaultAsync(m => m.Id == row.Id, ct);
-            if (media is null)
+            if (await SaveReadingAsync(db, row.Id, row.Revision, row.SidecarReader, entry, content, ct) is { Changed: true })
             {
-                continue;
+                changed++;
             }
-
-            ApplySidecar(media, entry, content);
-            await db.SaveChangesAsync(ct);
-            db.ChangeTracker.Clear();
-            changed++;
         }
 
         return changed;
     }
 
     /// <summary>
-    /// Reads the sidecars of the photos an app is about to get (a page of photos, the change feed) that an older reader read (<see cref="XmpSidecar.ReaderVersion"/>),
-    /// and updates their records as a scan does (<see cref="SyncAsync"/>): the API never hands out an old reading, which lacks what the reader learnt – a copy of
-    /// such a development pasted onto another photo would erase it there. Until the scan after an update has read them, that is the reading of the file; the
-    /// other photos are not read. A sidecar that cannot be read keeps its record (the scan deals with it); when the storage fails (or is known to be unreachable)
-    /// the rest keep theirs too. <paramref name="media"/> are records read without tracking; they get what their sidecars say.
+    /// One photo as its sidecar says it, for an app about to work with it (ThixPhoto copies its development, opens it in the photo view): when an older reader
+    /// read its sidecar (<see cref="IsOutdated"/>), the sidecar is read now and the record saved at once, with the key of its developed pictures – the app never
+    /// starts from an old reading, which lacks what the reader learnt (a copy of it pasted onto another photo would erase that there). Any error of that read
+    /// answers the record as it is (the scan reads it later), and so does a storage known to be unreachable; a record somebody changed meanwhile is answered with
+    /// that change. Pages of photos and the change feed never read a file: the scan reads every other sidecar.
     /// </summary>
-    public static async Task ReadOutdatedAsync(AppDbContext db, StorageConnections connections, Storage storage, IReadOnlyList<Media> media, CancellationToken ct)
+    public static async Task<Media> ReadIfOutdatedAsync(AppDbContext db, StorageConnections connections, Storage storage, Media media, CancellationToken ct)
     {
-        var outdated = media.Where(m => m.SidecarSize != null && m.SidecarReader < XmpSidecar.ReaderVersion).ToList();
-        if (outdated.Count == 0 || connections.StatusOf(storage.Id) is { Reachable: false })
+        if (!IsOutdated(media) || connections.StatusOf(storage.Id) is { Reachable: false })
         {
-            return;
+            return media;
         }
 
-        var provider = connections.Create(storage);
-        foreach (var m in outdated)
+        IStorageProvider provider;
+        try
         {
-            StorageEntry? entry;
-            SidecarContent? content;
-            try
-            {
-                entry = await provider.GetAsync(XmpSidecar.SidecarOf(m.Path), ct) is { IsFolder: false } own ? own
-                    : await provider.GetAsync(XmpSidecar.AdobeSidecarOf(m.Path), ct) is { IsFolder: false } adobe ? adobe : null;
-                content = entry is null ? null : await ReadSidecarAsync(provider, entry, ct);
-            }
-            catch (StorageException ex) when (ex.Code is StorageError.AccessDenied or StorageError.NotFound)
-            {
-                continue; // this file: the scan reads it (or marks it as one that cannot be read)
-            }
-            catch (StorageException)
-            {
-                break; // the storage fails: the rest wait for the scan
-            }
-
-            db.Media.Attach(m);
-            ApplySidecar(m, entry, content);
+            provider = connections.Create(storage);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return media;
         }
 
-        await db.SaveChangesAsync(ct);
+        return await ReadIfOutdatedAsync(db, provider, media, ct);
     }
 
-    /// <summary>What a sidecar says; null when it is broken (no XMP) or far too large for one.</summary>
-    private static async Task<SidecarContent?> ReadSidecarAsync(IStorageProvider provider, StorageEntry entry, CancellationToken ct) =>
-        await ReadTextAsync(provider, entry.Path, ct) is { } text ? XmpSidecar.Read(text) : null;
+    /// <inheritdoc cref="ReadIfOutdatedAsync(AppDbContext, StorageConnections, Storage, Media, CancellationToken)"/>
+    internal static async Task<Media> ReadIfOutdatedAsync(AppDbContext db, IStorageProvider provider, Media media, CancellationToken ct)
+    {
+        if (!IsOutdated(media))
+        {
+            return media;
+        }
+
+        StorageEntry? entry;
+        SidecarContent? content;
+        try
+        {
+            entry = await provider.GetAsync(XmpSidecar.SidecarOf(media.Path), ct) is { IsFolder: false } own ? own
+                : await provider.GetAsync(XmpSidecar.AdobeSidecarOf(media.Path), ct) is { IsFolder: false } adobe ? adobe : null;
+            if (entry is null)
+            {
+                return media; // gone since the scan: the scan records it
+            }
+
+            content = await ReadSidecarAsync(provider, entry, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            StorageErrors.Log?.LogInformation("The sidecar of {Path} could not be read: {Message}", media.Path, ex.Message);
+            return media;
+        }
+
+        return (await SaveReadingAsync(db, media.Id, media.Revision, media.SidecarReader, entry, content, ct))?.Media ?? media;
+    }
+
+    /// <summary>
+    /// Saves what a sidecar says into its record (<see cref="ApplySidecar"/>), unless the record changed since it was looked at (<paramref name="revision"/>: a
+    /// move, the marks of the web or an app, another read of the sidecar, <paramref name="reader"/>): that change wins, it was made from the file as it is now.
+    /// The record is locked while it is compared and saved. Answers the record as it is then (null when it is gone) and whether it was written.
+    /// </summary>
+    private static async Task<(Media Media, bool Changed)?> SaveReadingAsync(AppDbContext db, long mediaId, long revision, int reader, StorageEntry? entry,
+        SidecarContent? content, CancellationToken ct)
+    {
+        db.ChangeTracker.Clear();
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlAsync($"""SELECT 1 FROM "Media" WHERE "Id" = {mediaId} FOR UPDATE""", ct);
+        var media = await db.Media.IgnoreQueryFilters().FirstOrDefaultAsync(m => m.Id == mediaId, ct);
+        var changed = media is not null && media.Revision == revision && media.SidecarReader == reader;
+        if (changed)
+        {
+            ApplySidecar(media!, entry, content);
+            await db.SaveChangesAsync(ct);
+        }
+
+        await transaction.CommitAsync(ct);
+        db.ChangeTracker.Clear();
+        return media is null ? null : (media, changed);
+    }
+
+    /// <summary>
+    /// What a sidecar the scan found says; null when it is broken (no XMP) or far too large for one. A file gone since it was listed throws
+    /// (<see cref="StorageError.NotFound"/>): it is not read, so it does not count as read.
+    /// </summary>
+    private static async Task<SidecarContent?> ReadSidecarAsync(IStorageProvider provider, StorageEntry entry, CancellationToken ct)
+    {
+        if (entry.Size > XmpSidecar.MaxBytes)
+        {
+            return null;
+        }
+
+        await using var stream = await provider.OpenReadAsync(entry.Path, 0, ct);
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return XmpSidecar.Read(await reader.ReadToEndAsync(ct));
+    }
 
     /// <summary>
     /// Copies what the sidecar of a photo says into its record (not saved yet): <paramref name="entry"/> null – the sidecar was removed, so were the marks;
@@ -314,7 +378,7 @@ public static class MarkService
             media.SidecarSize = entry.Size;
             media.SidecarModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);
             media.SidecarReader = XmpSidecar.ReaderVersion;
-            media.DevelopHash = media.Type == MediaType.Photo ? DevelopSettings.FromJson(media.Develop).CacheKey(media.ContentHash) : null;
+            media.DevelopHash = KeyOf(media);
         }
         else
         {
@@ -322,15 +386,30 @@ public static class MarkService
         }
     }
 
+    /// <summary>The key of the developed pictures of a record as the engine of now draws its development (null: shown as it is).</summary>
+    private static string? KeyOf(Media media) => media.Type == MediaType.Photo ? DevelopSettings.FromJson(media.Develop).CacheKey(media.ContentHash) : null;
+
     /// <summary>
-    /// A sidecar an older reader read that may not be read now (no permission – that does not pass by itself): the record keeps what it has and counts as read
-    /// by the reader of now, so it does not make every start scan its library (<see cref="OutdatedAsync"/>); without the time of its sidecar every scan that runs
-    /// anyway tries it again, and reads it once it may.
+    /// A sidecar an older reader read that may not be read now (no permission – that does not pass by itself; a lock of another program is no such error): the
+    /// record keeps its marks and development and counts as read by the reader of now, so it does not make every start scan its library (<see cref="OutdatedAsync"/>);
+    /// its developed pictures get the key of the engine of now, as when it is read. Without the time of its sidecar every scan that runs anyway tries it again,
+    /// and reads it once it may.
     /// </summary>
-    private static Task MarkUnreadableAsync(AppDbContext db, long mediaId, CancellationToken ct) =>
-        db.Media.Where(m => m.Id == mediaId).ExecuteUpdateAsync(u => u
-            .SetProperty(m => m.SidecarReader, XmpSidecar.ReaderVersion)
-            .SetProperty(m => m.SidecarModified, (DateTime?)null), ct);
+    private static async Task MarkUnreadableAsync(AppDbContext db, long mediaId, CancellationToken ct)
+    {
+        db.ChangeTracker.Clear();
+        var media = await db.Media.FirstOrDefaultAsync(m => m.Id == mediaId, ct);
+        if (media is null)
+        {
+            return;
+        }
+
+        media.SidecarReader = XmpSidecar.ReaderVersion;
+        media.SidecarModified = null;
+        media.DevelopHash = KeyOf(media);
+        await db.SaveChangesAsync(ct);
+        db.ChangeTracker.Clear();
+    }
 
     /// <summary>
     /// The sidecar goes with a file that moves (into another album, into the trash and back): its own one is moved; one of Lightroom (<c>IMG_0001.xmp</c>, perhaps of a

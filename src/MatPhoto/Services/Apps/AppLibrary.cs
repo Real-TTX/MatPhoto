@@ -37,7 +37,8 @@ public sealed record ApiMedia(
     double? Longitude,
     ApiMarks Marks,
     DevelopSettings? Develop,
-    string Version);
+    string Version,
+    string PictureVersion);
 
 public sealed record ApiMediaPage(IReadOnlyList<ApiMedia> Items, string? Next, long Revision);
 
@@ -95,30 +96,43 @@ public static class AppLibrary
     }
 
     /// <summary>
-    /// A page of the photos of a library in a stable order (by id); the cursor is the last id of the page before. A photo whose sidecar an older reader read is
-    /// answered as its sidecar says (<see cref="MarkService.ReadOutdatedAsync"/>).
+    /// A page of the photos of a library in a stable order (by id); the cursor is the last id of the page before. The records as they are: no file is read (the
+    /// scan reads the sidecars; one photo is read on demand by <see cref="PhotoAsync"/>).
     /// </summary>
-    public static async Task<ApiMediaPage> MediaAsync(AppDbContext db, StorageConnections connections, Storage storage, string? cursor, int? limit, CancellationToken ct = default)
+    public static async Task<ApiMediaPage> MediaAsync(AppDbContext db, long storageId, string? cursor, int? limit, CancellationToken ct = default)
     {
-        var revision = await RevisionAsync(db, storage.Id, ct);
+        var revision = await RevisionAsync(db, storageId, ct);
         var take = Math.Clamp(limit ?? DefaultPageSize, 1, MaxPageSize);
         var after = long.TryParse(cursor, NumberStyles.None, CultureInfo.InvariantCulture, out var last) ? last : 0;
-        var rows = await LibraryService.Shown(db, [storage.Id]).Where(m => m.Id > after).OrderBy(m => m.Id).Take(take).ToListAsync(ct);
-        await MarkService.ReadOutdatedAsync(db, connections, storage, rows, ct);
+        var rows = await LibraryService.Shown(db, [storageId]).Where(m => m.Id > after).OrderBy(m => m.Id).Take(take).ToListAsync(ct);
         var next = rows.Count == take ? rows[^1].Id.ToString(CultureInfo.InvariantCulture) : null;
         return new ApiMediaPage(rows.Select(ToApi).ToList(), next, revision);
     }
 
     /// <summary>
-    /// What changed in a library since a revision: photos changed or moved, photos gone, albums new or renamed, whether the lists changed. A photo whose sidecar
-    /// an older reader read is answered as its sidecar says (<see cref="MarkService.ReadOutdatedAsync"/>; what that changes comes once more with the next revision).
+    /// One photo of a library (<c>libraries/{lib}/media/{id}</c>), for an app about to work with it (copy its development, open it): when an older reader read
+    /// its sidecar, the sidecar is read first and the record saved (<see cref="MarkService.ReadIfOutdatedAsync(AppDbContext, StorageConnections, Storage, Media, CancellationToken)"/>),
+    /// so the app never starts from an old reading; any error of that read answers the record as it is. Null when the library has no such photo.
     /// </summary>
-    public static async Task<ApiChanges> ChangesAsync(AppDbContext db, StorageConnections connections, long userId, Storage storage, long since, CancellationToken ct = default)
+    public static async Task<ApiMedia?> PhotoAsync(AppDbContext db, StorageConnections connections, Storage storage, string? id, CancellationToken ct = default)
     {
-        var storageId = storage.Id;
+        if (!long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var mediaId))
+        {
+            return null;
+        }
+
+        var media = await LibraryService.Shown(db, [storage.Id]).FirstOrDefaultAsync(m => m.Id == mediaId, ct);
+        return media is null ? null : ToApi(await MarkService.ReadIfOutdatedAsync(db, connections, storage, media, ct));
+    }
+
+    /// <summary>
+    /// What changed in a library since a revision: photos changed or moved, photos gone, albums new or renamed, whether the lists changed. The records as they
+    /// are (no file is read): what the scan reads from a sidecar comes with a revision of its own.
+    /// </summary>
+    public static async Task<ApiChanges> ChangesAsync(AppDbContext db, long userId, long storageId, long since, CancellationToken ct = default)
+    {
         var revision = await RevisionAsync(db, storageId, ct);
         var items = await LibraryService.Shown(db, [storageId]).Where(m => m.Revision > since).OrderBy(m => m.Id).ToListAsync(ct);
-        await MarkService.ReadOutdatedAsync(db, connections, storage, items, ct);
         var deleted = await db.Media.IgnoreQueryFilters().AsNoTracking()
             .Where(m => m.StorageId == storageId && m.Revision > since && (m.UpdateState == SoftEntity.Deleted || (m.Traits & MediaTraits.LiveVideo) != 0))
             .OrderBy(m => m.Id).Select(m => m.Id).ToListAsync(ct);
@@ -390,8 +404,17 @@ public static class AppLibrary
             new ApiMarks(m.Rating, PhotoMarks.FlagName(m.Flag), PhotoMarks.LabelName(m.Label), m.Keywords ?? [], m.Title ?? string.Empty, m.Caption ?? string.Empty,
                 m.Creator ?? string.Empty, m.Copyright ?? string.Empty),
             develop.IsDefault ? null : develop,
-            VersionOf(m));
+            VersionOf(m),
+            PictureVersionOf(m));
     }
+
+    /// <summary>
+    /// A short fingerprint of the pictures the server draws of a photo (thumbnail, preview): the key of its developed pictures (<see cref="Media.DevelopHash"/>),
+    /// or the content of the file when it has no development. It changes when the pictures change – a new file, another development, the engine draws it otherwise –
+    /// never with the marks (<see cref="VersionOf"/> does): an app keeps the pictures it has by it.
+    /// </summary>
+    public static string PictureVersionOf(Media m) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(m.DevelopHash ?? m.ContentHash)))[..16];
 
     /// <summary>
     /// A short fingerprint of what an app shows of a photo: the file, the marks, the development and its developed pictures (<see cref="Media.DevelopHash"/>: the

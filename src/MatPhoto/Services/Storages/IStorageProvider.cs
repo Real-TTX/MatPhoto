@@ -71,6 +71,9 @@ public enum StorageError
     /// <summary>The detail is the whole message (an error of a drive during a copy into it, already worded).</summary>
     Worded,
     Remote,
+
+    /// <summary>Another program has the file open or locked (SMB sharing violation, WebDAV 423): it passes, unlike <see cref="AccessDenied"/>.</summary>
+    Locked,
 }
 
 /// <summary>

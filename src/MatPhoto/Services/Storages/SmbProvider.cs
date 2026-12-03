@@ -671,7 +671,7 @@ public sealed class SmbProvider(StorageSettings settings, ConnectionPool<SmbSess
     private static bool IsMissing(NTStatus status)
         => status is NTStatus.STATUS_OBJECT_NAME_NOT_FOUND or NTStatus.STATUS_OBJECT_PATH_NOT_FOUND or NTStatus.STATUS_NO_SUCH_FILE or NTStatus.STATUS_BAD_NETWORK_NAME;
 
-    private static void Check(NTStatus status)
+    internal static void Check(NTStatus status)
     {
         switch (status)
         {
@@ -687,8 +687,11 @@ public sealed class SmbProvider(StorageSettings settings, ConnectionPool<SmbSess
                 throw new StorageException(StorageError.Conflict);
             case NTStatus.STATUS_ACCESS_DENIED:
             case NTStatus.STATUS_LOGON_FAILURE:
-            case NTStatus.STATUS_SHARING_VIOLATION:
                 throw new StorageException(StorageError.AccessDenied, status.ToString());
+            case NTStatus.STATUS_SHARING_VIOLATION:
+            case NTStatus.STATUS_FILE_LOCK_CONFLICT:
+            case NTStatus.STATUS_LOCK_NOT_GRANTED:
+                throw new StorageException(StorageError.Locked, status.ToString());
             case NTStatus.STATUS_MEDIA_WRITE_PROTECTED:
                 throw new StorageException(StorageError.ReadOnly);
             case NTStatus.STATUS_DIRECTORY_NOT_EMPTY:

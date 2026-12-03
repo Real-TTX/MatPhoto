@@ -38,9 +38,13 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   client), the sign-in of a device, 401/403/404, sidecars written and read by the scan, the trash, uploads, collections, the filter of the web, the new develop
   tools (stored, another key; an older client without them keeps its key and erases none of them; a star keeps the development; a field named twice, far
   too many names or JSON that is no text: 400), every sidecar read again once after the reader learnt more (`XmpSidecar.ReaderVersion`; at the start such a
-  library is scanned whatever its interval, and again after a failed scan until one succeeds; a sidecar that may not be read forces no scan at every start; a
-  page of photos and the change feed read such a sidecar before they answer, a copy pasted erases nothing), the key of a broken sidecar's development follows
-  the engine, a new key comes through the change feed with another version, a RAW with only Lightroom's colour noise reduction 25 is not developed.
+  library is scanned whatever its interval and stays due until none is left – after a failed or incomplete scan 5, 15, 60 minutes later, then hourly; a lock
+  is read again, the storage gone while the sidecars are read fails the scan, a sidecar gone since the listing does not count as read; a sidecar that may not
+  be read forces no scan at every start and gets the key of now; pages and the change feed read no file, one photo (`GET media/{id}`) is read first – any error
+  answers the record, a change made meanwhile wins –, a copy pasted erases nothing), the key of a broken sidecar's development follows the engine, a new key
+  comes through the change feed with another version, `pictureVersion` changes with the pictures and never with the marks, a RAW with only Lightroom's colour
+  noise reduction 25 is not developed. The host of these tests runs no background service (they scan when they mean to). `StorageProviderTests`: the local
+  folder as a location, the pool, the words of every error, a lock (SMB, WebDAV) is `Locked` and an FTP 550 is AccessDenied only when it says so.
   `MarksTests`: the sidecar format (names of FORMAT.md, foreign properties kept, −1 = rejected, no DTD, the new tools with Adobe's and ThixPhoto's names, unsigned
   where Adobe writes no sign; the owned properties against the reader version), the key of a development (one of before keeps it; Lightroom's colour noise
   reduction of 0 to 25 draws nothing and has one key, alone it is no development; noise reduction, grain and foliage get a new one), a develop change keeps
@@ -75,7 +79,7 @@ src/MatPhoto
                              Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item, Activity,
                              SystemSetting, TrashItem, AppToken, DeviceLink), AppDbContext.cs, Migrations/ (AppApi: the sequence LibraryRevision and its triggers;
                              SidecarReader: every sidecar read again once; MediaRevisionDevelopHash: the trigger of Media also counts DevelopHash)
-  Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, the change feed,
+  Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
                              collections, the upload), AppAccess (device sign-in, tokens, "Connected apps", AppTokenHandler: the bearer scheme, only for /api/apps/v1)
   Services/Storages/         the providers (like MatFile): IStorageProvider + Local/Smb/Sftp/Ftp/WebDav, PathGuard (every path), ConnectionPool, StorageConnections
                              (providers, secrets, reachability), StorageMonitor (check every 5 min), StorageAdmin (administrators: list, save with secrets encrypted – the administrator who adds a storage becomes its Editor –,
@@ -90,7 +94,7 @@ src/MatPhoto
                              with sky/foliage/golden hour/split toning, texture, clarity, glow, sharpening, grain with cells by the long edge of the part shown),
                              DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads,
                              Suggest, decisions), ActivityLog; the machinery: LibraryScanner (hosted: sync of the storages; from the start also every library with a
-                             sidecar an older reader read, until a scan of it succeeds), MediaIndexer (hash, metadata, thumbnails;
+                             sidecar an older reader read, until none is left: again 5, 15, 60 minutes after a failed or incomplete scan, then hourly), MediaIndexer (hash, metadata, thumbnails;
                              large remote videos as head + tail), ImageRenderer (Magick.NET, dHash; a RAW is read by its format: the embedded camera JPEG turned by the EXIF orientation, LibRaw develops only when there is none), VideoTools (ffprobe/ffmpeg), MetadataReader (MetadataExtractor,
                              dates from names), GeoPlaces (offline towns), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),
                              ImportWorker (hosted: analysis and run), MediaFormats, AlbumNames, MediaScope, LibraryEndpoints (/media/{id}/thumb|preview|original,
@@ -141,9 +145,13 @@ Its errors are JSON `{ message, field }` in German (the status pages stay out). 
 Lightroom's `IMG.xmp` read when there is no own one); `MarkService` writes it first, then the copy on `Media`; the scan reads sidecars that changed, and every
 one once more when `XmpSidecar.ReaderVersion` is higher than the record's `SidecarReader` (**the sidecar owns another property: raise the version**, else
 unchanged sidecars never give it and a write drops it; the first look of `LibraryScanner` after the start scans such a library at once, whatever its interval,
-and it stays due until a scan of it succeeds; a sidecar that may not be read counts as read – it is tried again by the scans that run anyway; until then
-`MarkService.ReadOutdatedAsync` reads such a sidecar before a page of photos or the change feed of the API answers, never the old reading);
-a sidecar moves with its file. `PUT …/develop` of the API merges: what the body leaves out keeps the value the sidecar has (`DevelopSettings.Merge`; a field
+and it stays due until no such sidecar is left in it (`MarkService.HasOutdatedAsync`; after a failed or incomplete scan 5, 15, 60 minutes later, then hourly,
+while the storage is not known to be unreachable); a sidecar that may not be read (AccessDenied) counts as read and gets the key of now – it is tried again by
+the scans that run anyway; a lock of another program is `StorageError.Locked` (SMB sharing violation, WebDAV 423), never AccessDenied: it stays to be read; the
+storage failing while the sidecars are read fails the scan; a page of photos and the change feed never read a file – one photo, `GET media/{id}`
+(`MarkService.ReadIfOutdatedAsync`), reads its sidecar first and saves the record at once, any error answering the record, a change made meanwhile winning:
+a record is written from a sidecar only while it is what was read, locked, `SaveReadingAsync`); a sidecar moves with its file. `pictureVersion` of the API
+(`AppLibrary.PictureVersionOf`: the key of the developed pictures or the content) changes with the pictures, never with the marks. `PUT …/develop` of the API merges: what the body leaves out keeps the value the sidecar has (`DevelopSettings.Merge`; a field
 named twice, more than 200 names, a value of the wrong kind or JSON that is no text: 400 with the field); `PUT …/marks` keeps the development. Lightroom's colour
 noise reduction up to 25 alone is no development (`DevelopSettings.ColorNoiseAmount`, as ThixPhoto; it stays in the sidecar). Setting marks needs Editor. A developed
 photo has `Media.DevelopHash` (the key of its developed tile/preview in the cache, made on demand by

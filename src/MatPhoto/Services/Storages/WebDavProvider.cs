@@ -304,7 +304,7 @@ public sealed class WebDavProvider : IStorageProvider
         }
     }
 
-    private static void EnsureSuccess(HttpResponseMessage response)
+    internal static void EnsureSuccess(HttpResponseMessage response)
     {
         if (response.IsSuccessStatusCode)
         {
@@ -316,7 +316,7 @@ public sealed class WebDavProvider : IStorageProvider
             HttpStatusCode.NotFound or HttpStatusCode.Gone => new StorageException(StorageError.NotFound),
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new StorageException(StorageError.AccessDenied, $"{(int)response.StatusCode} {response.ReasonPhrase}"),
             HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed or HttpStatusCode.MethodNotAllowed => new StorageException(StorageError.Conflict),
-            HttpStatusCode.Locked => new StorageException(StorageError.AccessDenied, "423 Locked"),
+            HttpStatusCode.Locked => new StorageException(StorageError.Locked, "423 Locked"),
             HttpStatusCode.InsufficientStorage or HttpStatusCode.RequestEntityTooLarge => new StorageException(StorageError.TooLarge, $"{(int)response.StatusCode} {response.ReasonPhrase}"),
             _ => new StorageException(StorageError.Remote, $"{(int)response.StatusCode} {response.ReasonPhrase}"),
         };

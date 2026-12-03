@@ -92,7 +92,10 @@ public sealed class StorageConnections : IDisposable
 
     // ---- providers ----------------------------------------------------------------------------------------------------------------
 
-    public IStorageProvider Create(Storage location) => Create(SettingsOf(location));
+    public IStorageProvider Create(Storage location) => WrapForTests is { } wrap ? wrap(Create(SettingsOf(location))) : Create(SettingsOf(location));
+
+    /// <summary>Only for the tests: wraps the provider of every storage (one that fails in a certain way: a lock, a NAS gone during a scan).</summary>
+    internal Func<IStorageProvider, IStorageProvider>? WrapForTests { get; set; }
 
     public IStorageProvider Create(StorageSettings settings) => settings.Kind switch
     {
