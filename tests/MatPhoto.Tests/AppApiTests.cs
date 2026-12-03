@@ -582,6 +582,114 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal(newKey, (await KeysAsync()).DevelopHash);
     }
 
+    /// <summary>The body of <c>PUT …/develop</c> of ThixPhoto before the new tools (v0.1.15): every field it knows, none of the new ones.</summary>
+    private static string OlderDevelop(double exposure) =>
+        $$"""{"exposure":{{exposure.ToString(System.Globalization.CultureInfo.InvariantCulture)}},"contrast":15,"highlights":0,"shadows":0,"whites":0,"blacks":0,"temperature":0,"tint":0,"vibrance":0,"saturation":0,"clarity":0,"dehaze":0,"sharpness":0,"vignette":0,"grayscale":false,"rotation":0,"flipHorizontal":false,"angle":0,"cropLeft":0,"cropTop":0,"cropRight":1,"cropBottom":1}""";
+
+    private async Task<(string ContentHash, string? DevelopHash, int SidecarReader)> RecordAsync(long id)
+    {
+        var row = await WithDbAsync(db => db.Media.Where(m => m.Id == id).Select(m => new { m.ContentHash, m.DevelopHash, m.SidecarReader }).FirstAsync());
+        return (row.ContentHash, row.DevelopHash, row.SidecarReader);
+    }
+
+    [DbFact]
+    public async Task An_older_client_erases_none_of_the_new_tools_and_a_star_keeps_the_development()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "IMG_2041.JPG");
+        var id = long.Parse(photo.Id, System.Globalization.CultureInfo.InvariantCulture);
+        var file = Path.Combine(Photos, Summer, "IMG_2041.JPG.xmp");
+        string[] newTools = ["thixphoto:Sky=\"60\"", "thixphoto:Glow=\"25\"", "crs:Texture=\"-20\"", "crs:GrainAmount=\"35\"", "crs:SplitToningShadowHue=\"220\""];
+
+        // a newer ThixPhoto developed it with the new tools
+        var develop = new Develop { Exposure = 0.3, Contrast = 15, Texture = -20, Sky = 60, Glow = 25, Grain = 35, ShadowHue = 220, ShadowSaturation = 30 };
+        Assert.Equal(develop, (await ReadAsync<MediaDto>(await api.PutAsJsonAsync($"libraries/{Library}/media/{photo.Id}/develop", develop, Json))).Develop);
+        var key = (await RecordAsync(id)).DevelopHash;
+        Assert.NotNull(key);
+
+        // a star (ThixPhoto sends the marks only): the development stays as the sidecar has it, and the answer shows it
+        var starred = await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(3))));
+        Assert.Equal(develop, starred.Develop);
+        Assert.Equal(key, (await RecordAsync(id)).DevelopHash);
+
+        // an older ThixPhoto sends its development after a star: what it leaves out keeps its value – nothing changes, the sidecar is not written
+        var written = File.GetLastWriteTimeUtc(file);
+        var same = await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody(OlderDevelop(0.3))));
+        Assert.Equal(develop, same.Develop);
+        Assert.Equal(starred.Version, same.Version);
+        Assert.Equal(key, (await RecordAsync(id)).DevelopHash);
+        Assert.Equal(written, File.GetLastWriteTimeUtc(file));
+        var sidecar = await File.ReadAllTextAsync(file);
+        Assert.All(newTools, property => Assert.Contains(property, sidecar, StringComparison.Ordinal));
+
+        // it changes the exposure: only the exposure changes
+        var brighter = await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody(OlderDevelop(0.6))));
+        Assert.Equal(develop with { Exposure = 0.6 }, brighter.Develop);
+        sidecar = await File.ReadAllTextAsync(file);
+        Assert.All(newTools, property => Assert.Contains(property, sidecar, StringComparison.Ordinal));
+        Assert.Contains("crs:Exposure2012=\"+0.60\"", sidecar, StringComparison.Ordinal);
+        Assert.Equal(3, brighter.Marks!.Rating);
+
+        // a null keeps its value, a 0 is a 0; a value of the wrong kind, a list or nothing is refused
+        var noGlow = await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("""{"sky":null,"glow":0}""")));
+        Assert.Equal(develop with { Exposure = 0.6, Glow = 0 }, noGlow.Develop);
+        await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("""{"sky":"viel"}""")), HttpStatusCode.BadRequest);
+        await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("[1,2]")), HttpStatusCode.BadRequest);
+        await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("null")), HttpStatusCode.BadRequest);
+        Assert.Equal(develop with { Exposure = 0.6, Glow = 0 }, (await MediaAsync(api, "IMG_2041.JPG")).Develop);
+    }
+
+    [DbFact]
+    public async Task Every_sidecar_is_read_again_once_after_the_reader_learnt_more()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "P1050101.JPG");
+        var id = long.Parse(photo.Id, System.Globalization.CultureInfo.InvariantCulture);
+
+        // Lightroom's sidecar with texture, grain and the colour noise reduction it writes for a RAW
+        await File.WriteAllTextAsync(Path.Combine(Photos, Harz, "P1050101.xmp"), """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.35" crs:Texture="+30" crs:GrainAmount="20"
+              crs:ColorNoiseReduction="25" crs:ToneCurveName2012="Linear"/></rdf:RDF></x:xmpmeta>
+            """);
+        await ScanAsync();
+        var lightroom = new Develop { Exposure = 0.35, Texture = 30, Grain = 20, ColorNoiseReduction = 25 };
+        Assert.Equal(lightroom, (await MediaAsync(api, "P1050101.JPG")).Develop);
+        var (content, key, reader) = await RecordAsync(id);
+        Assert.Equal(XmpSidecar.ReaderVersion, reader);
+
+        // the record as a MatPhoto before the new tools left it (the migration SidecarReader leaves every record at 0): the development without them
+        var before = new DevelopSettings { Exposure = 0.35 };
+        var beforeJson = before.ToJson();
+        var beforeKey = before.CacheKey(content);
+        Assert.NotEqual(key, beforeKey);
+        await WithDbAsync(db => db.Media.Where(m => m.Id == id).ExecuteUpdateAsync(u => u
+            .SetProperty(m => m.Develop, beforeJson).SetProperty(m => m.DevelopHash, beforeKey).SetProperty(m => m.SidecarReader, 0)));
+        var revision = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+
+        // the next scan reads the unchanged sidecar again: Lightroom's tools, their key, and the change feed tells the apps
+        await ScanAsync();
+        var changes = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"));
+        Assert.Equal(lightroom, Assert.Single(changes.Items).Develop);
+        Assert.Equal((key, XmpSidecar.ReaderVersion), ((await RecordAsync(id)).DevelopHash, (await RecordAsync(id)).SidecarReader));
+
+        // once: a sidecar the reader of now read is not read again until it changes
+        await WithDbAsync(db => db.Media.Where(m => m.Id == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.Develop, beforeJson)));
+        await ScanAsync();
+        Assert.Equal(new Develop { Exposure = 0.35 }, (await MediaAsync(api, "P1050101.JPG")).Develop);
+        await WithDbAsync(db => db.Media.Where(m => m.Id == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.SidecarReader, XmpSidecar.ReaderVersion - 1)));
+        await ScanAsync();
+        Assert.Equal(lightroom, (await MediaAsync(api, "P1050101.JPG")).Develop);
+
+        // a star of ThixPhoto then keeps Lightroom's tools in the own sidecar MatPhoto writes beside the photo
+        Assert.Equal(lightroom, (await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(4))))).Develop);
+        var own = await File.ReadAllTextAsync(Path.Combine(Photos, Harz, "P1050101.JPG.xmp"));
+        foreach (var property in new[] { "crs:Texture=\"+30\"", "crs:GrainAmount=\"20\"", "crs:ColorNoiseReduction=\"25\"", "crs:ToneCurveName2012=\"Linear\"", "xmp:Rating=\"4\"" })
+        {
+            Assert.Contains(property, own, StringComparison.Ordinal);
+        }
+    }
+
     [DbFact]
     public async Task A_sidecar_another_program_wrote_is_read_by_the_scan()
     {

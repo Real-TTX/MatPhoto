@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using MatPhoto.Data;
 using MatPhoto.Localization;
@@ -131,8 +132,23 @@ public static class AppApiEndpoints
 
         lib.MapPut("{lib}/media/{id}/develop", async (string lib, string id, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections, DevelopRenderer renderer) =>
         {
-            var (develop, error) = await BodyAsync<DevelopSettings>(http);
-            return error ?? await ChangeMediaAsync(lib, id, http, db, me, connections, null, develop!, renderer);
+            // a change: what the body leaves out keeps the value the sidecar has (a client that knows fewer tools erases none)
+            var (change, error) = await BodyAsync<JsonObject>(http);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            try
+            {
+                DevelopSettings.Merge(DevelopSettings.Default, change!);
+            }
+            catch (JsonException)
+            {
+                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"));
+            }
+
+            return await ChangeMediaAsync(lib, id, http, db, me, connections, null, current => DevelopSettings.Merge(current, change!).Clamped(), renderer);
         });
 
         // ---- albums --------------------------------------------------------------------------------------------------------------------------
@@ -276,7 +292,7 @@ public static class AppApiEndpoints
     // ---- the pieces ------------------------------------------------------------------------------------------------------------------------
 
     private static async Task<IResult> ChangeMediaAsync(string lib, string id, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections, PhotoMarks? marks,
-        DevelopSettings? develop, DevelopRenderer? renderer)
+        Func<DevelopSettings, DevelopSettings>? changeDevelop, DevelopRenderer? renderer)
     {
         if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, http.RequestAborted) is not { } found
             || !long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var mediaId))
@@ -284,7 +300,7 @@ public static class AppApiEndpoints
             return NotFound();
         }
 
-        var change = await MarkService.SetAsync(db, connections, me.RequiredId, mediaId, found.Storage.Id, marks, develop?.Clamped(), http.RequestAborted);
+        var change = await MarkService.SetAsync(db, connections, me.RequiredId, mediaId, found.Storage.Id, marks, changeDevelop, http.RequestAborted);
         if (change.Ok && renderer is not null)
         {
             // the thumbnails of the new development are ready when the app asks for them

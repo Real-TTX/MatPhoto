@@ -35,9 +35,13 @@ written into the XMP sidecar beside the file (`IMG_2041.JPG.xmp`) with the prope
 `dc:subject` + `lr:hierarchicalSubject`, `crs:Exposure2012` …, `thixphoto:Rotation`/`Crop*`). Every other property of the file stays (a sidecar of Lightroom keeps
 its tone curve); a sidecar of Lightroom (`IMG_2041.xmp`) is read when there is no own one. The write is atomic (a hidden temporary file, then renamed). The record
 of the photo keeps a copy for queries; **the file is the truth**: every scan reads the sidecars that are new, changed or gone, so marks set by ThixPhoto in a folder
-library on the same NAS (or by Lightroom) appear in MatPhoto. A sidecar moves with its photo (another album, the trash and back).
+library on the same NAS (or by Lightroom) appear in MatPhoto. A sidecar moves with its photo (another album, the trash and back). A record remembers the version
+of the reader that read its sidecar (`Media.SidecarReader`); when MatPhoto learns to read more properties (`XmpSidecar.ReaderVersion`), the next scan reads every
+sidecar once more, changed or not (version 2: Lightroom's texture, grain, noise reduction and split toning of files read before), and what reads differently
+comes through the change feed.
 
-Setting marks writes into the storage, so it needs the role Editor; everybody who sees a photo sees its marks.
+Setting marks writes into the storage, so it needs the role Editor; everybody who sees a photo sees its marks. `PUT …/marks` changes only the marks: the
+development stays as the sidecar has it, and the answer shows it (ThixPhoto sends `develop` only when its development differs from that one).
 
 ## The development is rendered by the server
 
@@ -47,8 +51,9 @@ texture, clarity, glow, sharpening, grain – `DevelopEngine`, the constants of 
 (the picture as it was stays under its own key). They are made right after the change and otherwise when they are first asked for. `original` is always the
 untouched file (with ranges).
 
-`develop` in a Media and the body of `PUT …/develop` (camelCase; every field is optional – what a client leaves out is 0, the crop 0, 0, 1, 1 – so a client that
-knows fewer tools keeps working; values out of range are brought back, sliders are rounded to whole numbers):
+`develop` in a Media and the body of `PUT …/develop` (camelCase; every field is optional – what a client leaves out (or sends as `null`) keeps the value the
+sidecar has, a photo without a development starts from 0 and the crop 0, 0, 1, 1 – so a client that knows fewer tools keeps working and erases none of the
+others; values out of range are brought back, sliders are rounded to whole numbers, the straightening and the crop to five decimals, as ThixPhoto keeps them):
 
 | Field | Range | Sidecar |
 |---|---|---|
@@ -68,7 +73,9 @@ knows fewer tools keeps working; values out of range are brought back, sliders a
 
 A value is written only when it is not its default; what cannot be negative is written without a sign (`crs:GrainAmount="30"`), the other sliders with one
 (`crs:Texture="-20"`), as Adobe does. The key of the developed pictures (`Media.DevelopHash`) takes the tools that came with ThixPhoto's Verstärken, Himmel,
-Farbstimmung … only when one of them is used, like ThixPhoto's stamp: photos developed before keep their key and their cached pictures.
+Farbstimmung … only when one of them is used, like ThixPhoto's stamp: photos developed before keep their key and their cached pictures. A colour noise reduction
+of 25 alone (what Lightroom writes into the sidecar of every RAW) does not count either; it is still developed. The radii of the noise reduction and the cells of
+the grain follow the long edge of the picture (made for 4000 and 1600 px), so a thumbnail looks like the full size made smaller.
 
 ## The change feed
 

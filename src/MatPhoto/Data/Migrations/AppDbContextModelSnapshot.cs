@@ -932,6 +932,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<DateTime?>("SidecarModified")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("SidecarReader")
+                        .HasColumnType("integer");
+
                     b.Property<long?>("SidecarSize")
                         .HasColumnType("bigint");
 

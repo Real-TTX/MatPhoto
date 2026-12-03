@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ImageMagick;
 using ImageMagick.Drawing;
 using MatPhoto.Data;
@@ -330,6 +331,93 @@ public sealed class MarksTests
     }
 
     [Fact]
+    public void The_crop_and_the_straightening_are_kept_to_five_decimals_like_ThixPhoto()
+    {
+        // ThixPhoto's DevelopService.Validate: what it sends comes back as it was, so it never takes MatPhoto for one that kept less
+        var stored = MarkService.Stored(new DevelopSettings { Angle = 1.234567891, CropLeft = 0.1234567891, CropTop = 0.05, CropRight = 0.9000000000000001, CropBottom = 0.95 });
+        Assert.Equal((1.23457, 0.12346, 0.05, 0.9, 0.95), (stored.Angle, stored.CropLeft, stored.CropTop, stored.CropRight, stored.CropBottom));
+        Assert.Equal(stored, MarkService.Stored(stored));
+        Assert.Equal(stored, XmpSidecar.Read(XmpSidecar.Write(null, PhotoMarks.Empty, stored))!.Develop);
+    }
+
+    [Fact]
+    public void Lightrooms_colour_noise_reduction_of_a_raw_keeps_its_key_and_is_still_developed()
+    {
+        // Lightroom writes crs:ColorNoiseReduction="25" into the sidecar of every RAW: read again by the new reader, the photo keeps the key of before
+        const string raw = """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.35" crs:Sharpness="40"
+              crs:ColorNoiseReduction="25" crs:ColorNoiseReductionDetail="50" crs:LuminanceSmoothing="0"/></rdf:RDF></x:xmpmeta>
+            """;
+        var hash = new string('c', 64);
+        var develop = XmpSidecar.Read(raw)!.Develop;
+        Assert.Equal(DevelopSettings.AdobeRawColorNoiseReduction, develop.ColorNoiseReduction);
+        var before = develop with { ColorNoiseReduction = 0 };
+        Assert.Equal(KeyBefore(hash, before), develop.CacheKey(hash));
+        Assert.Equal(before.CacheKey(hash), develop.CacheKey(hash));
+        Assert.NotEqual(develop.CacheKey(hash), (develop with { ColorNoiseReduction = 30 }).CacheKey(hash));
+        Assert.NotEqual((develop with { Grain = 10 }).CacheKey(hash), (before with { Grain = 10 }).CacheKey(hash));
+
+        // alone it is a development too (with the key of the basic panel), and it is applied (big enough for its radius, which scales with the picture)
+        var alone = new DevelopSettings { ColorNoiseReduction = 25 };
+        Assert.Equal(KeyBefore(hash, DevelopSettings.Default), alone.CacheKey(hash));
+        var random = new Random(11);
+        var noisy = Fill(800, 600, (_, _) => (128 + random.Next(-20, 21), 128 + random.Next(-20, 21), 128 + random.Next(-20, 21)));
+        var reduced = (byte[])noisy.Clone();
+        var sharpened = (byte[])noisy.Clone();
+        DevelopEngine.Develop(reduced, 800, 600, develop);
+        DevelopEngine.Develop(sharpened, 800, 600, before);
+        Assert.NotEqual(reduced, sharpened);
+    }
+
+    [Fact]
+    public void A_reader_that_reads_more_has_another_version()
+    {
+        // The sidecar owns these properties. Another one: raise XmpSidecar.ReaderVersion (the next scan reads every sidecar again, else the records of unchanged
+        // sidecars never get it, and a write drops it from the file) and write the new list here.
+        var owned = string.Join(' ', XmpSidecar.OwnedProperties.Select(name => $"{(name.Namespace == XmpSidecar.Thix ? "thixphoto" : name.Namespace == XmpSidecar.Crs ? "crs" : "other")}:{name.LocalName}"));
+        Assert.Equal((2, "other:Rating other:Label other:subject other:hierarchicalSubject other:title other:description other:creator other:rights crs:ConvertToGrayscale "
+            + "thixphoto:Flag thixphoto:Rotation thixphoto:FlipHorizontal crs:Exposure2012 crs:Contrast2012 crs:Highlights2012 crs:Shadows2012 crs:Whites2012 "
+            + "crs:Blacks2012 crs:IncrementalTemperature crs:IncrementalTint crs:Vibrance crs:Saturation crs:Clarity2012 crs:Dehaze crs:Sharpness "
+            + "crs:PostCropVignetteAmount crs:Texture crs:GrainAmount crs:LuminanceSmoothing crs:ColorNoiseReduction crs:SplitToningShadowHue "
+            + "crs:SplitToningShadowSaturation crs:SplitToningHighlightHue crs:SplitToningHighlightSaturation crs:SplitToningBalance thixphoto:Enhance thixphoto:Sky "
+            + "thixphoto:GoldenHour thixphoto:Foliage thixphoto:Glow thixphoto:Angle thixphoto:CropLeft thixphoto:CropTop thixphoto:CropRight thixphoto:CropBottom"),
+            (XmpSidecar.ReaderVersion, owned));
+    }
+
+    [Fact]
+    public void A_change_of_the_development_keeps_what_it_leaves_out()
+    {
+        // what an older client sends (it knows no new tools): only its fields change, the sky, the glow, the texture … stay
+        var current = Creative with { Contrast = 10, Rotation = 1, CropRight = 0.8 };
+        var older = JsonNode.Parse("""{"exposure":0.5,"contrast":15,"vibrance":0,"rotation":1,"cropLeft":0,"cropRight":0.8}""")!.AsObject();
+        var merged = DevelopSettings.Merge(current, older);
+        Assert.Equal(current with { Exposure = 0.5, Contrast = 15, Vibrance = 0 }, merged);
+
+        // a photo without a development starts from 0 and the whole photo; names in any case; a null is left out; nothing is no change
+        Assert.Equal(new DevelopSettings { Exposure = 0.3, Sky = 40 },
+            DevelopSettings.Merge(DevelopSettings.Default, JsonNode.Parse("""{"Exposure":0.3,"SKY":40,"glow":null}""")!.AsObject()));
+        Assert.Equal(current, DevelopSettings.Merge(current, new JsonObject()));
+        Assert.Equal(current with { Glow = 0 }, DevelopSettings.Merge(current, JsonNode.Parse("""{"glow":0}""")!.AsObject()));
+
+        // a value of the wrong kind is refused
+        Assert.Throws<JsonException>(() => DevelopSettings.Merge(current, JsonNode.Parse("""{"sky":"viel"}""")!.AsObject()));
+        Assert.Throws<JsonException>(() => DevelopSettings.Merge(current, JsonNode.Parse("""{"grayscale":{"on":true}}""")!.AsObject()));
+
+        // Lightroom's texture and grain in the sidecar stay when an older client changes the exposure
+        const string lightroom = """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.20" crs:Texture="+30" crs:GrainAmount="20"/>
+            </rdf:RDF></x:xmpmeta>
+            """;
+        var file = XmpSidecar.Read(lightroom)!.Develop;
+        var written = XmpSidecar.Write(lightroom, PhotoMarks.Empty, MarkService.Stored(DevelopSettings.Merge(file, JsonNode.Parse("""{"exposure":0.5,"contrast":0}""")!.AsObject())));
+        Assert.Contains("crs:Texture=\"+30\"", written, StringComparison.Ordinal);
+        Assert.Contains("crs:GrainAmount=\"20\"", written, StringComparison.Ordinal);
+        Assert.Contains("crs:Exposure2012=\"+0.50\"", written, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void The_api_shows_the_new_tools_in_camel_case()
     {
         var json = JsonSerializer.Serialize(Creative, AppApiEndpoints.Json);
@@ -401,7 +489,9 @@ public sealed class MarksTests
         DevelopEngine.ApplyTexture(pixels, width, height, 0.8, 3);
         DevelopEngine.ApplyLocalContrast(pixels, width, height, 0.6, 20);
         DevelopEngine.ApplyGlow(pixels, width, height, 0.5, 15);
-        DevelopEngine.ApplyNoiseReduction(pixels, width, height, 0.8, 0.8);
+
+        // the radii of a photo of 4000 px: the fine blur is computed exactly, the wide one by ImageMagick
+        DevelopEngine.ApplyNoiseReduction(pixels, width, height, 0.8, 0.8, 1);
         Assert.Equal(Pixel(pixels, width, 100, 60), Pixel(pixels, width, 0, 0));
         Assert.Equal(Pixel(pixels, width, 100, 60), Pixel(pixels, width, 199, 119));
         Assert.Single(Enumerable.Range(0, width * height).Select(i => Pixel(pixels, width, i % width, i / width)).Distinct());
@@ -465,7 +555,8 @@ public sealed class MarksTests
     [Fact]
     public void Grain_adds_the_same_grain_every_time()
     {
-        const int width = 400, height = 300;
+        // 1600 px: grain of one pixel at its full strength
+        const int width = 1600, height = 160;
         var first = Fill(width, height, (_, _) => (128, 128, 128));
         var second = Fill(width, height, (_, _) => (128, 128, 128));
         DevelopEngine.Develop(first, width, height, new DevelopSettings { Grain = 60 });
@@ -478,7 +569,8 @@ public sealed class MarksTests
     [Fact]
     public void Noise_reduction_smooths_the_brightness_and_the_colour()
     {
-        const int width = 240, height = 160;
+        // 4000 px: the radii the noise reduction is made for
+        const int width = 4000, height = 100;
         var random = new Random(7);
         var grey = new int[width * height];
         for (var i = 0; i < grey.Length; i++)
@@ -495,6 +587,132 @@ public sealed class MarksTests
         var chroma = Deviation(RedMinusGreen(colour));
         DevelopEngine.Develop(colour, width, height, new DevelopSettings { ColorNoiseReduction = 80 });
         Assert.True(Deviation(RedMinusGreen(colour)) < chroma * 0.5, $"{Deviation(RedMinusGreen(colour))} of {chroma}");
+    }
+
+    /// <summary>The picture made smaller by <paramref name="factor"/>: each pixel the mean of its block.</summary>
+    private static byte[] Shrink(byte[] pixels, int width, int height, int factor)
+    {
+        var smallWidth = width / factor;
+        return Fill(smallWidth, height / factor, (x, y) =>
+        {
+            int r = 0, g = 0, b = 0;
+            for (var dy = 0; dy < factor; dy++)
+            {
+                for (var dx = 0; dx < factor; dx++)
+                {
+                    var (pr, pg, pb) = Pixel(pixels, width, x * factor + dx, y * factor + dy);
+                    (r, g, b) = (r + pr, g + pg, b + pb);
+                }
+            }
+
+            var count = factor * factor;
+            return ((r + count / 2) / count, (g + count / 2) / count, (b + count / 2) / count);
+        });
+    }
+
+    /// <summary>The standard deviation of the brightness in the middle (away from the edges).</summary>
+    private static double Spread(byte[] pixels, int width, int height)
+    {
+        var values = new List<double>();
+        for (var y = height / 4; y < height * 3 / 4; y++)
+        {
+            for (var x = width / 4; x < width * 3 / 4; x++)
+            {
+                var (r, g, b) = Pixel(pixels, width, x, y);
+                values.Add(0.2126 * r + 0.7152 * g + 0.0722 * b);
+            }
+        }
+
+        return Deviation(values);
+    }
+
+    [Fact]
+    public void Noise_reduction_and_grain_look_the_same_at_every_size()
+    {
+        // a red jacket in front of green leaves, developed at 2000 px and made smaller, against the same developed at 500 px (a thumbnail): fixed radii of
+        // 8 px let the red bleed into the green on the thumbnail
+        (int, int, int) Scene(int x, int edge) => x < edge ? (200, 40, 40) : (40, 160, 40);
+        var smoothing = new DevelopSettings { NoiseReduction = 100, ColorNoiseReduction = 100 };
+        var large = Fill(2000, 1000, (x, _) => Scene(x, 1000));
+        var small = Fill(500, 250, (x, _) => Scene(x, 250));
+        Assert.Equal(Shrink(large, 2000, 1000, 4), small);
+        DevelopEngine.Develop(large, 2000, 1000, smoothing);
+        DevelopEngine.Develop(small, 500, 250, smoothing);
+        var shrunk = Shrink(large, 2000, 1000, 4);
+        for (var x = 230; x < 270; x++)
+        {
+            var expected = Pixel(shrunk, 500, x, 125);
+            var actual = Pixel(small, 500, x, 125);
+            Assert.True(Math.Abs(expected.R - actual.R) <= 12 && Math.Abs(expected.G - actual.G) <= 12 && Math.Abs(expected.B - actual.B) <= 12,
+                $"x {x}: {expected} made smaller, {actual} developed small");
+        }
+
+        // grain: the cells sit at the same places of the photo at every size, and below 1600 px a pixel holds several of them, as when a photo is made smaller
+        var grain = new DevelopSettings { Grain = 100 };
+        var grey = Fill(3200, 320, (_, _) => (128, 128, 128));
+        var greyHalf = Fill(1600, 160, (_, _) => (128, 128, 128));
+        var greyQuarter = Fill(800, 80, (_, _) => (128, 128, 128));
+        DevelopEngine.Develop(grey, 3200, 320, grain);
+        DevelopEngine.Develop(greyHalf, 1600, 160, grain);
+        DevelopEngine.Develop(greyQuarter, 800, 80, grain);
+        var halved = Shrink(grey, 3200, 320, 2);
+        var differences = Enumerable.Range(400, 800).Select(x => Math.Abs(Pixel(halved, 1600, x, 80).R - Pixel(greyHalf, 1600, x, 80).R)).ToList();
+        Assert.True(differences.Average() < 1.5, $"the grain of 3200 px made smaller is the grain of 1600 px (mean difference {differences.Average():0.00})");
+        var quartered = Shrink(grey, 3200, 320, 4);
+        Assert.InRange(Spread(greyQuarter, 800, 80) / Spread(quartered, 800, 80), 0.75, 1.33);
+    }
+
+    [Fact]
+    public void A_small_radius_of_the_noise_reduction_is_exact_and_one_too_small_to_see_is_left_out()
+    {
+        // a faint line on grey (below the threshold of an edge, so the fine blur weighs 0.8 everywhere), smoothed with the radii of a photo of 1000 px:
+        // sigma 1.72 · 0.25 = 0.43, which a blur of fixed steps would leave out; the Gaussian of radius ceil(3 sigma), each pass rounded to whole levels
+        const int width = 64, height = 9;
+        static int Value(int x) => x == 32 ? 138 : 128;
+        var pixels = Fill(width, height, (x, _) => (Value(x), Value(x), Value(x)));
+        DevelopEngine.ApplyNoiseReduction(pixels, width, height, 0.8, 0, 1000 / 4000f);
+        var sigma = (0.6 + 1.4 * 0.8) * 0.25;
+        var radius = (int)Math.Ceiling(sigma * 3);
+        var weights = Enumerable.Range(-radius, 2 * radius + 1).Select(k => Math.Exp(-k * k / (2 * sigma * sigma))).ToArray();
+        for (var x = 28; x <= 36; x++)
+        {
+            var blurred = Math.Floor(Enumerable.Range(0, weights.Length).Sum(tap => weights[tap] * Value(x + tap - radius)) / weights.Sum() + 0.5);
+            var expected = (int)(Value(x) + (blurred - Value(x)) * 0.8 + 0.5);
+            Assert.Equal((expected, expected, expected), Pixel(pixels, width, x, 4));
+        }
+
+        Assert.Equal((137, 129), (Pixel(pixels, width, 32, 4).R, Pixel(pixels, width, 33, 4).R));
+
+        // at the size of a small thumbnail both radii are below 0.3 px: nothing changes
+        var line = Fill(width, height, (x, _) => (Value(x), Value(x) + 20, Value(x)));
+        var before = (byte[])line.Clone();
+        DevelopEngine.ApplyNoiseReduction(line, width, height, 0.8, 0.8, 120 / 4000f);
+        Assert.Equal(before, line);
+    }
+
+    [Fact]
+    public void Foliage_goes_over_from_yellow_green_into_orange_without_an_edge()
+    {
+        // from yellow-green (hue about 85°) over yellow (60°, red as large as green) into orange: a step of the red never jumps (it was 23 levels in blue)
+        var foliage = new DevelopSettings { Foliage = 100 };
+        (int R, int G, int B) Developed(int red)
+        {
+            var pixels = Fill(4, 4, (_, _) => (red, 204, 38));
+            DevelopEngine.Develop(pixels, 4, 4, foliage);
+            return Pixel(pixels, 4, 2, 2);
+        }
+
+        var previous = Developed(130);
+        for (var red = 131; red <= 230; red++)
+        {
+            var next = Developed(red);
+            Assert.True(Math.Abs(next.R - previous.R) <= 4 && Math.Abs(next.G - previous.G) <= 4 && Math.Abs(next.B - previous.B) <= 4,
+                $"red {red - 1} → {red}: {previous} → {next}");
+            previous = next;
+        }
+
+        var orange = Developed(230);
+        Assert.True(Math.Abs(orange.R - 230) <= 1 && Math.Abs(orange.G - 204) <= 1 && Math.Abs(orange.B - 38) <= 1, $"orange stays as it was: {orange}");
     }
 
     [Fact]

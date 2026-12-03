@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using MatPhoto.Data;
 
@@ -153,6 +154,11 @@ public sealed record PhotoMarks
 public sealed record DevelopSettings
 {
     public static readonly DevelopSettings Default = new();
+
+    /// <summary>
+    /// Lightroom's colour noise reduction of raw data: Lightroom and Camera Raw write <c>crs:ColorNoiseReduction="25"</c> into the sidecar of every RAW they saw.
+    /// </summary>
+    public const double AdobeRawColorNoiseReduction = 25;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { NumberHandling = JsonNumberHandling.AllowReadingFromString };
 
@@ -344,9 +350,32 @@ public sealed record DevelopSettings
     }
 
     /// <summary>
+    /// A change of the development as an app sends it (the body of <c>PUT …/develop</c>) put on <paramref name="current"/>: only the fields it names change (their
+    /// names in any case; a null is left out), every other one keeps its value – a client that knows fewer tools never erases the others. Not clamped yet. A
+    /// value of the wrong kind is a <see cref="JsonException"/>.
+    /// </summary>
+    public static DevelopSettings Merge(DevelopSettings current, JsonObject change)
+    {
+        var merged = JsonSerializer.SerializeToNode(current, Json)!.AsObject();
+        foreach (var (name, value) in change)
+        {
+            if (value is null)
+            {
+                continue;
+            }
+
+            var known = merged.Select(property => property.Key).FirstOrDefault(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase));
+            merged[known ?? name] = value.DeepClone();
+        }
+
+        return merged.Deserialize<DevelopSettings>(Json) ?? current;
+    }
+
+    /// <summary>
     /// The key of the developed thumbnails of a photo in the cache: a hash of its content and of the settings (null when nothing is developed). The tools that came
     /// later (Verstärken, Struktur, Himmel, Farbstimmung, Korn, Rauschen …) are part of it only when one of them is used, like ThixPhoto's stamp: the keys – and the
-    /// cached pictures – of photos developed before stay as they were.
+    /// cached pictures – of photos developed before stay as they were. A colour noise reduction of <see cref="AdobeRawColorNoiseReduction"/> alone does not count
+    /// (Lightroom's RAWs keep the key they had before MatPhoto read it; it is still developed).
     /// </summary>
     public string? CacheKey(string contentHash)
     {
@@ -357,7 +386,8 @@ public sealed record DevelopSettings
 
         List<object> values = ["develop-1", contentHash, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Vibrance, Saturation,
             Clarity, Dehaze, Sharpness, Vignette, Grayscale, Rotation, FlipHorizontal, Angle, CropLeft, CropTop, CropRight, CropBottom];
-        if (HasCreativeTone || ShadowHue != 0 || HighlightHue != 0 || ToningBalance != 0)
+        var colourNoise = ColorNoiseReduction == AdobeRawColorNoiseReduction ? 0 : ColorNoiseReduction;
+        if ((this with { ColorNoiseReduction = colourNoise }).HasCreativeTone || ShadowHue != 0 || HighlightHue != 0 || ToningBalance != 0)
         {
             values.AddRange([Enhance, Texture, Sky, GoldenHour, Foliage, Glow, ShadowHue, ShadowSaturation, HighlightHue, HighlightSaturation, ToningBalance, Grain,
                 NoiseReduction, ColorNoiseReduction]);

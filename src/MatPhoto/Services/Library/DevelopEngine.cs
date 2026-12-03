@@ -16,6 +16,21 @@ public static class DevelopEngine
     private const float CurveRange = 1.5f;
     private const int MaskEdge = 192;
 
+    /// <summary>
+    /// The long edge the radii of the noise reduction are made for (a 12-megapixel photo): a render of another size gets radii in proportion, so a thumbnail,
+    /// the preview, the full size and a download are smoothed alike.
+    /// </summary>
+    private const float NoiseEdge = 4000f;
+
+    /// <summary>The grain has cells of 1/<see cref="GrainCells"/> of the long edge: the same grain at every size.</summary>
+    private const float GrainCells = 1600f;
+
+    /// <summary>Below this sigma a blur changes no pixel visibly (its neighbours weigh less than 0.4 %).</summary>
+    private const float SmallestBlur = 0.3f;
+
+    /// <summary>Up to this sigma <see cref="ExactBlur"/> computes the blur itself; from here on <see cref="Blur"/> is close enough.</summary>
+    private const float ExactBlurLimit = 3f;
+
     private static readonly float[] SrgbToLinear = BuildSrgbToLinear();
     private static readonly byte[] LinearToSrgb = BuildLinearToSrgb();
 
@@ -50,7 +65,7 @@ public static class DevelopEngine
         var longEdge = Math.Max(width, height);
         if (settings.NoiseReduction > 0.5 || settings.ColorNoiseReduction > 0.5)
         {
-            ApplyNoiseReduction(pixels, width, height, settings.NoiseReduction / 100.0, settings.ColorNoiseReduction / 100.0);
+            ApplyNoiseReduction(pixels, width, height, settings.NoiseReduction / 100.0, settings.ColorNoiseReduction / 100.0, longEdge / NoiseEdge);
         }
 
         var tone = settings.Enhance > 0.5 ? Enhanced(settings, Analyze(pixels, width, height)) : settings;
@@ -78,7 +93,9 @@ public static class DevelopEngine
 
         if (tone.Grain > 0.5)
         {
-            ApplyGrain(pixels, width, height, tone.Grain / 100.0, Math.Max(1, (int)Math.Round(longEdge / 1600f)));
+            // below 1600 px a pixel holds several cells: their mean is weaker, as when the photo is made smaller
+            var cell = longEdge / GrainCells;
+            ApplyGrain(pixels, width, height, tone.Grain / 100.0 * Math.Min(1, cell), Math.Max(1, cell));
         }
     }
 
@@ -203,11 +220,21 @@ public static class DevelopEngine
         return new SkyArea(mask, maskWidth, maskHeight);
     }
 
-    /// <summary>Rauschen entfernen: brightness noise smoothed where the photo has no edge, colour noise taken from a wide blur (the brightness stays).</summary>
-    public static void ApplyNoiseReduction(byte[] pixels, int width, int height, double luminance, double colour)
+    /// <summary>
+    /// Rauschen entfernen: brightness noise smoothed where the photo has no edge, colour noise taken from a wide blur (the brightness stays). The radii are
+    /// 0.6 to 2 and 2 to 8 pixels times <paramref name="scale"/> (the long edge of the render / <see cref="NoiseEdge"/>).
+    /// </summary>
+    public static void ApplyNoiseReduction(byte[] pixels, int width, int height, double luminance, double colour, double scale)
     {
-        var fine = luminance > 0 ? Blur(pixels, width, height, (float)(0.6 + 1.4 * luminance)) : null;
-        var wide = colour > 0 ? Blur(pixels, width, height, (float)(2 + 6 * colour)) : null;
+        var fineSigma = (float)((0.6 + 1.4 * luminance) * scale);
+        var wideSigma = (float)((2 + 6 * colour) * scale);
+        var fine = luminance > 0 && fineSigma >= SmallestBlur ? ExactBlur(pixels, width, height, fineSigma) : null;
+        var wide = colour > 0 && wideSigma >= SmallestBlur ? ExactBlur(pixels, width, height, wideSigma) : null;
+        if (fine is null && wide is null)
+        {
+            return;
+        }
+
         var threshold = (float)(0.025 + 0.06 * luminance);
         var strength = (float)luminance;
         var chroma = (float)colour;
@@ -300,18 +327,24 @@ public static class DevelopEngine
         Combine(pixels, blurred, width, height, (value, blur) => value + strength * (value - blur));
     }
 
-    /// <summary>Filmkorn: the same grain for the same photo (no random numbers), strongest in the mid tones, cells of <paramref name="cell"/> pixels.</summary>
-    public static void ApplyGrain(byte[] pixels, int width, int height, double amount, int cell)
+    /// <summary>
+    /// Filmkorn: the same grain for the same photo (no random numbers), strongest in the mid tones, cells of <paramref name="cell"/> pixels (at least 1; a
+    /// fraction makes cells of the two whole sizes around it, so the cells sit at the same places of the photo at every size).
+    /// </summary>
+    public static void ApplyGrain(byte[] pixels, int width, int height, double amount, float cell)
     {
+        cell = Math.Max(1, cell);
         var strength = (float)(amount * 0.09);
         Parallel.For(0, height, y =>
         {
             var row = y * width * 3;
+            var cellY = (int)(y / cell);
             for (var x = 0; x < width; x++)
             {
                 var pixel = row + x * 3;
                 var luma = (pixels[pixel] * 0.2126f + pixels[pixel + 1] * 0.7152f + pixels[pixel + 2] * 0.0722f) / 255f;
-                var noise = (Noise(x / cell, y / cell) + Noise(x / cell + 7919, y / cell + 104729)) * 0.5f;
+                var cellX = (int)(x / cell);
+                var noise = (Noise(cellX, cellY) + Noise(cellX + 7919, cellY + 104729)) * 0.5f;
                 var delta = noise * strength * (0.35f + 2.6f * luma * (1 - luma)) * 255f;
                 pixels[pixel] = (byte)Math.Clamp(pixels[pixel] + delta, 0, 255);
                 pixels[pixel + 1] = (byte)Math.Clamp(pixels[pixel + 1] + delta, 0, 255);
@@ -497,14 +530,15 @@ public static class DevelopEngine
 
                 if (foliage != 0 && !grayscale)
                 {
-                    // greens and yellow-greens (hue about 60° to 160°): more colour, a little lighter
+                    // greens and yellow-greens (hue 60° to 165°, fully from 80° to 130°): more colour, a little lighter. The weight is 0 at 60°, where green stops
+                    // being the largest channel, so yellows go over into oranges without an edge
                     var max = Math.Max(rs, Math.Max(gs, bs));
                     var min = Math.Min(rs, Math.Min(gs, bs));
                     var chroma = max - min;
                     if (chroma > 0.03f && max == gs)
                     {
                         var hue = 120f + 60f * (bs - rs) / chroma;
-                        var weight = foliage * (1 - (float)SmoothStep(25, 60, Math.Abs(hue - 105))) * (float)SmoothStep(0.03, 0.15, chroma);
+                        var weight = foliage * (float)(SmoothStep(60, 80, hue) * (1 - SmoothStep(130, 165, hue))) * (float)SmoothStep(0.03, 0.15, chroma);
                         var leaf = 0.299f * rs + 0.587f * gs + 0.114f * bs;
                         rs = leaf + (rs - leaf) * (1 + 0.65f * weight) + 0.035f * weight - 0.03f * weight * Math.Max(0, rs - bs);
                         gs = leaf + (gs - leaf) * (1 + 0.65f * weight) + 0.045f * weight;
@@ -596,6 +630,96 @@ public static class DevelopEngine
 
         using var collection = image.GetPixelsUnsafe();
         return collection.ToByteArray(PixelMapping.RGB) ?? throw new InvalidOperationException("The pixels could not be read.");
+    }
+
+    /// <summary>
+    /// A blurred copy whose radius is exact also when it is small (ThixPhoto's: Skia leaves a sigma below 0.8 out and rounds the others in steps, so a radius that
+    /// shrinks with the render would jump). Below <see cref="ExactBlurLimit"/> the Gaussian is computed here – rows, then columns, the edge pixels repeated, each
+    /// pass rounded to bytes – and from there on <see cref="Blur"/> is close enough.
+    /// </summary>
+    private static byte[] ExactBlur(byte[] pixels, int width, int height, float sigma)
+    {
+        if (sigma >= ExactBlurLimit)
+        {
+            return Blur(pixels, width, height, sigma);
+        }
+
+        var radius = (int)Math.Ceiling(sigma * 3);
+        var kernel = new float[2 * radius + 1];
+        for (var k = -radius; k <= radius; k++)
+        {
+            kernel[k + radius] = MathF.Exp(-k * k / (2 * sigma * sigma));
+        }
+
+        var total = kernel.Sum();
+        for (var index = 0; index < kernel.Length; index++)
+        {
+            kernel[index] /= total;
+        }
+
+        var rows = new byte[pixels.Length];
+        var blurred = new byte[pixels.Length];
+        Parallel.For(0, height, y =>
+        {
+            // the pixels each tap reads, from the first of the row (near the edges the first and the last pixel repeated)
+            Span<int> inside = stackalloc int[kernel.Length];
+            Span<int> edge = stackalloc int[kernel.Length];
+            var row = y * width * 3;
+            for (var tap = 0; tap < kernel.Length; tap++)
+            {
+                inside[tap] = row + (tap - radius) * 3;
+            }
+
+            for (var x = 0; x < width; x++)
+            {
+                if (x < radius || x >= width - radius)
+                {
+                    for (var tap = 0; tap < kernel.Length; tap++)
+                    {
+                        edge[tap] = row + Math.Clamp(x + tap - radius, 0, width - 1) * 3;
+                    }
+
+                    BlurPixel(pixels, edge, 0, kernel, rows, row + x * 3);
+                }
+                else
+                {
+                    BlurPixel(pixels, inside, x * 3, kernel, rows, row + x * 3);
+                }
+            }
+        });
+        Parallel.For(0, height, y =>
+        {
+            Span<int> sources = stackalloc int[kernel.Length];
+            for (var tap = 0; tap < kernel.Length; tap++)
+            {
+                sources[tap] = Math.Clamp(y + tap - radius, 0, height - 1) * width * 3;
+            }
+
+            var row = y * width * 3;
+            for (var x = 0; x < width; x++)
+            {
+                BlurPixel(rows, sources, x * 3, kernel, blurred, row + x * 3);
+            }
+        });
+        return blurred;
+    }
+
+    /// <summary>One pixel of <see cref="ExactBlur"/>: the weighted sum of the pixels at <paramref name="sources"/> + <paramref name="offset"/>, rounded.</summary>
+    private static void BlurPixel(byte[] input, ReadOnlySpan<int> sources, int offset, float[] kernel, byte[] output, int target)
+    {
+        float r = 0, g = 0, b = 0;
+        for (var tap = 0; tap < kernel.Length; tap++)
+        {
+            var pixel = sources[tap] + offset;
+            var weight = kernel[tap];
+            r += input[pixel] * weight;
+            g += input[pixel + 1] * weight;
+            b += input[pixel + 2] * weight;
+        }
+
+        output[target] = (byte)Math.Min(255f, r + 0.5f);
+        output[target + 1] = (byte)Math.Min(255f, g + 0.5f);
+        output[target + 2] = (byte)Math.Min(255f, b + 0.5f);
     }
 
     /// <summary>Changes the brightness of every pixel by what <paramref name="combine"/> makes of it and of the blurred picture (the colour is kept).</summary>

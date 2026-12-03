@@ -402,6 +402,12 @@ public sealed class Media : SoftEntity
 
     public DateTime? SidecarModified { get; set; }
 
+    /// <summary>
+    /// The <see cref="Services.Library.XmpSidecar.ReaderVersion"/> that read the sidecar (0 = none, or read before there were versions): a scan reads a sidecar
+    /// again that an older reader read, also when it did not change.
+    /// </summary>
+    public int SidecarReader { get; set; }
+
     /// <summary>The revision of the last change that matters to an app (set by the database: the sequence <c>LibraryRevision</c>); the change feed of the app API.</summary>
     public long Revision { get; set; }
 }

@@ -29,6 +29,14 @@ public static class XmpSidecar
     /// <summary>A sidecar larger than this is not read (not a sidecar).</summary>
     public const long MaxBytes = 4L * 1024 * 1024;
 
+    /// <summary>
+    /// The version of what <see cref="Read"/> understands. Raise it whenever the sidecar owns more properties (<see cref="OwnedProperties"/>): a record keeps the
+    /// version that read its sidecar (<see cref="Media.SidecarReader"/>) and the next scan reads every sidecar an older version read again – else the record of an
+    /// unchanged sidecar keeps a development without the new properties (rendered without them, sent to the apps without them, written back without them).
+    /// 1: marks, Lightroom's basic panel, ThixPhoto's geometry; 2: texture, grain, noise reduction, split toning and ThixPhoto's own tools.
+    /// </summary>
+    public const int ReaderVersion = 2;
+
     public static readonly XNamespace X = "adobe:ns:meta/";
     public static readonly XNamespace Rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
     public static readonly XNamespace Xmp = "http://ns.adobe.com/xap/1.0/";
@@ -89,6 +97,16 @@ public static class XmpSidecar
         ("CropTop", s => s.CropTop, (s, v) => s with { CropTop = v }, 0, 1, 0),
         ("CropRight", s => s.CropRight, (s, v) => s with { CropRight = v }, 0, 1, 1),
         ("CropBottom", s => s.CropBottom, (s, v) => s with { CropBottom = v }, 0, 1, 1),
+    ];
+
+    /// <summary>The properties MatPhoto owns: it reads them, and replaces them when it writes (every other one stays). More of them: raise <see cref="ReaderVersion"/>.</summary>
+    public static IReadOnlyList<XName> OwnedProperties { get; } =
+    [
+        Xmp + "Rating", Xmp + "Label", Dc + "subject", Lr + "hierarchicalSubject", Dc + "title", Dc + "description", Dc + "creator", Dc + "rights",
+        Crs + "ConvertToGrayscale", Thix + "Flag", Thix + "Rotation", Thix + "FlipHorizontal",
+        .. ToneProperties.Select(property => Crs + property.Name),
+        .. OwnToneProperties.Select(property => Thix + property.Name),
+        .. GeometryProperties.Select(property => Thix + property.Name),
     ];
 
     /// <summary>The sidecar MatPhoto writes for a file: <c>IMG_0001.JPG.xmp</c>.</summary>
@@ -240,14 +258,9 @@ public static class XmpSidecar
             descriptions = Descriptions(document).ToList();
         }
 
-        var owned = new List<XName> { Xmp + "Rating", Xmp + "Label", Dc + "subject", Lr + "hierarchicalSubject", Dc + "title", Dc + "description", Dc + "creator",
-            Dc + "rights", Crs + "ConvertToGrayscale", Thix + "Flag", Thix + "Rotation", Thix + "FlipHorizontal" };
-        owned.AddRange(ToneProperties.Select(property => Crs + property.Name));
-        owned.AddRange(OwnToneProperties.Select(property => Thix + property.Name));
-        owned.AddRange(GeometryProperties.Select(property => Thix + property.Name));
         foreach (var description in descriptions)
         {
-            foreach (var name in owned)
+            foreach (var name in OwnedProperties)
             {
                 description.Attribute(name)?.Remove();
                 description.Elements(name).Remove();

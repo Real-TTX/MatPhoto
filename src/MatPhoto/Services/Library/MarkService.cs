@@ -39,16 +39,18 @@ public sealed record LibraryChange<T>(ChangeStatus Status, T? Value = default, s
 /// <summary>
 /// The marks and the development of photos. The XMP sidecar beside the file (<c>IMG_0001.JPG.xmp</c>) is the truth: a change is written there first (atomically: a
 /// temporary file, then renamed; every property of other programs stays), then into the record of the photo; a scan reads the sidecars that changed (written by
-/// ThixPhoto on the NAS, by Lightroom …). Setting marks needs the role Editor on the storage (they are written into it); seeing them needs Viewer.
+/// ThixPhoto on the NAS, by Lightroom …), and every one once more after the reader learnt more properties. Setting marks needs the role Editor on the storage
+/// (they are written into it); seeing them needs Viewer.
 /// </summary>
 public static class MarkService
 {
     /// <summary>
-    /// Sets the marks and/or the development of a photo (null = keep that part as the sidecar has it). <paramref name="storageId"/> limits it to one library (the
-    /// app API names the library in the address).
+    /// Sets the marks and/or changes the development of a photo (null = keep that part as the sidecar has it). <paramref name="changeDevelop"/> gets the
+    /// development the sidecar has (a photo without one: <see cref="DevelopSettings.Default"/>) and answers the new one, so what a client leaves out keeps its
+    /// value. <paramref name="storageId"/> limits it to one library (the app API names the library in the address).
     /// </summary>
     public static async Task<LibraryChange<Media>> SetAsync(AppDbContext db, StorageConnections connections, long userId, long mediaId, long? storageId, PhotoMarks? marks,
-        DevelopSettings? develop, CancellationToken ct = default)
+        Func<DevelopSettings, DevelopSettings>? changeDevelop, CancellationToken ct = default)
     {
         var grants = await StorageAccess.ListForPersonAsync(db, userId, ct);
         var media = await db.Media.Include(m => m.Storage).FirstOrDefaultAsync(m => m.Id == mediaId, ct);
@@ -65,7 +67,7 @@ public static class MarkService
 
         try
         {
-            await WriteAsync(connections.Create(media.Storage), media, marks, develop, ct);
+            await WriteAsync(connections.Create(media.Storage), media, marks, changeDevelop, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -113,13 +115,14 @@ public static class MarkService
     }
 
     /// <summary>Writes the sidecar of a photo and copies what it says into the record (not saved yet).</summary>
-    private static async Task WriteAsync(IStorageProvider provider, Media media, PhotoMarks? marks, DevelopSettings? develop, CancellationToken ct)
+    private static async Task WriteAsync(IStorageProvider provider, Media media, PhotoMarks? marks, Func<DevelopSettings, DevelopSettings>? changeDevelop, CancellationToken ct)
     {
         var own = XmpSidecar.SidecarOf(media.Path);
         var existing = await ReadTextAsync(provider, own, ct) ?? await ReadTextAsync(provider, XmpSidecar.AdobeSidecarOf(media.Path), ct);
         var current = existing is null ? null : XmpSidecar.Read(existing);
         var newMarks = (marks ?? current?.Marks ?? PhotoMarks.Of(media)).Normalized();
-        var newDevelop = Stored(develop ?? current?.Develop ?? DevelopSettings.FromJson(media.Develop));
+        var currentDevelop = current?.Develop ?? DevelopSettings.FromJson(media.Develop);
+        var newDevelop = Stored(changeDevelop is null ? currentDevelop : changeDevelop(currentDevelop));
         var unchanged = current is not null && current.Marks == newMarks && Stored(current.Develop) == newDevelop;
         if (!unchanged)
         {
@@ -180,16 +183,18 @@ public static class MarkService
         media.DevelopHash = media.Type == MediaType.Photo ? develop.CacheKey(media.ContentHash) : null;
         media.SidecarSize = sidecar?.Size;
         media.SidecarModified = sidecar is null ? null : DateTime.SpecifyKind(sidecar.Modified, DateTimeKind.Utc);
+        media.SidecarReader = sidecar is null ? 0 : XmpSidecar.ReaderVersion;
     }
 
     /// <summary>
-    /// The part of a scan for the sidecars: every photo whose sidecar is new, changed or gone gets the marks and the development it says (a sidecar that cannot be
-    /// read leaves them). <paramref name="sidecars"/> are the <c>.xmp</c> files the scan listed, by path. Answers how many records changed.
+    /// The part of a scan for the sidecars: every photo whose sidecar is new, changed or gone – or was read by an older reader (<see cref="XmpSidecar.ReaderVersion"/>:
+    /// one that knew fewer properties) – gets the marks and the development it says (a sidecar that cannot be read leaves them). <paramref name="sidecars"/> are
+    /// the <c>.xmp</c> files the scan listed, by path. Answers how many records changed.
     /// </summary>
     public static async Task<int> SyncAsync(AppDbContext db, IStorageProvider provider, long storageId, IReadOnlyDictionary<string, StorageEntry> sidecars, CancellationToken ct)
     {
         var rows = await db.Media.AsNoTracking().Where(m => m.StorageId == storageId)
-            .Select(m => new { m.Id, m.Path, m.SidecarSize, m.SidecarModified }).ToListAsync(ct);
+            .Select(m => new { m.Id, m.Path, m.SidecarSize, m.SidecarModified, m.SidecarReader }).ToListAsync(ct);
         var changed = 0;
         foreach (var row in rows)
         {
@@ -202,7 +207,8 @@ public static class MarkService
                     continue;
                 }
             }
-            else if (row.SidecarSize == entry.Size && row.SidecarModified is { } known && Math.Abs((entry.Modified - known).TotalSeconds) <= 2)
+            else if (row.SidecarSize == entry.Size && row.SidecarModified is { } known && Math.Abs((entry.Modified - known).TotalSeconds) <= 2
+                && row.SidecarReader >= XmpSidecar.ReaderVersion)
             {
                 continue;
             }
@@ -232,8 +238,9 @@ public static class MarkService
             }
             else if (content is null)
             {
-                media.SidecarSize = entry.Size; // broken: the marks stay, it is not read again until it changes
+                media.SidecarSize = entry.Size; // broken: the marks stay, it is not read again until it changes (or the reader does)
                 media.SidecarModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);
+                media.SidecarReader = XmpSidecar.ReaderVersion;
             }
             else
             {

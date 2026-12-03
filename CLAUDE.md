@@ -36,10 +36,13 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   `StorageRemoteTests` run against real SFTP/SMB/FTP/WebDAV servers when `MATPHOTO_TEST_STORAGES` is set (see the class).
   `AppApiTests`: every endpoint of the API for apps against its contract (MatPhoto in memory, answers read with the shapes and JSON options of ThixPhoto's
   client), the sign-in of a device, 401/403/404, sidecars written and read by the scan, the trash, uploads, collections, the filter of the web, the new develop
-  tools (stored, another key; an older client without them keeps its key).
+  tools (stored, another key; an older client without them keeps its key and erases none of them; a star keeps the development), every sidecar read again once
+  after the reader learnt more (`XmpSidecar.ReaderVersion`).
   `MarksTests`: the sidecar format (names of FORMAT.md, foreign properties kept, −1 = rejected, no DTD, the new tools with Adobe's and ThixPhoto's names, unsigned
-  where Adobe writes no sign), the key of a development (one of before keeps it), the develop pipeline (turn, crop, straighten clockwise; every new tool in its
-  direction: golden hour, sky, foliage, glow, grain, noise reduction, texture, split toning, Verstärken; a flat photo stays flat to its edges).
+  where Adobe writes no sign; the owned properties against the reader version), the key of a development (one of before keeps it, Lightroom's colour noise
+  reduction of 25 alone too), a develop change keeps what it leaves out (`DevelopSettings.Merge`), crop and straightening to five decimals like ThixPhoto, the
+  develop pipeline (turn, crop, straighten clockwise; every new tool in its direction: golden hour, sky, foliage, glow, grain, noise reduction, texture, split
+  toning, Verstärken; a flat photo stays flat to its edges; noise reduction and grain alike at every size, the exact small blur; foliage into orange without an edge).
 - **Run / test the app: always rebuild the container** (`./scripts/redeploy.ps1`, `-Clean` for empty volumes). CSS, JS and cshtml are baked into the image.
 - **Sample photos:** `dotnet run --project tools/SampleData -- sample-data` (48 files with EXIF dates, GPS, cameras, screenshots, a duplicate, a panorama, an inbox).
   The local compose mounts `./sample-data` as `/storage/sample` (Administration → Storages → New → Local folder `/storage/sample`). `sample-data/` is not committed.
@@ -62,9 +65,10 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
 src/MatPhoto
   Program.cs                 composition root: services, cookie auth (+ MatIdentity), antiforgery header, razor conventions, rate limit, static files, endpoints
   Infrastructure.cs          HealthCheck (--healthcheck), Database.MigrateWithRetry, SecurityHeaders (CSP), MaintenanceService (InstanceService.CleanUpAsync every 6 h)
-  Data/                      Entities.cs (User, UserSession, Storage(+StorageAccess), Album, Media (+ marks, Develop, DevelopHash, Revision), MediaFavorite,
+  Data/                      Entities.cs (User, UserSession, Storage(+StorageAccess), Album, Media (+ marks, Develop, DevelopHash, SidecarReader, Revision), MediaFavorite,
                              Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item, Activity,
-                             SystemSetting, TrashItem, AppToken, DeviceLink), AppDbContext.cs, Migrations/ (AppApi: the sequence LibraryRevision and its triggers)
+                             SystemSetting, TrashItem, AppToken, DeviceLink), AppDbContext.cs, Migrations/ (AppApi: the sequence LibraryRevision and its triggers;
+                             SidecarReader: every sidecar read again once)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, the change feed,
                              collections, the upload), AppAccess (device sign-in, tokens, "Connected apps", AppTokenHandler: the bearer scheme, only for /api/apps/v1)
   Services/Storages/         the providers (like MatFile): IStorageProvider + Local/Smb/Sftp/Ftp/WebDav, PathGuard (every path), ConnectionPool, StorageConnections
@@ -74,9 +78,10 @@ src/MatPhoto
                              LibraryService (grids by MediaScope in month buckets, details, favourites, Explore, search), AlbumService (folders: list, create, rename,
                              trash; by path for the apps), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar,
                              dismiss), MediaActions (trash, move), TrashService (recorded trash: list, restore, empty), MarkService (marks and development: sidecar first,
-                             then the record; the scan's sync of sidecars), Marks (PhotoMarks, DevelopSettings, MarkFilter), XmpSidecar (FORMAT.md of ThixPhoto),
-                             DevelopEngine (ThixPhoto's develop pipeline on Magick pixels, with its constants: geometry, noise reduction, Verstärken, tone and colour
-                             with sky/foliage/golden hour/split toning, texture, clarity, glow, sharpening, grain), DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads,
+                             then the record; the scan's sync of sidecars), Marks (PhotoMarks, DevelopSettings with Merge, MarkFilter), XmpSidecar (FORMAT.md of
+                             ThixPhoto; ReaderVersion), DevelopEngine (ThixPhoto's develop pipeline on Magick pixels, with its constants: geometry, noise reduction
+                             with radii by the long edge, Verstärken, tone and colour with sky/foliage/golden hour/split toning, texture, clarity, glow, sharpening,
+                             grain with cells by the long edge), DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads,
                              Suggest, decisions), ActivityLog; the machinery: LibraryScanner (hosted: sync of the storages), MediaIndexer (hash, metadata, thumbnails;
                              large remote videos as head + tail), ImageRenderer (Magick.NET, dHash; a RAW is read by its format: the embedded camera JPEG turned by the EXIF orientation, LibRaw develops only when there is none), VideoTools (ffprobe/ffmpeg), MetadataReader (MetadataExtractor,
                              dates from names), GeoPlaces (offline towns), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),
@@ -125,8 +130,10 @@ lists or favourites; originals of photos and every download only with `AllowDown
 **Apps**: `/api/apps/v1` takes only the bearer token of `AppTokenHandler` (`mpa_…`, its SHA-256 in `AppToken`), never the cookie; the token never opens a page.
 Its errors are JSON `{ message, field }` in German (the status pages stay out). A device signs in with a code the person allows on `/Account/Apps/Link`.
 **Marks and development**: the XMP sidecar `IMG.JPG.xmp` is the truth (property names of ThixPhoto's FORMAT.md, foreign properties kept, written atomically;
-Lightroom's `IMG.xmp` read when there is no own one); `MarkService` writes it first, then the copy on `Media`; the scan reads sidecars that changed; a sidecar moves
-with its file. Setting marks needs Editor. A developed photo has `Media.DevelopHash` (the key of its developed tile/preview in the cache, made on demand by
+Lightroom's `IMG.xmp` read when there is no own one); `MarkService` writes it first, then the copy on `Media`; the scan reads sidecars that changed, and every
+one once more when `XmpSidecar.ReaderVersion` is higher than the record's `SidecarReader` (**the sidecar owns another property: raise the version**, else
+unchanged sidecars never give it and a write drops it); a sidecar moves with its file. `PUT …/develop` of the API merges: what the body leaves out keeps the
+value the sidecar has (`DevelopSettings.Merge`); `PUT …/marks` keeps the development. Setting marks needs Editor. A developed photo has `Media.DevelopHash` (the key of its developed tile/preview in the cache, made on demand by
 `DevelopRenderer`); the web asks `?v=<DevelopHash>` and gets it developed, an address with the content hash still gives the picture as it is. **Change feed**:
 `Revision` of `Media`/`Album`/`Collection` is set by triggers from the sequence `LibraryRevision` (only for what an app shows); never write it from code.
 **Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API is the only delete
