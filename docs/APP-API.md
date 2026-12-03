@@ -25,7 +25,7 @@ Errors are `{ "message", "field" }` in German.
 | Marks and development | `Services/Library/Marks.cs` (`PhotoMarks`, `DevelopSettings`, `MarkFilter`), `MarkService.cs`, `XmpSidecar.cs` |
 | Developed pictures | `Services/Library/DevelopEngine.cs` (ThixPhoto's pipeline on ImageMagick pixels), `DevelopRenderer.cs` (cache, on demand) |
 | Trash, moves, albums by path | `TrashService.cs`, `MediaActions.MoveAsync`, `AlbumService.CreateAtAsync/RenameAtAsync/TrashAtAsync` |
-| Change feed | the sequence `LibraryRevision` and the triggers of the migration `AppApi` |
+| Change feed | the sequence `LibraryRevision` and the triggers of the migration `AppApi` (`MediaRevisionDevelopHash`: also the key of the developed pictures) |
 | Tests | `tests/MatPhoto.Tests/AppApiTests.cs` (the contract, read with the shapes of ThixPhoto's client), `MarksTests.cs` |
 
 ## The marks live in the sidecar
@@ -39,7 +39,11 @@ library on the same NAS (or by Lightroom) appear in MatPhoto. A sidecar moves wi
 of the reader that read its sidecar (`Media.SidecarReader`); when MatPhoto learns to read more properties (`XmpSidecar.ReaderVersion`), the next scan reads every
 sidecar once more, changed or not (version 2: Lightroom's texture, grain, noise reduction and split toning of files read before), and what reads differently
 comes through the change feed. That scan does not wait for the interval of the library: the first look of the scanner after the start (15 s) scans every library
-with such a sidecar, also one that is scanned only by hand.
+with such a sidecar, also one that is scanned only by hand, and the library stays due until a scan of it succeeds (one somebody starts counts too): after a
+failed one (the NAS not mounted yet, gone during the scan) it is scanned again 5 minutes later, once the storage is not known to be unreachable. A sidecar
+MatPhoto may not read (another user's file) counts as read, so it does not make every start scan its library; every scan that runs anyway tries it again. Until
+the scan has read them, `media` and `changes` read the sidecar of such a photo before they answer: an app never gets the old reading (a copy of it, pasted onto
+another photo, would erase there what the reader learnt).
 
 Setting marks writes into the storage, so it needs the role Editor; everybody who sees a photo sees its marks. `PUT …/marks` changes only the marks: the
 development stays as the sidecar has it, and the answer shows it (ThixPhoto sends `develop` only when its development differs from that one).
@@ -56,7 +60,8 @@ untouched file (with ranges).
 sidecar has, a photo without a development starts from 0 and the crop 0, 0, 1, 1 – so a client that knows fewer tools keeps working and erases none of the
 others; values out of range are brought back, sliders are rounded to whole numbers, the straightening and the crop to five decimals, as ThixPhoto keeps them;
 names the development does not have are left out; a body that is no object, has more than 200 names, names a field twice (in any case: `exposure` and
-`Exposure`) or has a value of the wrong kind is **400** with the field):
+`Exposure`), has a value of the wrong kind or JSON that is no text (an escaped lone surrogate, `"\uDC00"`, in a name or in a number written as text) is
+**400** with the field):
 
 | Field | Range | Sidecar |
 |---|---|---|
@@ -79,7 +84,8 @@ A value is written only when it is not its default; what cannot be negative is w
 Farbstimmung … only when one of them is used, like ThixPhoto's stamp: photos developed before keep their key and their cached pictures.
 
 The engine draws as ThixPhoto's: Lightroom's colour noise reduction of 25 (what it writes into the sidecar of every RAW) is the zero line – 0 to 25 draw nothing
-and count nothing in the key, above it the amount is (value − 25) / 75. The radii of the noise reduction follow the long edge of the whole picture of the render
+and count nothing in the key, above it the amount is (value − 25) / 75. Alone it is no development (as ThixPhoto): a RAW whose sidecar has nothing else has
+`develop` null and no developed pictures; the value stays in the sidecar and comes with a development made on top of it. The radii of the noise reduction follow the long edge of the whole picture of the render
 before it is turned and cropped (made for 4000 px: the noise is as large as the pixels of the photo, however much a crop keeps), the cells of the grain the long
 edge of the part that is shown (1/1600 of it), so a thumbnail looks like the full size made smaller. A development with noise reduction, grain or foliage, which
 the engine draws otherwise than when the new tools came, has a key with the revision of the engine: its cached pictures are made again (the record gets the key
@@ -87,10 +93,13 @@ when the scan reads its sidecar again), every other key stays.
 
 ## The change feed
 
-Every change that an app shows – a photo added, moved, renamed, trashed or restored, what was read from its file, its marks or development; an album made, renamed or
-trashed; a list changed – takes the next number of the PostgreSQL sequence `LibraryRevision` (triggers on `Media`, `Album`, `Collection`, so the scan, imports
-and the web count as well as the API; faces and thumbnails do not). The revision of a library is the largest of its rows. `changes?since=` answers the photos
-changed since (with their album, so a move is a change), the ids gone, the albums new or renamed and whether a collection changed.
+Every change that an app shows – a photo added, moved, renamed, trashed or restored, what was read from its file, its marks or development, the key of its
+developed pictures (`DevelopHash`: the engine draws a tool otherwise, migration `MediaRevisionDevelopHash`); an album made, renamed or trashed; a list
+changed – takes the next number of the PostgreSQL sequence `LibraryRevision` (triggers on `Media`, `Album`, `Collection`, so the scan, imports and the web
+count as well as the API; faces and thumbnails do not). The revision of a library is the largest of its rows. `changes?since=` answers the photos changed
+since (with their album, so a move is a change), the ids gone, the albums new or renamed and whether a collection changed. The `version` of a photo is a
+fingerprint of the file, the marks, the development and the key of its developed pictures (a photo without a development keeps the version it had before the
+key was part of it): an app that keeps the pictures of a photo by its version fetches them again when the server draws them otherwise.
 
 ## Trash and collections
 

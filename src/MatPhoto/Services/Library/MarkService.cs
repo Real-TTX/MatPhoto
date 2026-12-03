@@ -225,10 +225,15 @@ public static class MarkService
             {
                 try
                 {
-                    content = await ReadTextAsync(provider, entry.Path, ct) is { } text ? XmpSidecar.Read(text) : null;
+                    content = await ReadSidecarAsync(provider, entry, ct);
                 }
-                catch (StorageException)
+                catch (StorageException ex)
                 {
+                    if (ex.Code == StorageError.AccessDenied && row.SidecarSize is not null && row.SidecarReader < XmpSidecar.ReaderVersion)
+                    {
+                        await MarkUnreadableAsync(db, row.Id, ct);
+                    }
+
                     continue; // read again by the next scan
                 }
             }
@@ -239,22 +244,7 @@ public static class MarkService
                 continue;
             }
 
-            if (entry is null)
-            {
-                Apply(media, PhotoMarks.Empty, DevelopSettings.Default, null); // the sidecar was removed: so were the marks
-            }
-            else if (content is null)
-            {
-                media.SidecarSize = entry.Size; // broken: the marks stay, it is not read again until it changes (or the reader does)
-                media.SidecarModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);
-                media.SidecarReader = XmpSidecar.ReaderVersion;
-                media.DevelopHash = media.Type == MediaType.Photo ? DevelopSettings.FromJson(media.Develop).CacheKey(media.ContentHash) : null; // the key of the engine of now
-            }
-            else
-            {
-                Apply(media, content.Marks, Stored(content.Develop), entry);
-            }
-
+            ApplySidecar(media, entry, content);
             await db.SaveChangesAsync(ct);
             db.ChangeTracker.Clear();
             changed++;
@@ -262,6 +252,85 @@ public static class MarkService
 
         return changed;
     }
+
+    /// <summary>
+    /// Reads the sidecars of the photos an app is about to get (a page of photos, the change feed) that an older reader read (<see cref="XmpSidecar.ReaderVersion"/>),
+    /// and updates their records as a scan does (<see cref="SyncAsync"/>): the API never hands out an old reading, which lacks what the reader learnt – a copy of
+    /// such a development pasted onto another photo would erase it there. Until the scan after an update has read them, that is the reading of the file; the
+    /// other photos are not read. A sidecar that cannot be read keeps its record (the scan deals with it); when the storage fails (or is known to be unreachable)
+    /// the rest keep theirs too. <paramref name="media"/> are records read without tracking; they get what their sidecars say.
+    /// </summary>
+    public static async Task ReadOutdatedAsync(AppDbContext db, StorageConnections connections, Storage storage, IReadOnlyList<Media> media, CancellationToken ct)
+    {
+        var outdated = media.Where(m => m.SidecarSize != null && m.SidecarReader < XmpSidecar.ReaderVersion).ToList();
+        if (outdated.Count == 0 || connections.StatusOf(storage.Id) is { Reachable: false })
+        {
+            return;
+        }
+
+        var provider = connections.Create(storage);
+        foreach (var m in outdated)
+        {
+            StorageEntry? entry;
+            SidecarContent? content;
+            try
+            {
+                entry = await provider.GetAsync(XmpSidecar.SidecarOf(m.Path), ct) is { IsFolder: false } own ? own
+                    : await provider.GetAsync(XmpSidecar.AdobeSidecarOf(m.Path), ct) is { IsFolder: false } adobe ? adobe : null;
+                content = entry is null ? null : await ReadSidecarAsync(provider, entry, ct);
+            }
+            catch (StorageException ex) when (ex.Code is StorageError.AccessDenied or StorageError.NotFound)
+            {
+                continue; // this file: the scan reads it (or marks it as one that cannot be read)
+            }
+            catch (StorageException)
+            {
+                break; // the storage fails: the rest wait for the scan
+            }
+
+            db.Media.Attach(m);
+            ApplySidecar(m, entry, content);
+        }
+
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>What a sidecar says; null when it is broken (no XMP) or far too large for one.</summary>
+    private static async Task<SidecarContent?> ReadSidecarAsync(IStorageProvider provider, StorageEntry entry, CancellationToken ct) =>
+        await ReadTextAsync(provider, entry.Path, ct) is { } text ? XmpSidecar.Read(text) : null;
+
+    /// <summary>
+    /// Copies what the sidecar of a photo says into its record (not saved yet): <paramref name="entry"/> null – the sidecar was removed, so were the marks;
+    /// <paramref name="content"/> null – broken: the marks stay, it is not read again until it changes (or the reader does), the key follows the engine of now.
+    /// </summary>
+    private static void ApplySidecar(Media media, StorageEntry? entry, SidecarContent? content)
+    {
+        if (entry is null)
+        {
+            Apply(media, PhotoMarks.Empty, DevelopSettings.Default, null);
+        }
+        else if (content is null)
+        {
+            media.SidecarSize = entry.Size;
+            media.SidecarModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);
+            media.SidecarReader = XmpSidecar.ReaderVersion;
+            media.DevelopHash = media.Type == MediaType.Photo ? DevelopSettings.FromJson(media.Develop).CacheKey(media.ContentHash) : null;
+        }
+        else
+        {
+            Apply(media, content.Marks, Stored(content.Develop), entry);
+        }
+    }
+
+    /// <summary>
+    /// A sidecar an older reader read that may not be read now (no permission – that does not pass by itself): the record keeps what it has and counts as read
+    /// by the reader of now, so it does not make every start scan its library (<see cref="OutdatedAsync"/>); without the time of its sidecar every scan that runs
+    /// anyway tries it again, and reads it once it may.
+    /// </summary>
+    private static Task MarkUnreadableAsync(AppDbContext db, long mediaId, CancellationToken ct) =>
+        db.Media.Where(m => m.Id == mediaId).ExecuteUpdateAsync(u => u
+            .SetProperty(m => m.SidecarReader, XmpSidecar.ReaderVersion)
+            .SetProperty(m => m.SidecarModified, (DateTime?)null), ct);
 
     /// <summary>
     /// The sidecar goes with a file that moves (into another album, into the trash and back): its own one is moved; one of Lightroom (<c>IMG_0001.xmp</c>, perhaps of a

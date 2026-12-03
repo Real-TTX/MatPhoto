@@ -218,7 +218,8 @@ public sealed class MarksTests
     internal static string KeyOfTheFirstTools(string contentHash, DevelopSettings d)
     {
         var values = BasicValues(contentHash, d);
-        if (d.HasCreativeTone || d.ShadowHue != 0 || d.HighlightHue != 0 || d.ToningBalance != 0)
+        if (d.Enhance != 0 || d.Texture != 0 || d.Sky != 0 || d.GoldenHour != 0 || d.Foliage != 0 || d.Glow != 0 || d.ShadowSaturation != 0 || d.HighlightSaturation != 0
+            || d.Grain != 0 || d.NoiseReduction != 0 || d.ColorNoiseReduction != 0 || d.ShadowHue != 0 || d.HighlightHue != 0 || d.ToningBalance != 0)
         {
             values.AddRange([d.Enhance, d.Texture, d.Sky, d.GoldenHour, d.Foliage, d.Glow, d.ShadowHue, d.ShadowSaturation, d.HighlightHue, d.HighlightSaturation,
                 d.ToningBalance, d.Grain, d.NoiseReduction, d.ColorNoiseReduction]);
@@ -387,8 +388,19 @@ public sealed class MarksTests
         Assert.NotEqual(develop.CacheKey(hash), (develop with { ColorNoiseReduction = 26 }).CacheKey(hash));
         Assert.NotEqual((develop with { ColorNoiseReduction = 26 }).CacheKey(hash), (develop with { ColorNoiseReduction = 30 }).CacheKey(hash));
 
-        // alone it is a development (with the key of the basic panel) that draws nothing
-        Assert.Equal(KeyBefore(hash, DevelopSettings.Default), new DevelopSettings { ColorNoiseReduction = 25 }.CacheKey(hash));
+        // alone it is no development (as ThixPhoto, as before MatPhoto read it): no key, nothing for the record or the apps; above 25 it is one
+        foreach (var amount in new[] { 1, 10, 25 })
+        {
+            var alone = new DevelopSettings { ColorNoiseReduction = amount };
+            Assert.Equal((true, false, 0d), (alone.IsDefault, alone.HasCreativeTone, alone.ColorNoiseAmount));
+            Assert.Null(alone.CacheKey(hash));
+            Assert.Null(alone.ToJson());
+        }
+
+        var above = new DevelopSettings { ColorNoiseReduction = 26 };
+        Assert.Equal((false, true, 1 / 75d), (above.IsDefault, above.HasCreativeTone, above.ColorNoiseAmount));
+        Assert.NotNull(above.CacheKey(hash));
+        Assert.Equal(above, DevelopSettings.FromJson(above.ToJson()));
         var random = new Random(11);
         var noisy = Fill(800, 600, (_, _) => (128 + random.Next(-20, 21), 128 + random.Next(-20, 21), 128 + random.Next(-20, 21)));
         byte[] Developed(double colourNoise)
@@ -502,6 +514,19 @@ public sealed class MarksTests
         var clock = System.Diagnostics.Stopwatch.StartNew();
         Assert.Throws<JsonException>(() => DevelopSettings.Merge(DevelopSettings.Default, huge));
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), clock.Elapsed.ToString());
+    }
+
+    [Fact]
+    public void A_change_that_is_no_text_is_refused_with_its_field()
+    {
+        // JSON the parser takes but that is no text – an escaped lone surrogate, in a name or in a number written as text – is a malformed change (it threw an
+        // InvalidOperationException: a 500 of the API)
+        Assert.Null(Assert.Throws<JsonException>(() => DevelopSettings.Merge(DevelopSettings.Default, Change("""{"\uDC00":0}"""))).Path);
+        Assert.Equal("$.exposure", Assert.Throws<JsonException>(() => DevelopSettings.Merge(DevelopSettings.Default, Change("""{"exposure":"\uDC00"}"""))).Path);
+        Assert.Equal("$.glow", Assert.Throws<JsonException>(() => DevelopSettings.Merge(DevelopSettings.Default, Change("""{"sky":10,"glow":"1\uD800"}"""))).Path);
+
+        // a number written as text stays a number; a name the development does not have is left out, whatever its value
+        Assert.Equal(new DevelopSettings { Exposure = 0.5 }, DevelopSettings.Merge(DevelopSettings.Default, Change("""{"exposure":"0.5","other":"\uDC00"}""")));
     }
 
     [Fact]

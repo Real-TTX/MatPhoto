@@ -55,9 +55,15 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
     /// <summary>A video of a Live Photo is at most this long.</summary>
     private const int LiveVideoMs = 5000;
 
+    /// <summary>A library whose sidecars wait to be read again is scanned once more so long after a scan of it failed (and only when it is not known to be unreachable).</summary>
+    private static readonly TimeSpan RereadRetry = TimeSpan.FromMinutes(5);
+
     private readonly Channel<long> _requests = Channel.CreateUnbounded<long>();
     private readonly ConcurrentDictionary<long, ScanProgress> _progress = new();
     private readonly ConcurrentDictionary<long, byte> _queued = new();
+
+    /// <summary>The libraries with a sidecar an older reader read, found at the start (<see cref="MarkService.OutdatedAsync"/>): each waits until a scan of it succeeds.</summary>
+    private readonly ConcurrentDictionary<long, byte> _reread = new();
 
     /// <summary>The scans of this run of the app (running, queued, finished).</summary>
     public IReadOnlyList<ScanProgress> Progress => _progress.Values.OrderByDescending(p => p.Running).ThenByDescending(p => p.StartedUtc).ToList();
@@ -126,9 +132,11 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
     }
 
     /// <summary>
-    /// The library storages whose interval has passed or that have pictures to make. <paramref name="atStart"/> (the first look after the app started): also
-    /// those with a sidecar an older reader read (<see cref="MarkService.OutdatedAsync"/>), whatever their interval says – the update reads them again at once,
-    /// not only at the next scan (which a storage scanned by hand never has), so the apps get the development the files have.
+    /// The library storages whose interval has passed or that have pictures to make, and those with a sidecar an older reader read, whatever their interval says:
+    /// the update reads them again at once, not only at the next scan (which a storage scanned by hand never has), so the apps get the development the files
+    /// have. <paramref name="atStart"/> (the first look after the app started) finds them (<see cref="MarkService.OutdatedAsync"/>); each stays due until a scan
+    /// of it succeeds – one that failed (the NAS not mounted yet, gone during the scan) is tried again <see cref="RereadRetry"/> later, when the storage is not
+    /// known to be unreachable (<see cref="StorageMonitor"/>).
     /// </summary>
     internal async Task<List<long>> DueAsync(bool atStart, CancellationToken ct)
     {
@@ -137,10 +145,20 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         var now = DateTime.UtcNow;
         var storages = await db.Storages.AsNoTracking().Where(s => s.IsActive && s.IsLibrary).Select(s => new { s.Id, s.ScanIntervalMinutes, s.LastScanDate }).ToListAsync(ct);
         var pending = await db.Media.Where(m => m.ThumbState == ThumbState.Pending).Select(m => m.StorageId).Distinct().ToListAsync(ct);
-        var outdated = atStart ? await MarkService.OutdatedAsync(db, ct) : [];
+        if (atStart)
+        {
+            foreach (var id in await MarkService.OutdatedAsync(db, ct))
+            {
+                _reread.TryAdd(id, 0);
+            }
+        }
+
+        bool Reread(long id, DateTime? lastScan) => _reread.ContainsKey(id) && (atStart || lastScan is null || lastScan.Value + RereadRetry <= now)
+            && connections.StatusOf(id) is not { Reachable: false };
+
         return storages
             .Where(s => s.LastScanDate is null || (s.ScanIntervalMinutes > 0 && s.LastScanDate.Value.AddMinutes(s.ScanIntervalMinutes) <= now) || pending.Contains(s.Id)
-                || outdated.Contains(s.Id))
+                || Reread(s.Id, s.LastScanDate))
             .Select(s => s.Id)
             .ToList();
     }
@@ -166,6 +184,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         try
         {
             await RunAsync(storage, progress, ct);
+            _reread.TryRemove(storageId, out _); // its sidecars were read (also by a scan somebody asked for)
             progress.Phase = "done";
             progress.Result = Text.T("Scan.Result", progress.Files, progress.Added, progress.Removed, progress.Indexed, progress.Failed);
         }

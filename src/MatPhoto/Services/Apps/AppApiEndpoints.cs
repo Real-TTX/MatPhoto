@@ -76,12 +76,12 @@ public static class AppApiEndpoints
         lib.MapGet("", async (AppDbContext db, CurrentUser me, LibrarySettings settings, CancellationToken ct) =>
             Results.Json(await AppLibrary.LibrariesAsync(db, me.RequiredId, settings.Current, ct), Json));
 
-        lib.MapGet("{lib}/media", async (string lib, string? cursor, int? limit, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+        lib.MapGet("{lib}/media", async (string lib, string? cursor, int? limit, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
             await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found
-                ? Results.Json(await AppLibrary.MediaAsync(db, found.Storage.Id, cursor, limit, ct), Json)
+                ? Results.Json(await AppLibrary.MediaAsync(db, connections, found.Storage, cursor, limit, ct), Json)
                 : NotFound());
 
-        lib.MapGet("{lib}/changes", async (string lib, string? since, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+        lib.MapGet("{lib}/changes", async (string lib, string? since, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
         {
             if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is not { } found)
             {
@@ -89,7 +89,7 @@ public static class AppApiEndpoints
             }
 
             var revision = long.TryParse(since, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? Math.Max(0, value) : 0;
-            return Results.Json(await AppLibrary.ChangesAsync(db, me.RequiredId, found.Storage.Id, revision, ct), Json);
+            return Results.Json(await AppLibrary.ChangesAsync(db, connections, me.RequiredId, found.Storage, revision, ct), Json);
         });
 
         lib.MapGet("{lib}/albums", async (string lib, AppDbContext db, CurrentUser me, CancellationToken ct) =>
@@ -142,10 +142,10 @@ public static class AppApiEndpoints
             {
                 DevelopSettings.Merge(DevelopSettings.Default, change);
             }
-            catch (JsonException ex)
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
             {
-                // no object, far too many names, a field named twice or a value of the wrong kind
-                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"), FieldOf(ex));
+                // no object, far too many names, a field named twice, a value of the wrong kind or JSON that is no text: never a 500
+                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"), ex is JsonException json ? FieldOf(json) : null);
             }
 
             return await ChangeMediaAsync(lib, id, http, db, me, connections, null, current => DevelopSettings.Merge(current, change).Clamped(), renderer);

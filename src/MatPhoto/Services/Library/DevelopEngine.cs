@@ -73,7 +73,7 @@ public static class DevelopEngine
         var longEdge = Math.Max(width, height);
 
         // Lightroom's colour noise reduction of a RAW (25, in the sidecar of every RAW it saw) is the zero line: up to it nothing, at 100 the full amount
-        var colourNoise = Math.Max(0, settings.ColorNoiseReduction - DevelopSettings.AdobeRawColorNoiseReduction) / (100 - DevelopSettings.AdobeRawColorNoiseReduction);
+        var colourNoise = settings.ColorNoiseAmount;
         if (settings.NoiseReduction > 0.5 || colourNoise > 0)
         {
             ApplyNoiseReduction(pixels, width, height, settings.NoiseReduction / 100.0, colourNoise, sourceLongEdge / NoiseEdge);

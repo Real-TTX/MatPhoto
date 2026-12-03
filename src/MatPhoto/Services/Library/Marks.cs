@@ -250,8 +250,15 @@ public sealed record DevelopSettings
     /// <summary>Rauschen entfernen: the noise of the brightness, 0 to 100 (<c>crs:LuminanceSmoothing</c>).</summary>
     public double NoiseReduction { get; init; }
 
-    /// <summary>Farbrauschen entfernen, 0 to 100 (<c>crs:ColorNoiseReduction</c>); drawn only above <see cref="AdobeRawColorNoiseReduction"/>.</summary>
+    /// <summary>
+    /// Farbrauschen entfernen, 0 to 100 (<c>crs:ColorNoiseReduction</c>), read and written as it is (Lightroom keeps its 25); drawn only above
+    /// <see cref="AdobeRawColorNoiseReduction"/> (<see cref="ColorNoiseAmount"/>), and only then a photo is developed by it – as ThixPhoto.
+    /// </summary>
     public double ColorNoiseReduction { get; init; }
+
+    /// <summary>How much colour noise the engine removes, 0 to 1: <see cref="ColorNoiseReduction"/> above <see cref="AdobeRawColorNoiseReduction"/>, over the rest of the range.</summary>
+    [JsonIgnore]
+    public double ColorNoiseAmount => Math.Max(0, ColorNoiseReduction - AdobeRawColorNoiseReduction) / (100 - AdobeRawColorNoiseReduction);
 
     /// <summary>Quarter turns to the right (0 to 3).</summary>
     public int Rotation { get; init; }
@@ -280,10 +287,13 @@ public sealed record DevelopSettings
     public bool HasTone => Exposure != 0 || Contrast != 0 || Highlights != 0 || Shadows != 0 || Whites != 0 || Blacks != 0 || Temperature != 0 || Tint != 0
         || Vibrance != 0 || Saturation != 0 || Clarity != 0 || Dehaze != 0 || Sharpness != 0 || Vignette != 0 || Grayscale || HasCreativeTone;
 
-    /// <summary>One of the tools beyond Lightroom's basic panel is used (Verstärken, Himmel, Farbstimmung, Korn, Rauschen …).</summary>
+    /// <summary>
+    /// One of the tools beyond Lightroom's basic panel is used (Verstärken, Himmel, Farbstimmung, Korn, Rauschen …). A colour noise reduction counts only above
+    /// Lightroom's 25: a RAW whose sidecar has nothing else is not developed (no key, no development for the apps), as ThixPhoto.
+    /// </summary>
     [JsonIgnore]
     public bool HasCreativeTone => Enhance != 0 || Texture != 0 || Sky != 0 || GoldenHour != 0 || Foliage != 0 || Glow != 0 || ShadowSaturation != 0
-        || HighlightSaturation != 0 || Grain != 0 || NoiseReduction != 0 || ColorNoiseReduction != 0;
+        || HighlightSaturation != 0 || Grain != 0 || NoiseReduction != 0 || ColorNoiseAmount > 0;
 
     [JsonIgnore]
     public bool IsDefault => !HasTone && !HasGeometry;
@@ -369,8 +379,8 @@ public sealed record DevelopSettings
     /// A change of the development as an app sends it (the body of <c>PUT …/develop</c>) put on <paramref name="current"/>: only the fields it names change (their
     /// names in any case; a null is left out, so is a name the development does not have), every other one keeps its value – a client that knows fewer tools
     /// never erases the others. Not clamped yet. A <see cref="JsonException"/> (with the <see cref="JsonException.Path"/> of the field it is about) when the change
-    /// is no object, has more than <see cref="MaxChangeFields"/> names, names a field twice (in any case) or has a value of the wrong kind. Linear in the size of
-    /// the change.
+    /// is no object, has more than <see cref="MaxChangeFields"/> names, names a field twice (in any case), has a name that is no text (an escaped lone surrogate)
+    /// or has a value of the wrong kind or no text. Linear in the size of the change.
     /// </summary>
     public static DevelopSettings Merge(DevelopSettings current, JsonElement change)
     {
@@ -389,7 +399,7 @@ public sealed record DevelopSettings
                 throw new JsonException($"A change of the development has at most {MaxChangeFields} names.");
             }
 
-            if (!FieldNames.TryGetValue(property.Name, out var name))
+            if (!FieldNames.TryGetValue(Decoded(() => property.Name, "A name of the change is no text.", null), out var name))
             {
                 continue; // a field the development does not have (of another program, of a newer client)
             }
@@ -399,21 +409,43 @@ public sealed record DevelopSettings
                 throw new JsonException($"The field {name} is named twice.", "$." + name, null, null);
             }
 
+            if (property.Value.ValueKind == JsonValueKind.String)
+            {
+                Decoded(property.Value.GetString, $"The field {name} is no text.", name); // a number written as text must be text
+            }
+
             if (property.Value.ValueKind != JsonValueKind.Null)
             {
                 merged[name] = JsonNode.Parse(property.Value.GetRawText());
             }
         }
 
-        return merged.Deserialize<DevelopSettings>(Json) ?? current;
+        return Decoded(() => merged.Deserialize<DevelopSettings>(Json), "The change of the development cannot be read.", null) ?? current;
+    }
+
+    /// <summary>
+    /// A part of a change decoded. JSON the parser takes but that is no text (an escaped lone surrogate: <c>"\uDC00"</c>) throws an
+    /// <see cref="InvalidOperationException"/> only when it is decoded: here it is a <see cref="JsonException"/> about <paramref name="field"/>, like any other
+    /// malformed change.
+    /// </summary>
+    private static T Decoded<T>(Func<T> decode, string message, string? field)
+    {
+        try
+        {
+            return decode();
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new JsonException(message, field is null ? null : "$." + field, null, null, ex);
+        }
     }
 
     /// <summary>
     /// The key of the developed thumbnails of a photo in the cache: a hash of its content and of the settings (null when nothing is developed). The tools that came
     /// later (Verstärken, Struktur, Himmel, Farbstimmung, Korn, Rauschen …) are part of it only when one of them is used, like ThixPhoto's stamp: the keys – and the
-    /// cached pictures – of photos developed before stay as they were. A colour noise reduction counts only above <see cref="AdobeRawColorNoiseReduction"/> (0 to
-    /// 25 draw the same: Lightroom's RAWs keep the key they had before MatPhoto read it); one that uses a tool the engine draws otherwise now carries
-    /// <see cref="EngineRevision"/>.
+    /// cached pictures – of photos developed before stay as they were. A colour noise reduction counts only above <see cref="AdobeRawColorNoiseReduction"/>
+    /// (<see cref="ColorNoiseAmount"/>; 0 to 25 draw the same: Lightroom's RAWs keep the key they had before MatPhoto read it, and one with nothing else has none);
+    /// one that uses a tool the engine draws otherwise now carries <see cref="EngineRevision"/>.
     /// </summary>
     public string? CacheKey(string contentHash)
     {
@@ -424,9 +456,9 @@ public sealed record DevelopSettings
 
         List<object> values = ["develop-1", contentHash, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Vibrance, Saturation,
             Clarity, Dehaze, Sharpness, Vignette, Grayscale, Rotation, FlipHorizontal, Angle, CropLeft, CropTop, CropRight, CropBottom];
-        var colourNoise = ColorNoiseReduction > AdobeRawColorNoiseReduction ? ColorNoiseReduction : 0;
-        if ((this with { ColorNoiseReduction = colourNoise }).HasCreativeTone || ShadowHue != 0 || HighlightHue != 0 || ToningBalance != 0)
+        if (HasCreativeTone || ShadowHue != 0 || HighlightHue != 0 || ToningBalance != 0)
         {
+            var colourNoise = ColorNoiseAmount > 0 ? ColorNoiseReduction : 0;
             values.AddRange([Enhance, Texture, Sky, GoldenHour, Foliage, Glow, ShadowHue, ShadowSaturation, HighlightHue, HighlightSaturation, ToningBalance, Grain,
                 NoiseReduction, colourNoise]);
             if (NoiseReduction != 0 || colourNoise != 0 || Grain != 0 || Foliage != 0)

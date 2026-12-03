@@ -94,22 +94,31 @@ public static class AppLibrary
         return Math.Max(media, Math.Max(albums, lists));
     }
 
-    /// <summary>A page of the photos of a library in a stable order (by id); the cursor is the last id of the page before.</summary>
-    public static async Task<ApiMediaPage> MediaAsync(AppDbContext db, long storageId, string? cursor, int? limit, CancellationToken ct = default)
+    /// <summary>
+    /// A page of the photos of a library in a stable order (by id); the cursor is the last id of the page before. A photo whose sidecar an older reader read is
+    /// answered as its sidecar says (<see cref="MarkService.ReadOutdatedAsync"/>).
+    /// </summary>
+    public static async Task<ApiMediaPage> MediaAsync(AppDbContext db, StorageConnections connections, Storage storage, string? cursor, int? limit, CancellationToken ct = default)
     {
-        var revision = await RevisionAsync(db, storageId, ct);
+        var revision = await RevisionAsync(db, storage.Id, ct);
         var take = Math.Clamp(limit ?? DefaultPageSize, 1, MaxPageSize);
         var after = long.TryParse(cursor, NumberStyles.None, CultureInfo.InvariantCulture, out var last) ? last : 0;
-        var rows = await LibraryService.Shown(db, [storageId]).Where(m => m.Id > after).OrderBy(m => m.Id).Take(take).ToListAsync(ct);
+        var rows = await LibraryService.Shown(db, [storage.Id]).Where(m => m.Id > after).OrderBy(m => m.Id).Take(take).ToListAsync(ct);
+        await MarkService.ReadOutdatedAsync(db, connections, storage, rows, ct);
         var next = rows.Count == take ? rows[^1].Id.ToString(CultureInfo.InvariantCulture) : null;
         return new ApiMediaPage(rows.Select(ToApi).ToList(), next, revision);
     }
 
-    /// <summary>What changed in a library since a revision: photos changed or moved, photos gone, albums new or renamed, whether the lists changed.</summary>
-    public static async Task<ApiChanges> ChangesAsync(AppDbContext db, long userId, long storageId, long since, CancellationToken ct = default)
+    /// <summary>
+    /// What changed in a library since a revision: photos changed or moved, photos gone, albums new or renamed, whether the lists changed. A photo whose sidecar
+    /// an older reader read is answered as its sidecar says (<see cref="MarkService.ReadOutdatedAsync"/>; what that changes comes once more with the next revision).
+    /// </summary>
+    public static async Task<ApiChanges> ChangesAsync(AppDbContext db, StorageConnections connections, long userId, Storage storage, long since, CancellationToken ct = default)
     {
+        var storageId = storage.Id;
         var revision = await RevisionAsync(db, storageId, ct);
         var items = await LibraryService.Shown(db, [storageId]).Where(m => m.Revision > since).OrderBy(m => m.Id).ToListAsync(ct);
+        await MarkService.ReadOutdatedAsync(db, connections, storage, items, ct);
         var deleted = await db.Media.IgnoreQueryFilters().AsNoTracking()
             .Where(m => m.StorageId == storageId && m.Revision > since && (m.UpdateState == SoftEntity.Deleted || (m.Traits & MediaTraits.LiveVideo) != 0))
             .OrderBy(m => m.Id).Select(m => m.Id).ToListAsync(ct);
@@ -384,13 +393,22 @@ public static class AppLibrary
             VersionOf(m));
     }
 
-    /// <summary>A short fingerprint of what an app shows of a photo: the file, the marks, the development (a move does not change it).</summary>
+    /// <summary>
+    /// A short fingerprint of what an app shows of a photo: the file, the marks, the development and its developed pictures (<see cref="Media.DevelopHash"/>: the
+    /// engine draws a tool otherwise, so the pictures are made again – an app fetches them again); a move does not change it. A photo without a development keeps
+    /// the fingerprint it had before the key was part of it.
+    /// </summary>
     public static string VersionOf(Media m)
     {
         var text = string.Join('\n', m.ContentHash, m.Size.ToString(CultureInfo.InvariantCulture), m.FileModified.Ticks.ToString(CultureInfo.InvariantCulture),
             m.Rating.ToString(CultureInfo.InvariantCulture), ((int)m.Flag).ToString(CultureInfo.InvariantCulture), ((int)m.Label).ToString(CultureInfo.InvariantCulture),
             string.Join('\u001f', m.Keywords ?? []), m.Title, m.Caption, m.Creator, m.Copyright, m.Develop, m.Width.ToString(CultureInfo.InvariantCulture),
             m.Height.ToString(CultureInfo.InvariantCulture));
+        if (m.DevelopHash is { } developed)
+        {
+            text += "\n" + developed;
+        }
+
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
     }
 }
