@@ -3,15 +3,18 @@ using ImageMagick;
 namespace MatPhoto.Services.Library;
 
 /// <summary>
-/// Develops a photo with its <see cref="DevelopSettings"/> â€“ never the file, always a copy in memory (thumbnail, preview, download). The pipeline of ThixPhoto
-/// (<c>ThixPhoto.Core/Imaging/DevelopEngine</c>) on the pixels of ImageMagick, so a photo looks the same in the app and in the browser. The order is Lightroom's: turn,
-/// mirror, straighten and crop; then white balance and exposure (linear light); then the tone curve on the brightness (whites, blacks, highlights, shadows, contrast),
-/// colour (vibrance, saturation, black and white) and the vignette; then clarity (local contrast) and sharpening.
+/// Develops a photo with its <see cref="DevelopSettings"/> – never the file, always a copy in memory (thumbnail, preview, download). The pipeline of ThixPhoto
+/// (<c>ThixPhoto.Core/Imaging/DevelopEngine</c>) with the same constants on the pixels of ImageMagick (RGB bytes), so a photo looks the same in the app and in the
+/// browser. The order is Lightroom's: turn, mirror, straighten and crop; noise reduction; then white balance and exposure (linear light); then the tone curve on the
+/// brightness (whites, blacks, highlights, shadows, contrast), colour (vibrance, saturation, foliage, sky, black and white, golden hour, split toning) and the
+/// vignette; then texture and clarity (local contrast), glow, sharpening and grain. Verstärken adds what the analysis of the photo asks for to the sliders before the
+/// tone.
 /// </summary>
 public static class DevelopEngine
 {
     private const int CurveSteps = 4096;
     private const float CurveRange = 1.5f;
+    private const int MaskEdge = 192;
 
     private static readonly float[] SrgbToLinear = BuildSrgbToLinear();
     private static readonly byte[] LinearToSrgb = BuildLinearToSrgb();
@@ -37,27 +40,283 @@ public static class DevelopEngine
         }
 
         image.Dispose();
-
-        ApplyTone(pixels, width, height, settings);
-        if (Math.Abs(settings.Clarity) > 0.5 || Math.Abs(settings.Dehaze) > 0.5)
-        {
-            var blurred = Blur(pixels, width, height, Math.Max(width, height) / 60f);
-            var strength = (float)((settings.Clarity / 100.0 + Math.Max(0, settings.Dehaze) / 300.0) * 0.9);
-            Combine(pixels, blurred, width, height, (value, blur) =>
-            {
-                var centred = 2 * value - 1;
-                return value + strength * (value - blur) * (1 - centred * centred) * 2;
-            });
-        }
-
-        if (settings.Sharpness > 0.5)
-        {
-            var blurred = Blur(pixels, width, height, Math.Max(0.6f, Math.Max(width, height) / 2600f));
-            var strength = (float)(settings.Sharpness / 150.0 * 1.4);
-            Combine(pixels, blurred, width, height, (value, blur) => value + strength * (value - blur));
-        }
-
+        Develop(pixels, width, height, settings);
         return new MagickImage(pixels, new PixelReadSettings((uint)width, (uint)height, StorageType.Char, PixelMapping.RGB));
+    }
+
+    /// <summary>Everything after the geometry, on RGB bytes in place: noise reduction, Verstärken, the tone and colour, texture, clarity, glow, sharpening, grain.</summary>
+    public static void Develop(byte[] pixels, int width, int height, DevelopSettings settings)
+    {
+        var longEdge = Math.Max(width, height);
+        if (settings.NoiseReduction > 0.5 || settings.ColorNoiseReduction > 0.5)
+        {
+            ApplyNoiseReduction(pixels, width, height, settings.NoiseReduction / 100.0, settings.ColorNoiseReduction / 100.0);
+        }
+
+        var tone = settings.Enhance > 0.5 ? Enhanced(settings, Analyze(pixels, width, height)) : settings;
+        var sky = tone.Sky > 0.5 ? SkyMask(pixels, width, height) : null;
+        ApplyTone(pixels, width, height, tone, sky);
+        if (Math.Abs(tone.Texture) > 0.5)
+        {
+            ApplyTexture(pixels, width, height, tone.Texture / 100.0, Math.Max(0.8f, longEdge / 500f));
+        }
+
+        if (Math.Abs(tone.Clarity) > 0.5 || Math.Abs(tone.Dehaze) > 0.5)
+        {
+            ApplyLocalContrast(pixels, width, height, tone.Clarity / 100.0 + Math.Max(0, tone.Dehaze) / 300.0, longEdge / 60f);
+        }
+
+        if (tone.Glow > 0.5)
+        {
+            ApplyGlow(pixels, width, height, tone.Glow / 100.0, longEdge / 45f);
+        }
+
+        if (tone.Sharpness > 0.5)
+        {
+            ApplySharpening(pixels, width, height, tone.Sharpness / 150.0 * 1.4, Math.Max(0.6f, longEdge / 2600f));
+        }
+
+        if (tone.Grain > 0.5)
+        {
+            ApplyGrain(pixels, width, height, tone.Grain / 100.0, Math.Max(1, (int)Math.Round(longEdge / 1600f)));
+        }
+    }
+
+    /// <summary>
+    /// Looks at a photo: the brightness in steps, how much is very dark and very bright, how colourful it is and how much sky it has (a sample of up to about
+    /// 60 000 pixels).
+    /// </summary>
+    public static ImageStatistics Analyze(byte[] pixels, int width, int height)
+    {
+        var histogram = new int[256];
+        var step = Math.Max(1, (int)Math.Sqrt((double)width * height / 60_000));
+        long count = 0, dark = 0, bright = 0;
+        double saturation = 0;
+        for (var y = 0; y < height; y += step)
+        {
+            var row = y * width * 3;
+            for (var x = 0; x < width; x += step)
+            {
+                var pixel = row + x * 3;
+                int r = pixels[pixel], g = pixels[pixel + 1], b = pixels[pixel + 2];
+                var luma = (r * 54 + g * 183 + b * 19) >> 8;
+                histogram[luma]++;
+                count++;
+                dark += luma < 30 ? 1 : 0;
+                bright += luma > 250 ? 1 : 0;
+                saturation += (Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b))) / 255.0;
+            }
+        }
+
+        double Percentile(double share)
+        {
+            var wanted = share * count;
+            long sum = 0;
+            for (var index = 0; index < 256; index++)
+            {
+                sum += histogram[index];
+                if (sum >= wanted)
+                {
+                    return index / 255.0;
+                }
+            }
+
+            return 1;
+        }
+
+        var mask = SkyMask(pixels, width, height);
+        return new ImageStatistics(Percentile(0.5), Percentile(0.01), Percentile(0.1), Percentile(0.9), Percentile(0.99), (double)dark / count, (double)bright / count,
+            saturation / count, mask.Values.Average());
+    }
+
+    /// <summary>
+    /// Verstärken: what the analysis asks for, added to the sliders and scaled by <see cref="DevelopSettings.Enhance"/> – light towards a balanced middle, dark
+    /// parts lifted and bright ones held back, the tones spread, more colour where there is little (vibrance spares what is colourful already, like skin), some
+    /// texture and clarity.
+    /// </summary>
+    public static DevelopSettings Enhanced(DevelopSettings settings, ImageStatistics statistics)
+    {
+        var amount = Math.Clamp(settings.Enhance / 100.0, 0, 1);
+        var median = Math.Max(0.01, SrgbToLinear[(int)Math.Round(statistics.Median * 255)]);
+        // dark photos get brighter; bright ones (snow, a beach) stay bright and only lose light where it burns out
+        var exposure = statistics.Median < 0.42
+            ? Math.Clamp(Math.Log2(0.18 / median) * 0.45, 0, 0.9)
+            : -Math.Clamp((statistics.BrightShare - 0.03) * 3, 0, 0.3);
+        var shadows = 45 * Math.Clamp(statistics.DarkShare * 3, 0, 1);
+        var highlights = -45 * Math.Clamp(statistics.BrightShare * 6 + Math.Max(0, statistics.P99 - 0.985) * 20, 0, 1);
+        var whites = Math.Clamp((0.96 - statistics.P99) * 120, 0, 30);
+        var blacks = -Math.Clamp((statistics.P01 - 0.03) * 150, 0, 25);
+        var contrast = Math.Clamp((0.55 - (statistics.P90 - statistics.P10)) * 60, 0, 20);
+        var vibrance = Math.Clamp(35 - statistics.Saturation * 100, 5, 35);
+        return settings with
+        {
+            Exposure = Math.Clamp(settings.Exposure + exposure * amount, -5, 5),
+            Shadows = Math.Clamp(settings.Shadows + shadows * amount, -100, 100),
+            Highlights = Math.Clamp(settings.Highlights + highlights * amount, -100, 100),
+            Whites = Math.Clamp(settings.Whites + whites * amount, -100, 100),
+            Blacks = Math.Clamp(settings.Blacks + blacks * amount, -100, 100),
+            Contrast = Math.Clamp(settings.Contrast + contrast * amount, -100, 100),
+            Vibrance = Math.Clamp(settings.Vibrance + vibrance * amount, -100, 100),
+            Texture = Math.Clamp(settings.Texture + 10 * amount, -100, 100),
+            Clarity = Math.Clamp(settings.Clarity + 10 * amount, -100, 100),
+        };
+    }
+
+    /// <summary>
+    /// Where the sky is, 0 to 1, small (<see cref="MaskEdge"/> pixels on the long edge) and soft: bright, smooth parts in the upper half, blue ones most – the
+    /// evening sky too, not the sea below it.
+    /// </summary>
+    public static SkyArea SkyMask(byte[] pixels, int width, int height)
+    {
+        var scale = Math.Min(1.0, (double)MaskEdge / Math.Max(width, height));
+        var maskWidth = Math.Max(2, (int)Math.Round(width * scale));
+        var maskHeight = Math.Max(2, (int)Math.Round(height * scale));
+        var small = Shrink(pixels, width, height, maskWidth, maskHeight);
+        var luma = new float[maskWidth * maskHeight];
+        var blue = new float[maskWidth * maskHeight];
+        for (var index = 0; index < luma.Length; index++)
+        {
+            float r = small[index * 3], g = small[index * 3 + 1], b = small[index * 3 + 2];
+            luma[index] = (r * 0.2126f + g * 0.7152f + b * 0.0722f) / 255f;
+            blue[index] = (b - r) / 255f;
+        }
+
+        var mask = new float[maskWidth * maskHeight];
+        for (var y = 0; y < maskHeight; y++)
+        {
+            var place = 1 - (float)SmoothStep(0.3, 0.72, (double)y / maskHeight);
+            for (var x = 0; x < maskWidth; x++)
+            {
+                var index = y * maskWidth + x;
+                var gradient = Math.Abs(luma[y * maskWidth + Math.Min(maskWidth - 1, x + 1)] - luma[y * maskWidth + Math.Max(0, x - 1)])
+                    + Math.Abs(luma[Math.Min(maskHeight - 1, y + 1) * maskWidth + x] - luma[Math.Max(0, y - 1) * maskWidth + x]);
+                var smooth = 1 - (float)SmoothStep(0.03, 0.14, gradient);
+                var lightness = (float)SmoothStep(0.18, 0.5, luma[index]);
+                var colour = Math.Clamp(blue[index] * 4 + 0.45f, 0.45f, 1f);
+                mask[index] = place * smooth * lightness * colour;
+            }
+        }
+
+        BoxBlur(mask, maskWidth, maskHeight, 3);
+        BoxBlur(mask, maskWidth, maskHeight, 3);
+        return new SkyArea(mask, maskWidth, maskHeight);
+    }
+
+    /// <summary>Rauschen entfernen: brightness noise smoothed where the photo has no edge, colour noise taken from a wide blur (the brightness stays).</summary>
+    public static void ApplyNoiseReduction(byte[] pixels, int width, int height, double luminance, double colour)
+    {
+        var fine = luminance > 0 ? Blur(pixels, width, height, (float)(0.6 + 1.4 * luminance)) : null;
+        var wide = colour > 0 ? Blur(pixels, width, height, (float)(2 + 6 * colour)) : null;
+        var threshold = (float)(0.025 + 0.06 * luminance);
+        var strength = (float)luminance;
+        var chroma = (float)colour;
+        Parallel.For(0, height, y =>
+        {
+            var row = y * width * 3;
+            for (var x = 0; x < width; x++)
+            {
+                var pixel = row + x * 3;
+                float r = pixels[pixel] / 255f, g = pixels[pixel + 1] / 255f, b = pixels[pixel + 2] / 255f;
+                if (fine is not null)
+                {
+                    float br = fine[pixel] / 255f, bg = fine[pixel + 1] / 255f, bb = fine[pixel + 2] / 255f;
+                    var difference = Math.Abs(0.2126f * (r - br) + 0.7152f * (g - bg) + 0.0722f * (b - bb));
+                    var weight = strength * (1 - (float)SmoothStep(threshold, threshold * 2.5, difference));
+                    r += (br - r) * weight;
+                    g += (bg - g) * weight;
+                    b += (bb - b) * weight;
+                }
+
+                if (wide is not null)
+                {
+                    float wr = wide[pixel] / 255f, wg = wide[pixel + 1] / 255f, wb = wide[pixel + 2] / 255f;
+                    var luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                    var wideLuma = 0.2126f * wr + 0.7152f * wg + 0.0722f * wb;
+                    r = luma + (r - luma) + ((wr - wideLuma) - (r - luma)) * chroma;
+                    g = luma + (g - luma) + ((wg - wideLuma) - (g - luma)) * chroma;
+                    b = luma + (b - luma) + ((wb - wideLuma) - (b - luma)) * chroma;
+                }
+
+                pixels[pixel] = ToByte(r);
+                pixels[pixel + 1] = ToByte(g);
+                pixels[pixel + 2] = ToByte(b);
+            }
+        });
+    }
+
+    /// <summary>Struktur: the fine detail (a small radius), spared in the deepest shadows and the brightest lights; below zero it softens.</summary>
+    public static void ApplyTexture(byte[] pixels, int width, int height, double amount, float radius)
+    {
+        var blurred = Blur(pixels, width, height, radius);
+        var strength = (float)(amount > 0 ? amount * 1.6 : amount * 0.9);
+        Combine(pixels, blurred, width, height, (value, blur) =>
+        {
+            var centred = 2 * value - 1;
+            return value + strength * (value - blur) * (1 - centred * centred * centred * centred);
+        });
+    }
+
+    /// <summary>Local contrast: the difference to a wide blur, strongest in the mid tones (clarity; a little for dehaze).</summary>
+    public static void ApplyLocalContrast(byte[] pixels, int width, int height, double amount, float radius)
+    {
+        var blurred = Blur(pixels, width, height, radius);
+        var strength = (float)(amount * 0.9);
+        Combine(pixels, blurred, width, height, (value, blur) =>
+        {
+            var centred = 2 * value - 1;
+            return value + strength * (value - blur) * (1 - centred * centred) * 2;
+        });
+    }
+
+    /// <summary>Leuchten: a wide, soft copy of the lights laid over the photo (screen), the Orton effect.</summary>
+    public static void ApplyGlow(byte[] pixels, int width, int height, double amount, float radius)
+    {
+        var blurred = Blur(pixels, width, height, radius);
+        var strength = (float)(amount * 0.55);
+        Parallel.For(0, height, y =>
+        {
+            var row = y * width * 3;
+            for (var x = 0; x < width; x++)
+            {
+                var pixel = row + x * 3;
+                var light = (blurred[pixel] * 0.2126f + blurred[pixel + 1] * 0.7152f + blurred[pixel + 2] * 0.0722f) / 255f;
+                var weight = strength * (0.35f + 0.65f * (float)SmoothStep(0.3, 1.0, light));
+                for (var channel = 0; channel < 3; channel++)
+                {
+                    var value = pixels[pixel + channel] / 255f;
+                    var glow = blurred[pixel + channel] / 255f * weight;
+                    pixels[pixel + channel] = ToByte(1 - (1 - value) * (1 - glow));
+                }
+            }
+        });
+    }
+
+    /// <summary>Unsharp masking with a small radius.</summary>
+    public static void ApplySharpening(byte[] pixels, int width, int height, double amount, float radius)
+    {
+        var blurred = Blur(pixels, width, height, radius);
+        var strength = (float)amount;
+        Combine(pixels, blurred, width, height, (value, blur) => value + strength * (value - blur));
+    }
+
+    /// <summary>Filmkorn: the same grain for the same photo (no random numbers), strongest in the mid tones, cells of <paramref name="cell"/> pixels.</summary>
+    public static void ApplyGrain(byte[] pixels, int width, int height, double amount, int cell)
+    {
+        var strength = (float)(amount * 0.09);
+        Parallel.For(0, height, y =>
+        {
+            var row = y * width * 3;
+            for (var x = 0; x < width; x++)
+            {
+                var pixel = row + x * 3;
+                var luma = (pixels[pixel] * 0.2126f + pixels[pixel + 1] * 0.7152f + pixels[pixel + 2] * 0.0722f) / 255f;
+                var noise = (Noise(x / cell, y / cell) + Noise(x / cell + 7919, y / cell + 104729)) * 0.5f;
+                var delta = noise * strength * (0.35f + 2.6f * luma * (1 - luma)) * 255f;
+                pixels[pixel] = (byte)Math.Clamp(pixels[pixel] + delta, 0, 255);
+                pixels[pixel + 1] = (byte)Math.Clamp(pixels[pixel + 1] + delta, 0, 255);
+                pixels[pixel + 2] = (byte)Math.Clamp(pixels[pixel + 2] + delta, 0, 255);
+            }
+        });
     }
 
     /// <summary>Turns, mirrors, straightens and crops in place (relative to the photo as the camera turned it).</summary>
@@ -151,8 +410,8 @@ public static class DevelopEngine
         return curve;
     }
 
-    /// <summary>White balance, exposure, tone curve, colour and vignette on RGB bytes, in place.</summary>
-    public static void ApplyTone(byte[] pixels, int width, int height, DevelopSettings settings)
+    /// <summary>White balance, exposure, tone curve, colour (with foliage, sky, golden hour and split toning) and vignette on RGB bytes, in place.</summary>
+    public static void ApplyTone(byte[] pixels, int width, int height, DevelopSettings settings, SkyArea? sky = null)
     {
         var curve = BuildCurve(settings);
         var exposure = (float)Math.Pow(2, settings.Exposure);
@@ -170,6 +429,14 @@ public static class DevelopEngine
         var vibrance = (float)(settings.Vibrance / 100.0);
         var grayscale = settings.Grayscale;
         var vignette = (float)(settings.Vignette / 100.0 * 0.8);
+        var foliage = (float)(settings.Foliage / 100.0);
+        var skyAmount = sky is null ? 0f : (float)(settings.Sky / 100.0);
+        var golden = (float)(settings.GoldenHour / 100.0);
+        var shadowTint = HueTint(settings.ShadowHue);
+        var highlightTint = HueTint(settings.HighlightHue);
+        var shadowToning = (float)(settings.ShadowSaturation / 100.0 * 0.22);
+        var highlightToning = (float)(settings.HighlightSaturation / 100.0 * 0.22);
+        var pivot = (float)(0.5 - 0.25 * settings.ToningBalance / 100.0);
         var centreX = width / 2f;
         var centreY = height / 2f;
 
@@ -227,6 +494,58 @@ public static class DevelopEngine
                     bs = grey + (bs - grey) * amount;
                 }
 
+                if (foliage != 0 && !grayscale)
+                {
+                    // greens and yellow-greens (hue about 60° to 160°): more colour, a little lighter
+                    var max = Math.Max(rs, Math.Max(gs, bs));
+                    var min = Math.Min(rs, Math.Min(gs, bs));
+                    var chroma = max - min;
+                    if (chroma > 0.03f && max == gs)
+                    {
+                        var hue = 120f + 60f * (bs - rs) / chroma;
+                        var weight = foliage * (1 - (float)SmoothStep(25, 60, Math.Abs(hue - 105))) * (float)SmoothStep(0.03, 0.15, chroma);
+                        var leaf = 0.299f * rs + 0.587f * gs + 0.114f * bs;
+                        rs = leaf + (rs - leaf) * (1 + 0.65f * weight) + 0.035f * weight - 0.03f * weight * Math.Max(0, rs - bs);
+                        gs = leaf + (gs - leaf) * (1 + 0.65f * weight) + 0.045f * weight;
+                        bs = leaf + (bs - leaf) * (1 + 0.65f * weight) + 0.02f * weight;
+                    }
+                }
+
+                if (skyAmount != 0)
+                {
+                    // the sky deeper and richer: more colour, a little darker where it is bright
+                    var weight = sky!.Sample((float)x / width, (float)y / height) * skyAmount;
+                    if (weight > 0.002f)
+                    {
+                        var air = 0.299f * rs + 0.587f * gs + 0.114f * bs;
+                        var darken = 1 - 0.32f * weight * (float)SmoothStep(0.2, 0.95, air);
+                        rs = (air + (rs - air) * (1 + 0.75f * weight)) * darken;
+                        gs = (air + (gs - air) * (1 + 0.75f * weight)) * darken;
+                        bs = (air + (bs - air) * (1 + 0.75f * weight)) * darken + 0.02f * weight * (bs > rs ? 1 : 0);
+                    }
+                }
+
+                if (golden != 0)
+                {
+                    // the warm light of the evening: most in the mid tones and the lights
+                    var light = 0.2126f * rs + 0.7152f * gs + 0.0722f * bs;
+                    var weight = golden * (0.3f + 0.7f * (float)SmoothStep(0.1, 0.85, light));
+                    rs += 0.09f * weight;
+                    gs += 0.035f * weight;
+                    bs -= 0.07f * weight;
+                }
+
+                if (shadowToning != 0 || highlightToning != 0)
+                {
+                    // split toning: the colour of the shadows below the pivot, the colour of the lights above it (also on black and white: sepia)
+                    var light = 0.2126f * rs + 0.7152f * gs + 0.0722f * bs;
+                    var shadowWeight = shadowToning * (1 - (float)SmoothStep(0.02, pivot + 0.3, light));
+                    var highlightWeight = highlightToning * (float)SmoothStep(pivot - 0.3, 0.98, light);
+                    rs += shadowTint.R * shadowWeight + highlightTint.R * highlightWeight;
+                    gs += shadowTint.G * shadowWeight + highlightTint.G * highlightWeight;
+                    bs += shadowTint.B * shadowWeight + highlightTint.B * highlightWeight;
+                }
+
                 if (vignette != 0)
                 {
                     var dx = (x - centreX) / centreX;
@@ -253,10 +572,14 @@ public static class DevelopEngine
         });
     }
 
-    /// <summary>A Gaussian blur of RGB bytes (a wide one on a smaller copy: the same look, a fraction of the time).</summary>
+    /// <summary>
+    /// A Gaussian blur of RGB bytes (a wide one on a smaller copy: the same look, a fraction of the time). At the edges the photo goes on as it ends (the virtual
+    /// pixels repeat the outermost ones, like ThixPhoto's padded blur): a blur that faded at the edges would draw a light frame with every tool that compares with it.
+    /// </summary>
     private static byte[] Blur(byte[] pixels, int width, int height, float sigma)
     {
         using var image = new MagickImage(pixels, new PixelReadSettings((uint)width, (uint)height, StorageType.Char, PixelMapping.RGB));
+        image.VirtualPixelMethod = VirtualPixelMethod.Edge;
         var factor = Math.Max(1, sigma / 3f);
         if (factor > 1.5f)
         {
@@ -291,6 +614,116 @@ public static class DevelopEngine
                 pixels[pixel + 2] = (byte)Math.Clamp(pixels[pixel + 2] + delta, 0, 255);
             }
         });
+    }
+
+    /// <summary>The colour of a hue as offsets that leave the brightness about as it is (red, green, blue).</summary>
+    private static (float R, float G, float B) HueTint(double hue)
+    {
+        var h = ((hue % 360) + 360) % 360 / 60.0;
+        var x = (float)(1 - Math.Abs(h % 2 - 1));
+        var (r, g, b) = (int)h switch
+        {
+            0 => (1f, x, 0f),
+            1 => (x, 1f, 0f),
+            2 => (0f, 1f, x),
+            3 => (0f, x, 1f),
+            4 => (x, 0f, 1f),
+            _ => (1f, 0f, x),
+        };
+        var mean = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        return (r - mean, g - mean, b - mean);
+    }
+
+    /// <summary>
+    /// A small copy of RGB bytes as floats (0 to 255): every pixel of the copy is the mean of the pixels it covers (the size of the mask of the sky; ThixPhoto lets Skia
+    /// resize).
+    /// </summary>
+    private static float[] Shrink(byte[] pixels, int width, int height, int targetWidth, int targetHeight)
+    {
+        var small = new float[targetWidth * targetHeight * 3];
+        Parallel.For(0, targetHeight, ty =>
+        {
+            var y0 = Math.Min(height - 1, (int)((long)ty * height / targetHeight));
+            var y1 = Math.Max(y0 + 1, Math.Min(height, (int)((long)(ty + 1) * height / targetHeight)));
+            for (var tx = 0; tx < targetWidth; tx++)
+            {
+                var x0 = Math.Min(width - 1, (int)((long)tx * width / targetWidth));
+                var x1 = Math.Max(x0 + 1, Math.Min(width, (int)((long)(tx + 1) * width / targetWidth)));
+                double r = 0, g = 0, b = 0;
+                for (var y = y0; y < y1; y++)
+                {
+                    var row = y * width * 3;
+                    for (var x = x0; x < x1; x++)
+                    {
+                        var pixel = row + x * 3;
+                        r += pixels[pixel];
+                        g += pixels[pixel + 1];
+                        b += pixels[pixel + 2];
+                    }
+                }
+
+                var count = (double)(y1 - y0) * (x1 - x0);
+                var target = (ty * targetWidth + tx) * 3;
+                small[target] = (float)(r / count);
+                small[target + 1] = (float)(g / count);
+                small[target + 2] = (float)(b / count);
+            }
+        });
+        return small;
+    }
+
+    /// <summary>A box blur of a small mask, in place (rows, then columns).</summary>
+    private static void BoxBlur(float[] values, int width, int height, int radius)
+    {
+        var line = new float[Math.Max(width, height)];
+        for (var y = 0; y < height; y++)
+        {
+            for (var x = 0; x < width; x++)
+            {
+                float sum = 0;
+                var count = 0;
+                for (var k = Math.Max(0, x - radius); k <= Math.Min(width - 1, x + radius); k++, count++)
+                {
+                    sum += values[y * width + k];
+                }
+
+                line[x] = sum / count;
+            }
+
+            Array.Copy(line, 0, values, y * width, width);
+        }
+
+        for (var x = 0; x < width; x++)
+        {
+            for (var y = 0; y < height; y++)
+            {
+                float sum = 0;
+                var count = 0;
+                for (var k = Math.Max(0, y - radius); k <= Math.Min(height - 1, y + radius); k++, count++)
+                {
+                    sum += values[k * width + x];
+                }
+
+                line[y] = sum / count;
+            }
+
+            for (var y = 0; y < height; y++)
+            {
+                values[y * width + x] = line[y];
+            }
+        }
+    }
+
+    /// <summary>A number from −1 to 1 for a place (a hash: the same place gives the same number, the same as ThixPhoto's).</summary>
+    private static float Noise(int x, int y)
+    {
+        unchecked
+        {
+            var hash = (uint)(x * 374761393 + y * 668265263);
+            hash = (hash ^ (hash >> 13)) * 1274126177;
+            hash ^= hash >> 16;
+            return (hash & 0xFFFF) / 32767.5f - 1;
+        }
     }
 
     private static float Curve(float[] curve, float value)
@@ -361,5 +794,30 @@ public static class DevelopEngine
         }
 
         return table;
+    }
+}
+
+/// <summary>
+/// What the analysis of a photo found (<see cref="DevelopEngine.Analyze"/>): the brightness in steps (sRGB, 0 to 1), the shares of very dark and of burnt-out pixels,
+/// the mean colourfulness and the share of sky.
+/// </summary>
+public sealed record ImageStatistics(double Median, double P01, double P10, double P90, double P99, double DarkShare, double BrightShare, double Saturation, double SkyShare);
+
+/// <summary>A soft mask of the sky (0 to 1), small; <see cref="Sample"/> reads it at a place of the photo given from 0 to 1.</summary>
+public sealed record SkyArea(float[] Values, int Width, int Height)
+{
+    public float Sample(float u, float v)
+    {
+        var fx = Math.Clamp(u, 0, 1) * (Width - 1);
+        var fy = Math.Clamp(v, 0, 1) * (Height - 1);
+        var x0 = (int)fx;
+        var y0 = (int)fy;
+        var x1 = Math.Min(Width - 1, x0 + 1);
+        var y1 = Math.Min(Height - 1, y0 + 1);
+        var tx = fx - x0;
+        var ty = fy - y0;
+        var top = Values[y0 * Width + x0] + (Values[y0 * Width + x1] - Values[y0 * Width + x0]) * tx;
+        var bottom = Values[y1 * Width + x0] + (Values[y1 * Width + x1] - Values[y1 * Width + x0]) * tx;
+        return top + (bottom - top) * ty;
     }
 }

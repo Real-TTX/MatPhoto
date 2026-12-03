@@ -189,6 +189,48 @@ public sealed record DevelopSettings
 
     public bool Grayscale { get; init; }
 
+    /// <summary>Verstärken: the light, colour and detail the photo needs, found by the analysis of the photo, with one slider (0 to 100).</summary>
+    public double Enhance { get; init; }
+
+    /// <summary>Struktur: fine detail – Lightroom's Texture (<c>crs:Texture</c>).</summary>
+    public double Texture { get; init; }
+
+    /// <summary>Himmel: a deeper, richer sky; the sky is found by its place, brightness, colour and smoothness (0 to 100).</summary>
+    public double Sky { get; init; }
+
+    /// <summary>Goldene Stunde: the warm light of the evening on the mid tones and the lights (0 to 100).</summary>
+    public double GoldenHour { get; init; }
+
+    /// <summary>Laub und Grün: fresher, richer greens and yellow-greens (0 to 100).</summary>
+    public double Foliage { get; init; }
+
+    /// <summary>Leuchten: a soft glow of the lights, the Orton effect (0 to 100).</summary>
+    public double Glow { get; init; }
+
+    /// <summary>Farbstimmung of the shadows (Lightroom's split toning): the hue, 0 to 360.</summary>
+    public double ShadowHue { get; init; }
+
+    /// <summary>0 to 100.</summary>
+    public double ShadowSaturation { get; init; }
+
+    /// <summary>Farbstimmung of the lights: the hue, 0 to 360.</summary>
+    public double HighlightHue { get; init; }
+
+    /// <summary>0 to 100.</summary>
+    public double HighlightSaturation { get; init; }
+
+    /// <summary>More of the shadows' colour (−) or of the lights' (+).</summary>
+    public double ToningBalance { get; init; }
+
+    /// <summary>Filmkorn, 0 to 100.</summary>
+    public double Grain { get; init; }
+
+    /// <summary>Rauschen entfernen: the noise of the brightness, 0 to 100 (<c>crs:LuminanceSmoothing</c>).</summary>
+    public double NoiseReduction { get; init; }
+
+    /// <summary>Farbrauschen entfernen, 0 to 100 (<c>crs:ColorNoiseReduction</c>).</summary>
+    public double ColorNoiseReduction { get; init; }
+
     /// <summary>Quarter turns to the right (0 to 3).</summary>
     public int Rotation { get; init; }
 
@@ -214,7 +256,12 @@ public sealed record DevelopSettings
 
     [JsonIgnore]
     public bool HasTone => Exposure != 0 || Contrast != 0 || Highlights != 0 || Shadows != 0 || Whites != 0 || Blacks != 0 || Temperature != 0 || Tint != 0
-        || Vibrance != 0 || Saturation != 0 || Clarity != 0 || Dehaze != 0 || Sharpness != 0 || Vignette != 0 || Grayscale;
+        || Vibrance != 0 || Saturation != 0 || Clarity != 0 || Dehaze != 0 || Sharpness != 0 || Vignette != 0 || Grayscale || HasCreativeTone;
+
+    /// <summary>One of the tools beyond Lightroom's basic panel is used (Verstärken, Himmel, Farbstimmung, Korn, Rauschen …).</summary>
+    [JsonIgnore]
+    public bool HasCreativeTone => Enhance != 0 || Texture != 0 || Sky != 0 || GoldenHour != 0 || Foliage != 0 || Glow != 0 || ShadowSaturation != 0
+        || HighlightSaturation != 0 || Grain != 0 || NoiseReduction != 0 || ColorNoiseReduction != 0;
 
     [JsonIgnore]
     public bool IsDefault => !HasTone && !HasGeometry;
@@ -253,6 +300,20 @@ public sealed record DevelopSettings
             Dehaze = C(Dehaze, -100, 100),
             Sharpness = C(Sharpness, 0, 150),
             Vignette = C(Vignette, -100, 100),
+            Enhance = C(Enhance, 0, 100),
+            Texture = C(Texture, -100, 100),
+            Sky = C(Sky, 0, 100),
+            GoldenHour = C(GoldenHour, 0, 100),
+            Foliage = C(Foliage, 0, 100),
+            Glow = C(Glow, 0, 100),
+            ShadowHue = C(ShadowHue, 0, 360),
+            ShadowSaturation = C(ShadowSaturation, 0, 100),
+            HighlightHue = C(HighlightHue, 0, 360),
+            HighlightSaturation = C(HighlightSaturation, 0, 100),
+            ToningBalance = C(ToningBalance, -100, 100),
+            Grain = C(Grain, 0, 100),
+            NoiseReduction = C(NoiseReduction, 0, 100),
+            ColorNoiseReduction = C(ColorNoiseReduction, 0, 100),
             Rotation = ((Rotation % 4) + 4) % 4,
             Angle = C(Angle, -45, 45),
             CropLeft = left,
@@ -282,7 +343,11 @@ public sealed record DevelopSettings
         }
     }
 
-    /// <summary>The key of the developed thumbnails of a photo in the cache: a hash of its content and of the settings (null when nothing is developed).</summary>
+    /// <summary>
+    /// The key of the developed thumbnails of a photo in the cache: a hash of its content and of the settings (null when nothing is developed). The tools that came
+    /// later (Verstärken, Struktur, Himmel, Farbstimmung, Korn, Rauschen …) are part of it only when one of them is used, like ThixPhoto's stamp: the keys – and the
+    /// cached pictures – of photos developed before stay as they were.
+    /// </summary>
     public string? CacheKey(string contentHash)
     {
         if (IsDefault || !ThumbnailCache.IsHash(contentHash))
@@ -290,8 +355,14 @@ public sealed record DevelopSettings
             return null;
         }
 
-        object[] values = ["develop-1", contentHash, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Vibrance, Saturation,
+        List<object> values = ["develop-1", contentHash, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Vibrance, Saturation,
             Clarity, Dehaze, Sharpness, Vignette, Grayscale, Rotation, FlipHorizontal, Angle, CropLeft, CropTop, CropRight, CropBottom];
+        if (HasCreativeTone || ShadowHue != 0 || HighlightHue != 0 || ToningBalance != 0)
+        {
+            values.AddRange([Enhance, Texture, Sky, GoldenHour, Foliage, Glow, ShadowHue, ShadowSaturation, HighlightHue, HighlightSaturation, ToningBalance, Grain,
+                NoiseReduction, ColorNoiseReduction]);
+        }
+
         var text = string.Join('|', values.Select(v => Convert.ToString(v, CultureInfo.InvariantCulture)));
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }

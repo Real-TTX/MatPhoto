@@ -17,7 +17,9 @@ public sealed record SidecarContent(PhotoMarks Marks, DevelopSettings Develop);
 /// <item><c>dc:subject</c> and <c>lr:hierarchicalSubject</c> (keywords, <c>Familie|Julius</c>), <c>dc:title</c>, <c>dc:description</c>, <c>dc:creator</c>, <c>dc:rights</c></item>
 /// <item><c>crs:Exposure2012</c>, <c>crs:Contrast2012</c>, <c>crs:Highlights2012</c>, <c>crs:Shadows2012</c>, <c>crs:Whites2012</c>, <c>crs:Blacks2012</c>,
 /// <c>crs:IncrementalTemperature</c>, <c>crs:IncrementalTint</c>, <c>crs:Vibrance</c>, <c>crs:Saturation</c>, <c>crs:Clarity2012</c>, <c>crs:Dehaze</c>,
-/// <c>crs:Sharpness</c>, <c>crs:PostCropVignetteAmount</c>, <c>crs:ConvertToGrayscale</c></item>
+/// <c>crs:Sharpness</c>, <c>crs:PostCropVignetteAmount</c>, <c>crs:ConvertToGrayscale</c>, <c>crs:Texture</c>, <c>crs:GrainAmount</c>, <c>crs:LuminanceSmoothing</c>,
+/// <c>crs:ColorNoiseReduction</c>, <c>crs:SplitToningShadowHue|ShadowSaturation|HighlightHue|HighlightSaturation|Balance</c></item>
+/// <item><c>thixphoto:Enhance</c>, <c>thixphoto:Sky</c>, <c>thixphoto:GoldenHour</c>, <c>thixphoto:Foliage</c>, <c>thixphoto:Glow</c> (ThixPhoto's own tools)</item>
 /// <item><c>thixphoto:Rotation</c>, <c>thixphoto:FlipHorizontal</c>, <c>thixphoto:Angle</c>, <c>thixphoto:CropLeft|Top|Right|Bottom</c></item>
 /// </list>
 /// A sidecar of Adobe (<c>IMG_0001.xmp</c>) is read when there is no own one; MatPhoto always writes its own name.
@@ -52,6 +54,32 @@ public static class XmpSidecar
         ("Dehaze", s => s.Dehaze, (s, v) => s with { Dehaze = v }, -100, 100),
         ("Sharpness", s => s.Sharpness, (s, v) => s with { Sharpness = v }, 0, 150),
         ("PostCropVignetteAmount", s => s.Vignette, (s, v) => s with { Vignette = v }, -100, 100),
+        ("Texture", s => s.Texture, (s, v) => s with { Texture = v }, -100, 100),
+        ("GrainAmount", s => s.Grain, (s, v) => s with { Grain = v }, 0, 100),
+        ("LuminanceSmoothing", s => s.NoiseReduction, (s, v) => s with { NoiseReduction = v }, 0, 100),
+        ("ColorNoiseReduction", s => s.ColorNoiseReduction, (s, v) => s with { ColorNoiseReduction = v }, 0, 100),
+        ("SplitToningShadowHue", s => s.ShadowHue, (s, v) => s with { ShadowHue = v }, 0, 360),
+        ("SplitToningShadowSaturation", s => s.ShadowSaturation, (s, v) => s with { ShadowSaturation = v }, 0, 100),
+        ("SplitToningHighlightHue", s => s.HighlightHue, (s, v) => s with { HighlightHue = v }, 0, 360),
+        ("SplitToningHighlightSaturation", s => s.HighlightSaturation, (s, v) => s with { HighlightSaturation = v }, 0, 100),
+        ("SplitToningBalance", s => s.ToningBalance, (s, v) => s with { ToningBalance = v }, -100, 100),
+    ];
+
+    /// <summary>ThixPhoto's own tools (Lightroom has none of them; it keeps them in the file and ignores them).</summary>
+    private static readonly (string Name, Func<DevelopSettings, double> Get, Func<DevelopSettings, double, DevelopSettings> Set, double Min, double Max)[] OwnToneProperties =
+    [
+        ("Enhance", s => s.Enhance, (s, v) => s with { Enhance = v }, 0, 100),
+        ("Sky", s => s.Sky, (s, v) => s with { Sky = v }, 0, 100),
+        ("GoldenHour", s => s.GoldenHour, (s, v) => s with { GoldenHour = v }, 0, 100),
+        ("Foliage", s => s.Foliage, (s, v) => s with { Foliage = v }, 0, 100),
+        ("Glow", s => s.Glow, (s, v) => s with { Glow = v }, 0, 100),
+    ];
+
+    /// <summary>The values Adobe writes without a sign (they cannot be negative).</summary>
+    private static readonly HashSet<string> UnsignedProperties =
+    [
+        "Sharpness", "GrainAmount", "LuminanceSmoothing", "ColorNoiseReduction", "SplitToningShadowHue", "SplitToningShadowSaturation", "SplitToningHighlightHue",
+        "SplitToningHighlightSaturation", "Enhance", "Sky", "GoldenHour", "Foliage", "Glow",
     ];
 
     private static readonly (string Name, Func<DevelopSettings, double> Get, Func<DevelopSettings, double, DevelopSettings> Set, double Min, double Max, double Default)[] GeometryProperties =
@@ -170,6 +198,14 @@ public static class XmpSidecar
             }
         }
 
+        foreach (var (name, _, set, min, max) in OwnToneProperties)
+        {
+            if (Number(descriptions, Thix + name) is { } value)
+            {
+                settings = set(settings, Math.Clamp(value, min, max));
+            }
+        }
+
         foreach (var (name, _, set, min, max, _) in GeometryProperties)
         {
             if (Number(descriptions, Thix + name) is { } value)
@@ -207,6 +243,7 @@ public static class XmpSidecar
         var owned = new List<XName> { Xmp + "Rating", Xmp + "Label", Dc + "subject", Lr + "hierarchicalSubject", Dc + "title", Dc + "description", Dc + "creator",
             Dc + "rights", Crs + "ConvertToGrayscale", Thix + "Flag", Thix + "Rotation", Thix + "FlipHorizontal" };
         owned.AddRange(ToneProperties.Select(property => Crs + property.Name));
+        owned.AddRange(OwnToneProperties.Select(property => Thix + property.Name));
         owned.AddRange(GeometryProperties.Select(property => Thix + property.Name));
         foreach (var description in descriptions)
         {
@@ -246,6 +283,15 @@ public static class XmpSidecar
             if (value != 0)
             {
                 target.SetAttributeValue(Crs + name, FormatNumber(Crs + name, value));
+            }
+        }
+
+        foreach (var (name, get, _, _, _) in OwnToneProperties)
+        {
+            var value = get(develop);
+            if (value != 0)
+            {
+                target.SetAttributeValue(Thix + name, FormatNumber(Thix + name, value));
             }
         }
 
@@ -404,7 +450,10 @@ public static class XmpSidecar
         }
     }
 
-    /// <summary>Numbers as Adobe writes them: the exposure with a sign and two decimals, the sliders as whole numbers with a sign.</summary>
+    /// <summary>
+    /// Numbers as Adobe writes them: the exposure with a sign and two decimals, the sliders as whole numbers with a sign – those that cannot be negative
+    /// (<see cref="UnsignedProperties"/>) without one.
+    /// </summary>
     private static string FormatNumber(XName name, double value)
     {
         if (name == Crs + "Exposure2012")
@@ -412,7 +461,7 @@ public static class XmpSidecar
             return value.ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture);
         }
 
-        if (name == Crs + "Sharpness")
+        if (UnsignedProperties.Contains(name.LocalName))
         {
             return Math.Round(value).ToString(CultureInfo.InvariantCulture);
         }

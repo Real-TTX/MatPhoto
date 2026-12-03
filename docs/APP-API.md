@@ -42,9 +42,33 @@ Setting marks writes into the storage, so it needs the role Editor; everybody wh
 ## The development is rendered by the server
 
 `PUT …/develop` stores the settings in the sidecar; the thumbnail, the preview and a developed download are made from the original with ThixPhoto's pipeline
-(geometry, white balance and exposure in linear light, tone curve, colour, vignette, clarity, sharpening), kept in the cache under a key of the content and the
-settings (the picture as it was stays under its own key). They are made right after the change and otherwise when they are first asked for. `original` is always
-the untouched file (with ranges).
+(geometry; noise reduction; Verstärken; white balance and exposure in linear light, tone curve, colour with foliage, sky, golden hour and split toning, vignette;
+texture, clarity, glow, sharpening, grain – `DevelopEngine`, the constants of ThixPhoto's engine), kept in the cache under a key of the content and the settings
+(the picture as it was stays under its own key). They are made right after the change and otherwise when they are first asked for. `original` is always the
+untouched file (with ranges).
+
+`develop` in a Media and the body of `PUT …/develop` (camelCase; every field is optional – what a client leaves out is 0, the crop 0, 0, 1, 1 – so a client that
+knows fewer tools keeps working; values out of range are brought back, sliders are rounded to whole numbers):
+
+| Field | Range | Sidecar |
+|---|---|---|
+| `exposure` | −5 … +5 (hundredths) | `crs:Exposure2012` |
+| `contrast`, `highlights`, `shadows`, `whites`, `blacks` | −100 … +100 | `crs:Contrast2012`, `crs:Highlights2012`, `crs:Shadows2012`, `crs:Whites2012`, `crs:Blacks2012` |
+| `temperature`, `tint`, `vibrance`, `saturation`, `clarity`, `dehaze`, `vignette` | −100 … +100 | `crs:IncrementalTemperature`, `crs:IncrementalTint`, `crs:Vibrance`, `crs:Saturation`, `crs:Clarity2012`, `crs:Dehaze`, `crs:PostCropVignetteAmount` |
+| `sharpness` | 0 … 150 | `crs:Sharpness` |
+| `grayscale` | bool | `crs:ConvertToGrayscale` |
+| `texture` (Struktur) | −100 … +100 | `crs:Texture` |
+| `grain` (Korn) | 0 … 100 | `crs:GrainAmount` |
+| `noiseReduction`, `colorNoiseReduction` (Rauschen, Farbrauschen) | 0 … 100 | `crs:LuminanceSmoothing`, `crs:ColorNoiseReduction` |
+| `shadowHue`, `highlightHue` (Farbstimmung) | 0 … 360 | `crs:SplitToningShadowHue`, `crs:SplitToningHighlightHue` |
+| `shadowSaturation`, `highlightSaturation` | 0 … 100 | `crs:SplitToningShadowSaturation`, `crs:SplitToningHighlightSaturation` |
+| `toningBalance` | −100 … +100 | `crs:SplitToningBalance` |
+| `enhance`, `sky`, `goldenHour`, `foliage`, `glow` (Verstärken, Himmel, Goldene Stunde, Laub, Leuchten: ThixPhoto's own) | 0 … 100 | `thixphoto:Enhance`, `thixphoto:Sky`, `thixphoto:GoldenHour`, `thixphoto:Foliage`, `thixphoto:Glow` |
+| `rotation` (0 … 3), `flipHorizontal`, `angle` (−45 … +45), `cropLeft`, `cropTop`, `cropRight`, `cropBottom` (0 … 1) | | `thixphoto:Rotation`, `thixphoto:FlipHorizontal`, `thixphoto:Angle`, `thixphoto:Crop*` |
+
+A value is written only when it is not its default; what cannot be negative is written without a sign (`crs:GrainAmount="30"`), the other sliders with one
+(`crs:Texture="-20"`), as Adobe does. The key of the developed pictures (`Media.DevelopHash`) takes the tools that came with ThixPhoto's Verstärken, Himmel,
+Farbstimmung … only when one of them is used, like ThixPhoto's stamp: photos developed before keep their key and their cached pictures.
 
 ## The change feed
 

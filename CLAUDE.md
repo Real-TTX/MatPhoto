@@ -35,8 +35,11 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German.
   `StorageRemoteTests` run against real SFTP/SMB/FTP/WebDAV servers when `MATPHOTO_TEST_STORAGES` is set (see the class).
   `AppApiTests`: every endpoint of the API for apps against its contract (MatPhoto in memory, answers read with the shapes and JSON options of ThixPhoto's
-  client), the sign-in of a device, 401/403/404, sidecars written and read by the scan, the trash, uploads, collections, the filter of the web.
-  `MarksTests`: the sidecar format (names of FORMAT.md, foreign properties kept, −1 = rejected, no DTD), the develop pipeline (turn, crop, straighten clockwise).
+  client), the sign-in of a device, 401/403/404, sidecars written and read by the scan, the trash, uploads, collections, the filter of the web, the new develop
+  tools (stored, another key; an older client without them keeps its key).
+  `MarksTests`: the sidecar format (names of FORMAT.md, foreign properties kept, −1 = rejected, no DTD, the new tools with Adobe's and ThixPhoto's names, unsigned
+  where Adobe writes no sign), the key of a development (one of before keeps it), the develop pipeline (turn, crop, straighten clockwise; every new tool in its
+  direction: golden hour, sky, foliage, glow, grain, noise reduction, texture, split toning, Verstärken; a flat photo stays flat to its edges).
 - **Run / test the app: always rebuild the container** (`./scripts/redeploy.ps1`, `-Clean` for empty volumes). CSS, JS and cshtml are baked into the image.
 - **Sample photos:** `dotnet run --project tools/SampleData -- sample-data` (48 files with EXIF dates, GPS, cameras, screenshots, a duplicate, a panorama, an inbox).
   The local compose mounts `./sample-data` as `/storage/sample` (Administration → Storages → New → Local folder `/storage/sample`). `sample-data/` is not committed.
@@ -72,7 +75,8 @@ src/MatPhoto
                              trash; by path for the apps), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar,
                              dismiss), MediaActions (trash, move), TrashService (recorded trash: list, restore, empty), MarkService (marks and development: sidecar first,
                              then the record; the scan's sync of sidecars), Marks (PhotoMarks, DevelopSettings, MarkFilter), XmpSidecar (FORMAT.md of ThixPhoto),
-                             DevelopEngine (ThixPhoto's develop pipeline on Magick pixels), DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads,
+                             DevelopEngine (ThixPhoto's develop pipeline on Magick pixels, with its constants: geometry, noise reduction, Verstärken, tone and colour
+                             with sky/foliage/golden hour/split toning, texture, clarity, glow, sharpening, grain), DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads,
                              Suggest, decisions), ActivityLog; the machinery: LibraryScanner (hosted: sync of the storages), MediaIndexer (hash, metadata, thumbnails;
                              large remote videos as head + tail), ImageRenderer (Magick.NET, dHash; a RAW is read by its format: the embedded camera JPEG turned by the EXIF orientation, LibRaw develops only when there is none), VideoTools (ffprobe/ffmpeg), MetadataReader (MetadataExtractor,
                              dates from names), GeoPlaces (offline towns), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),

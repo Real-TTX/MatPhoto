@@ -45,6 +45,34 @@ public sealed class AppApiTests : IAsyncLifetime
 
         public bool Grayscale { get; init; }
 
+        public double Enhance { get; init; }
+
+        public double Texture { get; init; }
+
+        public double Sky { get; init; }
+
+        public double GoldenHour { get; init; }
+
+        public double Foliage { get; init; }
+
+        public double Glow { get; init; }
+
+        public double ShadowHue { get; init; }
+
+        public double ShadowSaturation { get; init; }
+
+        public double HighlightHue { get; init; }
+
+        public double HighlightSaturation { get; init; }
+
+        public double ToningBalance { get; init; }
+
+        public double Grain { get; init; }
+
+        public double NoiseReduction { get; init; }
+
+        public double ColorNoiseReduction { get; init; }
+
         public int Rotation { get; init; }
 
         public bool FlipHorizontal { get; init; }
@@ -498,6 +526,60 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Null(reset.Develop);
         using var plain = new MagickImage(await api.GetByteArrayAsync($"libraries/{Library}/media/{photo.Id}/preview"));
         Assert.Equal((640u, 480u), (plain.Width, plain.Height));
+    }
+
+    [DbFact]
+    public async Task The_new_tools_are_stored_and_an_older_client_keeps_working()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "IMG_2047.JPG");
+        var id = long.Parse(photo.Id, System.Globalization.CultureInfo.InvariantCulture);
+        var file = Path.Combine(Photos, Summer, "IMG_2047.JPG.xmp");
+        async Task<(string ContentHash, string? DevelopHash)> KeysAsync()
+        {
+            var row = await WithDbAsync(db => db.Media.Where(m => m.Id == id).Select(m => new { m.ContentHash, m.DevelopHash }).FirstAsync());
+            return (row.ContentHash, row.DevelopHash);
+        }
+
+        // an older client knows no new tools: they are 0, the key of the developed pictures is the one of before
+        var older = await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("""{"exposure":0.3,"contrast":15}""")));
+        Assert.Equal(new Develop { Exposure = 0.3, Contrast = 15 }, older.Develop);
+        var (content, olderKey) = await KeysAsync();
+        Assert.Equal(MarksTests.KeyBefore(content, new DevelopSettings { Exposure = 0.3, Contrast = 15 }), olderKey);
+        Assert.DoesNotContain("GrainAmount", await File.ReadAllTextAsync(file), StringComparison.Ordinal);
+
+        // the new tools: in the sidecar with the names of Adobe and of ThixPhoto, back in the answer, another key
+        var develop = new Develop
+        {
+            Exposure = 0.3, Contrast = 15, Enhance = 50, Texture = -20, Sky = 60, GoldenHour = 40, Foliage = 30, Glow = 25, ShadowHue = 220, ShadowSaturation = 30,
+            HighlightHue = 45, HighlightSaturation = 20, ToningBalance = -10, Grain = 35, NoiseReduction = 40, ColorNoiseReduction = 25,
+        };
+        var developed = await ReadAsync<MediaDto>(await api.PutAsJsonAsync($"libraries/{Library}/media/{photo.Id}/develop", develop, Json));
+        Assert.Equal(develop, developed.Develop);
+        Assert.NotEqual(older.Version, developed.Version);
+        var sidecar = await File.ReadAllTextAsync(file);
+        foreach (var property in new[] { "crs:Texture=\"-20\"", "crs:GrainAmount=\"35\"", "crs:LuminanceSmoothing=\"40\"", "crs:ColorNoiseReduction=\"25\"",
+            "crs:SplitToningShadowHue=\"220\"", "crs:SplitToningShadowSaturation=\"30\"", "crs:SplitToningHighlightHue=\"45\"", "crs:SplitToningHighlightSaturation=\"20\"",
+            "crs:SplitToningBalance=\"-10\"", "thixphoto:Enhance=\"50\"", "thixphoto:Sky=\"60\"", "thixphoto:GoldenHour=\"40\"", "thixphoto:Foliage=\"30\"",
+            "thixphoto:Glow=\"25\"" })
+        {
+            Assert.Contains(property, sidecar, StringComparison.Ordinal);
+        }
+
+        var (_, newKey) = await KeysAsync();
+        Assert.NotNull(newKey);
+        Assert.NotEqual(olderKey, newKey);
+
+        // the server renders it with every tool (the shape stays) and the scan reads the same from the file
+        using (var preview = new MagickImage(await api.GetByteArrayAsync($"libraries/{Library}/media/{photo.Id}/preview")))
+        {
+            Assert.Equal((640u, 480u), (preview.Width, preview.Height));
+        }
+
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(1));
+        await ScanAsync();
+        Assert.Equal(develop, (await MediaAsync(api, "IMG_2047.JPG")).Develop);
+        Assert.Equal(newKey, (await KeysAsync()).DevelopHash);
     }
 
     [DbFact]
