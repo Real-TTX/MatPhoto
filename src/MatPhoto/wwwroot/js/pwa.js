@@ -32,7 +32,12 @@
     try {
       Object.keys(localStorage).filter(function (k) { return k.indexOf('md-') === 0; }).forEach(function (k) { localStorage.removeItem(k); });
     } catch (err) { /* private mode */ }
-    if (window.caches) { caches.delete('mp-pages'); caches.delete('mp-thumbs'); }
+    // every cache of pages and pictures, whatever its name (a renamed cache must not outlive the sign-out)
+    if (window.caches) {
+      caches.keys().then(function (keys) {
+        keys.filter(function (k) { return k === 'mp-pages' || k.indexOf('mp-thumbs') === 0; }).forEach(function (k) { caches.delete(k); });
+      });
+    }
     if (navigator.serviceWorker && navigator.serviceWorker.controller) { navigator.serviceWorker.controller.postMessage('md-clear'); }
   });
 })();
