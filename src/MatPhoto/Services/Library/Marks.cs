@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -157,10 +158,25 @@ public sealed record DevelopSettings
 
     /// <summary>
     /// Lightroom's colour noise reduction of raw data: Lightroom and Camera Raw write <c>crs:ColorNoiseReduction="25"</c> into the sidecar of every RAW they saw.
+    /// It is the zero line of <see cref="ColorNoiseReduction"/>: 0 to 25 draw nothing, above it the amount grows to the full one at 100.
     /// </summary>
     public const double AdobeRawColorNoiseReduction = 25;
 
+    /// <summary>At most so many names in a change of the development (<see cref="Merge"/>; the development has about 40): a body with more is refused.</summary>
+    public const int MaxChangeFields = 200;
+
+    /// <summary>
+    /// The engine draws the noise reduction, the grain and the foliage otherwise than when the new tools came (radii by the long edge of the photo with
+    /// Lightroom's 25 as the zero of the colour noise, cells of 1/1600 of the long edge, foliage fading out at yellow): the key of a development that uses one of
+    /// them carries this, so its cached pictures are made again; every other key stays.
+    /// </summary>
+    private const string EngineRevision = "engine-2";
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { NumberHandling = JsonNumberHandling.AllowReadingFromString };
+
+    /// <summary>The names of the fields on the wire (<c>exposure</c>, <c>colorNoiseReduction</c> …), found in any case.</summary>
+    private static readonly FrozenSet<string> FieldNames =
+        JsonSerializer.SerializeToNode(Default, Json)!.AsObject().Select(property => property.Key).ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Exposure in stops, −5 to +5.</summary>
     public double Exposure { get; init; }
@@ -234,7 +250,7 @@ public sealed record DevelopSettings
     /// <summary>Rauschen entfernen: the noise of the brightness, 0 to 100 (<c>crs:LuminanceSmoothing</c>).</summary>
     public double NoiseReduction { get; init; }
 
-    /// <summary>Farbrauschen entfernen, 0 to 100 (<c>crs:ColorNoiseReduction</c>).</summary>
+    /// <summary>Farbrauschen entfernen, 0 to 100 (<c>crs:ColorNoiseReduction</c>); drawn only above <see cref="AdobeRawColorNoiseReduction"/>.</summary>
     public double ColorNoiseReduction { get; init; }
 
     /// <summary>Quarter turns to the right (0 to 3).</summary>
@@ -351,21 +367,42 @@ public sealed record DevelopSettings
 
     /// <summary>
     /// A change of the development as an app sends it (the body of <c>PUT …/develop</c>) put on <paramref name="current"/>: only the fields it names change (their
-    /// names in any case; a null is left out), every other one keeps its value – a client that knows fewer tools never erases the others. Not clamped yet. A
-    /// value of the wrong kind is a <see cref="JsonException"/>.
+    /// names in any case; a null is left out, so is a name the development does not have), every other one keeps its value – a client that knows fewer tools
+    /// never erases the others. Not clamped yet. A <see cref="JsonException"/> (with the <see cref="JsonException.Path"/> of the field it is about) when the change
+    /// is no object, has more than <see cref="MaxChangeFields"/> names, names a field twice (in any case) or has a value of the wrong kind. Linear in the size of
+    /// the change.
     /// </summary>
-    public static DevelopSettings Merge(DevelopSettings current, JsonObject change)
+    public static DevelopSettings Merge(DevelopSettings current, JsonElement change)
     {
-        var merged = JsonSerializer.SerializeToNode(current, Json)!.AsObject();
-        foreach (var (name, value) in change)
+        if (change.ValueKind != JsonValueKind.Object)
         {
-            if (value is null)
+            throw new JsonException("A change of the development is a JSON object.");
+        }
+
+        var merged = JsonSerializer.SerializeToNode(current, Json)!.AsObject();
+        var named = new HashSet<string>(StringComparer.Ordinal);
+        var count = 0;
+        foreach (var property in change.EnumerateObject())
+        {
+            if (++count > MaxChangeFields)
             {
-                continue;
+                throw new JsonException($"A change of the development has at most {MaxChangeFields} names.");
             }
 
-            var known = merged.Select(property => property.Key).FirstOrDefault(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase));
-            merged[known ?? name] = value.DeepClone();
+            if (!FieldNames.TryGetValue(property.Name, out var name))
+            {
+                continue; // a field the development does not have (of another program, of a newer client)
+            }
+
+            if (!named.Add(name))
+            {
+                throw new JsonException($"The field {name} is named twice.", "$." + name, null, null);
+            }
+
+            if (property.Value.ValueKind != JsonValueKind.Null)
+            {
+                merged[name] = JsonNode.Parse(property.Value.GetRawText());
+            }
         }
 
         return merged.Deserialize<DevelopSettings>(Json) ?? current;
@@ -374,8 +411,9 @@ public sealed record DevelopSettings
     /// <summary>
     /// The key of the developed thumbnails of a photo in the cache: a hash of its content and of the settings (null when nothing is developed). The tools that came
     /// later (Verstärken, Struktur, Himmel, Farbstimmung, Korn, Rauschen …) are part of it only when one of them is used, like ThixPhoto's stamp: the keys – and the
-    /// cached pictures – of photos developed before stay as they were. A colour noise reduction of <see cref="AdobeRawColorNoiseReduction"/> alone does not count
-    /// (Lightroom's RAWs keep the key they had before MatPhoto read it; it is still developed).
+    /// cached pictures – of photos developed before stay as they were. A colour noise reduction counts only above <see cref="AdobeRawColorNoiseReduction"/> (0 to
+    /// 25 draw the same: Lightroom's RAWs keep the key they had before MatPhoto read it); one that uses a tool the engine draws otherwise now carries
+    /// <see cref="EngineRevision"/>.
     /// </summary>
     public string? CacheKey(string contentHash)
     {
@@ -386,11 +424,15 @@ public sealed record DevelopSettings
 
         List<object> values = ["develop-1", contentHash, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Vibrance, Saturation,
             Clarity, Dehaze, Sharpness, Vignette, Grayscale, Rotation, FlipHorizontal, Angle, CropLeft, CropTop, CropRight, CropBottom];
-        var colourNoise = ColorNoiseReduction == AdobeRawColorNoiseReduction ? 0 : ColorNoiseReduction;
+        var colourNoise = ColorNoiseReduction > AdobeRawColorNoiseReduction ? ColorNoiseReduction : 0;
         if ((this with { ColorNoiseReduction = colourNoise }).HasCreativeTone || ShadowHue != 0 || HighlightHue != 0 || ToningBalance != 0)
         {
             values.AddRange([Enhance, Texture, Sky, GoldenHour, Foliage, Glow, ShadowHue, ShadowSaturation, HighlightHue, HighlightSaturation, ToningBalance, Grain,
-                NoiseReduction, ColorNoiseReduction]);
+                NoiseReduction, colourNoise]);
+            if (NoiseReduction != 0 || colourNoise != 0 || Grain != 0 || Foliage != 0)
+            {
+                values.Add(EngineRevision);
+            }
         }
 
         var text = string.Join('|', values.Select(v => Convert.ToString(v, CultureInfo.InvariantCulture)));

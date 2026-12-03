@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using MatPhoto.Data;
 using MatPhoto.Localization;
@@ -133,7 +132,7 @@ public static class AppApiEndpoints
         lib.MapPut("{lib}/media/{id}/develop", async (string lib, string id, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections, DevelopRenderer renderer) =>
         {
             // a change: what the body leaves out keeps the value the sidecar has (a client that knows fewer tools erases none)
-            var (change, error) = await BodyAsync<JsonObject>(http);
+            var (change, error) = await BodyAsync<JsonElement>(http);
             if (error is not null)
             {
                 return error;
@@ -141,14 +140,15 @@ public static class AppApiEndpoints
 
             try
             {
-                DevelopSettings.Merge(DevelopSettings.Default, change!);
+                DevelopSettings.Merge(DevelopSettings.Default, change);
             }
-            catch (JsonException)
+            catch (JsonException ex)
             {
-                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"));
+                // no object, far too many names, a field named twice or a value of the wrong kind
+                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"), FieldOf(ex));
             }
 
-            return await ChangeMediaAsync(lib, id, http, db, me, connections, null, current => DevelopSettings.Merge(current, change!).Clamped(), renderer);
+            return await ChangeMediaAsync(lib, id, http, db, me, connections, null, current => DevelopSettings.Merge(current, change).Clamped(), renderer);
         });
 
         // ---- albums --------------------------------------------------------------------------------------------------------------------------
@@ -488,18 +488,21 @@ public static class AppApiEndpoints
 
     /// <summary>Reads the JSON of a request; an empty, broken or not-JSON body answers 400 with a message.</summary>
     private static async Task<(T? Value, IResult? Error)> BodyAsync<T>(HttpContext http)
-        where T : class
     {
         try
         {
             var value = await http.Request.ReadFromJsonAsync<T>(Json, http.RequestAborted);
-            return value is null ? (null, Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"))) : (value, null);
+            return value is null ? (default, Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"))) : (value, null);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
         {
-            return (null, Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body")));
+            return (default, Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body")));
         }
     }
+
+    /// <summary>The field of a body a <see cref="JsonException"/> is about (its path <c>$.sky</c>: <c>sky</c>), else null.</summary>
+    private static string? FieldOf(JsonException ex) =>
+        ex.Path is { Length: > 2 } path && path.StartsWith("$.", StringComparison.Ordinal) ? path[2..].Split(['.', '['])[0] : null;
 
     /// <summary>The address of MatPhoto the person opens (the public address of the administration, else the one of the request).</summary>
     private static async Task<string> BaseUrlAsync(HttpContext http, AppDbContext db)

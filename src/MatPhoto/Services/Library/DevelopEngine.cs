@@ -18,11 +18,12 @@ public static class DevelopEngine
 
     /// <summary>
     /// The long edge the radii of the noise reduction are made for (a 12-megapixel photo): a render of another size gets radii in proportion, so a thumbnail,
-    /// the preview, the full size and a download are smoothed alike.
+    /// the preview, the full size and a download are smoothed alike. It is the long edge of the whole picture of that render (before it is turned and cropped): the
+    /// noise has the size of the pixels of the photo, however much of it a crop keeps.
     /// </summary>
     private const float NoiseEdge = 4000f;
 
-    /// <summary>The grain has cells of 1/<see cref="GrainCells"/> of the long edge: the same grain at every size.</summary>
+    /// <summary>The grain has cells of 1/<see cref="GrainCells"/> of the long edge of what is shown (after the crop): the same grain at every size.</summary>
     private const float GrainCells = 1600f;
 
     /// <summary>Below this sigma a blur changes no pixel visibly (its neighbours weigh less than 0.4 %).</summary>
@@ -40,6 +41,7 @@ public static class DevelopEngine
     /// </summary>
     public static MagickImage Develop(MagickImage image, DevelopSettings settings)
     {
+        var sourceLongEdge = (int)Math.Max(image.Width, image.Height);
         ApplyGeometry(image, settings);
         if (!settings.HasTone)
         {
@@ -55,17 +57,26 @@ public static class DevelopEngine
         }
 
         image.Dispose();
-        Develop(pixels, width, height, settings);
+        Develop(pixels, width, height, settings, sourceLongEdge);
         return new MagickImage(pixels, new PixelReadSettings((uint)width, (uint)height, StorageType.Char, PixelMapping.RGB));
     }
 
-    /// <summary>Everything after the geometry, on RGB bytes in place: noise reduction, Verstärken, the tone and colour, texture, clarity, glow, sharpening, grain.</summary>
-    public static void Develop(byte[] pixels, int width, int height, DevelopSettings settings)
+    /// <summary>Everything after the geometry, on RGB bytes in place, of pixels that are the whole picture (nothing cropped).</summary>
+    public static void Develop(byte[] pixels, int width, int height, DevelopSettings settings) => Develop(pixels, width, height, settings, Math.Max(width, height));
+
+    /// <summary>
+    /// Everything after the geometry, on RGB bytes in place: noise reduction, Verstärken, the tone and colour, texture, clarity, glow, sharpening, grain.
+    /// <paramref name="sourceLongEdge"/> is the long edge of the picture before it was turned and cropped (the radii of the noise reduction follow it).
+    /// </summary>
+    public static void Develop(byte[] pixels, int width, int height, DevelopSettings settings, int sourceLongEdge)
     {
         var longEdge = Math.Max(width, height);
-        if (settings.NoiseReduction > 0.5 || settings.ColorNoiseReduction > 0.5)
+
+        // Lightroom's colour noise reduction of a RAW (25, in the sidecar of every RAW it saw) is the zero line: up to it nothing, at 100 the full amount
+        var colourNoise = Math.Max(0, settings.ColorNoiseReduction - DevelopSettings.AdobeRawColorNoiseReduction) / (100 - DevelopSettings.AdobeRawColorNoiseReduction);
+        if (settings.NoiseReduction > 0.5 || colourNoise > 0)
         {
-            ApplyNoiseReduction(pixels, width, height, settings.NoiseReduction / 100.0, settings.ColorNoiseReduction / 100.0, longEdge / NoiseEdge);
+            ApplyNoiseReduction(pixels, width, height, settings.NoiseReduction / 100.0, colourNoise, sourceLongEdge / NoiseEdge);
         }
 
         var tone = settings.Enhance > 0.5 ? Enhanced(settings, Analyze(pixels, width, height)) : settings;
@@ -222,7 +233,8 @@ public static class DevelopEngine
 
     /// <summary>
     /// Rauschen entfernen: brightness noise smoothed where the photo has no edge, colour noise taken from a wide blur (the brightness stays). The radii are
-    /// 0.6 to 2 and 2 to 8 pixels times <paramref name="scale"/> (the long edge of the render / <see cref="NoiseEdge"/>).
+    /// 0.6 to 2 and 2 to 8 pixels times <paramref name="scale"/> (the long edge of the whole picture of the render / <see cref="NoiseEdge"/>);
+    /// <paramref name="luminance"/> and <paramref name="colour"/> are the amounts, 0 to 1.
     /// </summary>
     public static void ApplyNoiseReduction(byte[] pixels, int width, int height, double luminance, double colour, double scale)
     {

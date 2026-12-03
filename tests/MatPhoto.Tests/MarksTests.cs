@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using ImageMagick;
 using ImageMagick.Drawing;
 using MatPhoto.Data;
@@ -210,13 +209,36 @@ public sealed class MarksTests
     };
 
     /// <summary>The key of the developed thumbnails as MatPhoto made it before the new tools (the code of then): a development of then must keep it.</summary>
-    internal static string KeyBefore(string contentHash, DevelopSettings d)
+    internal static string KeyBefore(string contentHash, DevelopSettings d) => Key(BasicValues(contentHash, d));
+
+    /// <summary>
+    /// The key as MatPhoto made it when the new tools came (9b25815, before the engine drew noise reduction, grain and foliage otherwise): a development without
+    /// those three keeps it.
+    /// </summary>
+    internal static string KeyOfTheFirstTools(string contentHash, DevelopSettings d)
     {
-        object[] values = ["develop-1", contentHash, d.Exposure, d.Contrast, d.Highlights, d.Shadows, d.Whites, d.Blacks, d.Temperature, d.Tint, d.Vibrance, d.Saturation,
+        var values = BasicValues(contentHash, d);
+        if (d.HasCreativeTone || d.ShadowHue != 0 || d.HighlightHue != 0 || d.ToningBalance != 0)
+        {
+            values.AddRange([d.Enhance, d.Texture, d.Sky, d.GoldenHour, d.Foliage, d.Glow, d.ShadowHue, d.ShadowSaturation, d.HighlightHue, d.HighlightSaturation,
+                d.ToningBalance, d.Grain, d.NoiseReduction, d.ColorNoiseReduction]);
+        }
+
+        return Key(values);
+    }
+
+    private static List<object> BasicValues(string contentHash, DevelopSettings d) =>
+        ["develop-1", contentHash, d.Exposure, d.Contrast, d.Highlights, d.Shadows, d.Whites, d.Blacks, d.Temperature, d.Tint, d.Vibrance, d.Saturation,
             d.Clarity, d.Dehaze, d.Sharpness, d.Vignette, d.Grayscale, d.Rotation, d.FlipHorizontal, d.Angle, d.CropLeft, d.CropTop, d.CropRight, d.CropBottom];
+
+    private static string Key(IEnumerable<object> values)
+    {
         var text = string.Join('|', values.Select(v => Convert.ToString(v, CultureInfo.InvariantCulture)));
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     }
+
+    /// <summary>A body of <c>PUT …/develop</c> as the endpoint reads it.</summary>
+    private static JsonElement Change(string json) => JsonSerializer.Deserialize<JsonElement>(json);
 
     [Fact]
     public void The_new_tools_carry_the_names_of_Adobe_and_ThixPhoto_in_the_sidecar()
@@ -302,7 +324,7 @@ public sealed class MarksTests
             body with { Enhance = 40 }, body with { Texture = -10 }, body with { Sky = 30 }, body with { GoldenHour = 30 }, body with { Foliage = 30 },
             body with { Glow = 30 }, body with { ShadowHue = 200 }, body with { ShadowSaturation = 20 }, body with { HighlightHue = 40 },
             body with { HighlightSaturation = 20 }, body with { ToningBalance = 10 }, body with { Grain = 20 }, body with { NoiseReduction = 20 },
-            body with { ColorNoiseReduction = 20 },
+            body with { ColorNoiseReduction = 40 },
         ];
         var keys = new HashSet<string>(StringComparer.Ordinal) { body.CacheKey(hash)! };
         foreach (var settings in changed)
@@ -341,9 +363,10 @@ public sealed class MarksTests
     }
 
     [Fact]
-    public void Lightrooms_colour_noise_reduction_of_a_raw_keeps_its_key_and_is_still_developed()
+    public void Lightrooms_colour_noise_reduction_of_a_raw_is_the_zero_line()
     {
-        // Lightroom writes crs:ColorNoiseReduction="25" into the sidecar of every RAW: read again by the new reader, the photo keeps the key of before
+        // Lightroom writes crs:ColorNoiseReduction="25" into the sidecar of every RAW: read again by the new reader, the photo keeps the key of before; 0 to 25
+        // draw nothing and have one key (with the other tools too), above it the amount grows to the full one at 100
         const string raw = """
             <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
             <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.35" crs:Sharpness="40"
@@ -354,20 +377,63 @@ public sealed class MarksTests
         Assert.Equal(DevelopSettings.AdobeRawColorNoiseReduction, develop.ColorNoiseReduction);
         var before = develop with { ColorNoiseReduction = 0 };
         Assert.Equal(KeyBefore(hash, before), develop.CacheKey(hash));
-        Assert.Equal(before.CacheKey(hash), develop.CacheKey(hash));
-        Assert.NotEqual(develop.CacheKey(hash), (develop with { ColorNoiseReduction = 30 }).CacheKey(hash));
-        Assert.NotEqual((develop with { Grain = 10 }).CacheKey(hash), (before with { Grain = 10 }).CacheKey(hash));
+        foreach (var amount in new[] { 0, 10, 25 })
+        {
+            Assert.Equal(before.CacheKey(hash), (develop with { ColorNoiseReduction = amount }).CacheKey(hash));
+            Assert.Equal((before with { Texture = 20 }).CacheKey(hash), (before with { Texture = 20, ColorNoiseReduction = amount }).CacheKey(hash));
+            Assert.Equal((before with { Grain = 10 }).CacheKey(hash), (before with { Grain = 10, ColorNoiseReduction = amount }).CacheKey(hash));
+        }
 
-        // alone it is a development too (with the key of the basic panel), and it is applied (big enough for its radius, which scales with the picture)
-        var alone = new DevelopSettings { ColorNoiseReduction = 25 };
-        Assert.Equal(KeyBefore(hash, DevelopSettings.Default), alone.CacheKey(hash));
+        Assert.NotEqual(develop.CacheKey(hash), (develop with { ColorNoiseReduction = 26 }).CacheKey(hash));
+        Assert.NotEqual((develop with { ColorNoiseReduction = 26 }).CacheKey(hash), (develop with { ColorNoiseReduction = 30 }).CacheKey(hash));
+
+        // alone it is a development (with the key of the basic panel) that draws nothing
+        Assert.Equal(KeyBefore(hash, DevelopSettings.Default), new DevelopSettings { ColorNoiseReduction = 25 }.CacheKey(hash));
         var random = new Random(11);
         var noisy = Fill(800, 600, (_, _) => (128 + random.Next(-20, 21), 128 + random.Next(-20, 21), 128 + random.Next(-20, 21)));
-        var reduced = (byte[])noisy.Clone();
-        var sharpened = (byte[])noisy.Clone();
-        DevelopEngine.Develop(reduced, 800, 600, develop);
-        DevelopEngine.Develop(sharpened, 800, 600, before);
-        Assert.NotEqual(reduced, sharpened);
+        byte[] Developed(double colourNoise)
+        {
+            var pixels = (byte[])noisy.Clone();
+            DevelopEngine.Develop(pixels, 800, 600, before with { ColorNoiseReduction = colourNoise });
+            return pixels;
+        }
+
+        var none = Developed(0);
+        Assert.Equal(none, Developed(10));
+        Assert.Equal(none, Developed(25));
+        Assert.NotEqual(none, Developed(40));
+
+        // 62.5 is half of the full amount: (62.5 − 25) / 75
+        var half = (byte[])noisy.Clone();
+        DevelopEngine.ApplyNoiseReduction(half, 800, 600, 0, 0.5, 800 / 4000f);
+        DevelopEngine.Develop(half, 800, 600, before);
+        Assert.Equal(half, Developed(62.5));
+    }
+
+    [Fact]
+    public void A_development_with_noise_reduction_grain_or_foliage_gets_a_new_key_and_the_others_keep_theirs()
+    {
+        // the engine draws these three otherwise than when the new tools came: the pictures cached then are made again, every other one stays
+        var hash = new string('e', 64);
+        var creative = new DevelopSettings { Exposure = 0.3, Enhance = 50, Texture = 20, Sky = 40, GoldenHour = 30, Glow = 25, ShadowHue = 220, ShadowSaturation = 30 };
+        Assert.Equal(KeyOfTheFirstTools(hash, creative), creative.CacheKey(hash));
+        Assert.Equal(KeyOfTheFirstTools(hash, creative with { HighlightHue = 40 }), (creative with { HighlightHue = 40 }).CacheKey(hash));
+        Assert.Equal(KeyBefore(hash, new DevelopSettings { Exposure = 0.3, Clarity = 20 }), new DevelopSettings { Exposure = 0.3, Clarity = 20 }.CacheKey(hash));
+
+        DevelopSettings[] redrawn =
+        [
+            creative with { Grain = 20 }, creative with { Foliage = 30 }, creative with { NoiseReduction = 40 }, creative with { ColorNoiseReduction = 60 },
+            new DevelopSettings { Grain = 20 }, new DevelopSettings { Exposure = 0.3, Foliage = 30 }, new DevelopSettings { NoiseReduction = 10, Rotation = 1 },
+            new DevelopSettings { ColorNoiseReduction = 100 },
+        ];
+        foreach (var settings in redrawn)
+        {
+            Assert.NotEqual(KeyOfTheFirstTools(hash, settings), settings.CacheKey(hash));
+        }
+
+        // still a key of its own for every value
+        Assert.NotEqual((creative with { Grain = 20 }).CacheKey(hash), (creative with { Grain = 21 }).CacheKey(hash));
+        Assert.NotEqual((creative with { Foliage = 30 }).CacheKey(hash), (creative with { Grain = 30 }).CacheKey(hash));
     }
 
     [Fact]
@@ -390,19 +456,20 @@ public sealed class MarksTests
     {
         // what an older client sends (it knows no new tools): only its fields change, the sky, the glow, the texture … stay
         var current = Creative with { Contrast = 10, Rotation = 1, CropRight = 0.8 };
-        var older = JsonNode.Parse("""{"exposure":0.5,"contrast":15,"vibrance":0,"rotation":1,"cropLeft":0,"cropRight":0.8}""")!.AsObject();
+        var older = Change("""{"exposure":0.5,"contrast":15,"vibrance":0,"rotation":1,"cropLeft":0,"cropRight":0.8}""");
         var merged = DevelopSettings.Merge(current, older);
         Assert.Equal(current with { Exposure = 0.5, Contrast = 15, Vibrance = 0 }, merged);
 
         // a photo without a development starts from 0 and the whole photo; names in any case; a null is left out; nothing is no change
-        Assert.Equal(new DevelopSettings { Exposure = 0.3, Sky = 40 },
-            DevelopSettings.Merge(DevelopSettings.Default, JsonNode.Parse("""{"Exposure":0.3,"SKY":40,"glow":null}""")!.AsObject()));
-        Assert.Equal(current, DevelopSettings.Merge(current, new JsonObject()));
-        Assert.Equal(current with { Glow = 0 }, DevelopSettings.Merge(current, JsonNode.Parse("""{"glow":0}""")!.AsObject()));
+        Assert.Equal(new DevelopSettings { Exposure = 0.3, Sky = 40 }, DevelopSettings.Merge(DevelopSettings.Default, Change("""{"Exposure":0.3,"SKY":40,"glow":null}""")));
+        Assert.Equal(current, DevelopSettings.Merge(current, Change("{}")));
+        Assert.Equal(current with { Glow = 0 }, DevelopSettings.Merge(current, Change("""{"glow":0}""")));
 
-        // a value of the wrong kind is refused
-        Assert.Throws<JsonException>(() => DevelopSettings.Merge(current, JsonNode.Parse("""{"sky":"viel"}""")!.AsObject()));
-        Assert.Throws<JsonException>(() => DevelopSettings.Merge(current, JsonNode.Parse("""{"grayscale":{"on":true}}""")!.AsObject()));
+        // a value of the wrong kind is refused (with the field), so is a body that is no object
+        Assert.Equal("$.sky", Assert.Throws<JsonException>(() => DevelopSettings.Merge(current, Change("""{"sky":"viel"}"""))).Path);
+        Assert.Throws<JsonException>(() => DevelopSettings.Merge(current, Change("""{"grayscale":{"on":true}}""")));
+        Assert.Throws<JsonException>(() => DevelopSettings.Merge(current, Change("[1,2]")));
+        Assert.Throws<JsonException>(() => DevelopSettings.Merge(current, Change("null")));
 
         // Lightroom's texture and grain in the sidecar stay when an older client changes the exposure
         const string lightroom = """
@@ -411,10 +478,30 @@ public sealed class MarksTests
             </rdf:RDF></x:xmpmeta>
             """;
         var file = XmpSidecar.Read(lightroom)!.Develop;
-        var written = XmpSidecar.Write(lightroom, PhotoMarks.Empty, MarkService.Stored(DevelopSettings.Merge(file, JsonNode.Parse("""{"exposure":0.5,"contrast":0}""")!.AsObject())));
+        var written = XmpSidecar.Write(lightroom, PhotoMarks.Empty, MarkService.Stored(DevelopSettings.Merge(file, Change("""{"exposure":0.5,"contrast":0}"""))));
         Assert.Contains("crs:Texture=\"+30\"", written, StringComparison.Ordinal);
         Assert.Contains("crs:GrainAmount=\"20\"", written, StringComparison.Ordinal);
         Assert.Contains("crs:Exposure2012=\"+0.50\"", written, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_change_names_each_field_once_and_far_too_many_names_are_refused_at_once()
+    {
+        // a field twice – in another case or the same – is refused with its name (it threw an ArgumentException: a 500 of the API)
+        Assert.Equal("$.exposure", Assert.Throws<JsonException>(() => DevelopSettings.Merge(DevelopSettings.Default, Change("""{"exposure":0.5,"Exposure":0.7}"""))).Path);
+        Assert.Equal("$.sky", Assert.Throws<JsonException>(() => DevelopSettings.Merge(DevelopSettings.Default, Change("""{"sky":10,"glow":5,"sky":20}"""))).Path);
+        Assert.Equal("$.glow", Assert.Throws<JsonException>(() => DevelopSettings.Merge(DevelopSettings.Default, Change("""{"glow":null,"GLOW":5}"""))).Path);
+
+        // names the development does not have are left out, as many as the limit has room for
+        static string Names(int count, string last) => "{" + string.Join(',', Enumerable.Range(0, count).Select(i => $"\"k{i}\":{i}")) + "," + last + "}";
+        Assert.Equal(new DevelopSettings { Glow = 30 }, DevelopSettings.Merge(DevelopSettings.Default, Change(Names(DevelopSettings.MaxChangeFields - 1, "\"glow\":30"))));
+        Assert.Throws<JsonException>(() => DevelopSettings.Merge(DevelopSettings.Default, Change(Names(DevelopSettings.MaxChangeFields, "\"glow\":30"))));
+
+        // a body of 100 000 names is refused at once (each was compared with every one before it: minutes of the server's time for one request)
+        var huge = Change(Names(100_000, "\"glow\":30"));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Throws<JsonException>(() => DevelopSettings.Merge(DevelopSettings.Default, huge));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(2), clock.Elapsed.ToString());
     }
 
     [Fact]
@@ -688,6 +775,49 @@ public sealed class MarksTests
         var before = (byte[])line.Clone();
         DevelopEngine.ApplyNoiseReduction(line, width, height, 0.8, 0.8, 120 / 4000f);
         Assert.Equal(before, line);
+    }
+
+    private static MagickImage Image(byte[] pixels, int width, int height) =>
+        new(pixels, new PixelReadSettings((uint)width, (uint)height, StorageType.Char, PixelMapping.RGB));
+
+    /// <summary>The RGB bytes of a picture, which is disposed.</summary>
+    private static byte[] Bytes(MagickImage image)
+    {
+        using (image)
+        {
+            using var pixels = image.GetPixelsUnsafe();
+            return pixels.ToByteArray(PixelMapping.RGB)!;
+        }
+    }
+
+    [Fact]
+    public void The_noise_reduction_follows_the_whole_picture_and_the_grain_the_part_that_is_shown()
+    {
+        // a crop keeps the noise as large as it was: the radii follow the long edge of the picture before it was cropped (2000 px), not of the part (1000 px) –
+        // away from the edges of the crop (where the blur repeats the outermost pixels) the part is the part of the whole
+        const int width = 2000, height = 1000;
+        var random = new Random(5);
+        var noisy = Fill(width, height, (_, _) => (128 + random.Next(-15, 16), 128 + random.Next(-15, 16), 128 + random.Next(-15, 16)));
+        var smoothing = new DevelopSettings { NoiseReduction = 80, ColorNoiseReduction = 55 };
+        var part = DevelopEngine.Develop(Image(noisy, width, height), smoothing with { CropLeft = 0.25, CropTop = 0.25, CropRight = 0.75, CropBottom = 0.75 });
+        Assert.Equal((1000u, 500u), (part.Width, part.Height));
+        var cropped = Bytes(part);
+        var whole = Bytes(DevelopEngine.Develop(Image(noisy, width, height), smoothing));
+        Assert.NotEqual(noisy, whole);
+        for (var y = 20; y < 480; y += 3)
+        {
+            for (var x = 20; x < 980; x += 3)
+            {
+                Assert.Equal(Pixel(whole, width, 500 + x, 250 + y), Pixel(cropped, 1000, x, y));
+            }
+        }
+
+        // the grain has cells of 1/1600 of what is shown: the left half of 3200 px is grained like a photo of 1600 px
+        var grey = Fill(3200, 320, (_, _) => (128, 128, 128));
+        var half = Bytes(DevelopEngine.Develop(Image(grey, 3200, 320), new DevelopSettings { Grain = 60, CropRight = 0.5 }));
+        var small = Fill(1600, 320, (_, _) => (128, 128, 128));
+        DevelopEngine.Develop(small, 1600, 320, new DevelopSettings { Grain = 60 });
+        Assert.Equal(small, half);
     }
 
     [Fact]

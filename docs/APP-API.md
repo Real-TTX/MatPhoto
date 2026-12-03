@@ -38,7 +38,8 @@ of the photo keeps a copy for queries; **the file is the truth**: every scan rea
 library on the same NAS (or by Lightroom) appear in MatPhoto. A sidecar moves with its photo (another album, the trash and back). A record remembers the version
 of the reader that read its sidecar (`Media.SidecarReader`); when MatPhoto learns to read more properties (`XmpSidecar.ReaderVersion`), the next scan reads every
 sidecar once more, changed or not (version 2: Lightroom's texture, grain, noise reduction and split toning of files read before), and what reads differently
-comes through the change feed.
+comes through the change feed. That scan does not wait for the interval of the library: the first look of the scanner after the start (15 s) scans every library
+with such a sidecar, also one that is scanned only by hand.
 
 Setting marks writes into the storage, so it needs the role Editor; everybody who sees a photo sees its marks. `PUT …/marks` changes only the marks: the
 development stays as the sidecar has it, and the answer shows it (ThixPhoto sends `develop` only when its development differs from that one).
@@ -53,7 +54,9 @@ untouched file (with ranges).
 
 `develop` in a Media and the body of `PUT …/develop` (camelCase; every field is optional – what a client leaves out (or sends as `null`) keeps the value the
 sidecar has, a photo without a development starts from 0 and the crop 0, 0, 1, 1 – so a client that knows fewer tools keeps working and erases none of the
-others; values out of range are brought back, sliders are rounded to whole numbers, the straightening and the crop to five decimals, as ThixPhoto keeps them):
+others; values out of range are brought back, sliders are rounded to whole numbers, the straightening and the crop to five decimals, as ThixPhoto keeps them;
+names the development does not have are left out; a body that is no object, has more than 200 names, names a field twice (in any case: `exposure` and
+`Exposure`) or has a value of the wrong kind is **400** with the field):
 
 | Field | Range | Sidecar |
 |---|---|---|
@@ -73,9 +76,14 @@ others; values out of range are brought back, sliders are rounded to whole numbe
 
 A value is written only when it is not its default; what cannot be negative is written without a sign (`crs:GrainAmount="30"`), the other sliders with one
 (`crs:Texture="-20"`), as Adobe does. The key of the developed pictures (`Media.DevelopHash`) takes the tools that came with ThixPhoto's Verstärken, Himmel,
-Farbstimmung … only when one of them is used, like ThixPhoto's stamp: photos developed before keep their key and their cached pictures. A colour noise reduction
-of 25 alone (what Lightroom writes into the sidecar of every RAW) does not count either; it is still developed. The radii of the noise reduction and the cells of
-the grain follow the long edge of the picture (made for 4000 and 1600 px), so a thumbnail looks like the full size made smaller.
+Farbstimmung … only when one of them is used, like ThixPhoto's stamp: photos developed before keep their key and their cached pictures.
+
+The engine draws as ThixPhoto's: Lightroom's colour noise reduction of 25 (what it writes into the sidecar of every RAW) is the zero line – 0 to 25 draw nothing
+and count nothing in the key, above it the amount is (value − 25) / 75. The radii of the noise reduction follow the long edge of the whole picture of the render
+before it is turned and cropped (made for 4000 px: the noise is as large as the pixels of the photo, however much a crop keeps), the cells of the grain the long
+edge of the part that is shown (1/1600 of it), so a thumbnail looks like the full size made smaller. A development with noise reduction, grain or foliage, which
+the engine draws otherwise than when the new tools came, has a key with the revision of the engine: its cached pictures are made again (the record gets the key
+when the scan reads its sidecar again), every other key stays.
 
 ## The change feed
 

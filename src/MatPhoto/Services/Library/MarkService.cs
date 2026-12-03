@@ -187,6 +187,13 @@ public static class MarkService
     }
 
     /// <summary>
+    /// The storages with a photo whose sidecar an older reader read (<see cref="XmpSidecar.ReaderVersion"/>: one that knew fewer properties) – their next scan
+    /// reads those sidecars again (<see cref="SyncAsync"/>).
+    /// </summary>
+    public static Task<List<long>> OutdatedAsync(AppDbContext db, CancellationToken ct) =>
+        db.Media.Where(m => m.SidecarSize != null && m.SidecarReader < XmpSidecar.ReaderVersion).Select(m => m.StorageId).Distinct().ToListAsync(ct);
+
+    /// <summary>
     /// The part of a scan for the sidecars: every photo whose sidecar is new, changed or gone – or was read by an older reader (<see cref="XmpSidecar.ReaderVersion"/>:
     /// one that knew fewer properties) – gets the marks and the development it says (a sidecar that cannot be read leaves them). <paramref name="sidecars"/> are
     /// the <c>.xmp</c> files the scan listed, by path. Answers how many records changed.
@@ -241,6 +248,7 @@ public static class MarkService
                 media.SidecarSize = entry.Size; // broken: the marks stay, it is not read again until it changes (or the reader does)
                 media.SidecarModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);
                 media.SidecarReader = XmpSidecar.ReaderVersion;
+                media.DevelopHash = media.Type == MediaType.Photo ? DevelopSettings.FromJson(media.Develop).CacheKey(media.ContentHash) : null; // the key of the engine of now
             }
             else
             {

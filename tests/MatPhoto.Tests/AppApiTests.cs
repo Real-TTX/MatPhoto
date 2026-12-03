@@ -630,12 +630,19 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Contains("crs:Exposure2012=\"+0.60\"", sidecar, StringComparison.Ordinal);
         Assert.Equal(3, brighter.Marks!.Rating);
 
-        // a null keeps its value, a 0 is a 0; a value of the wrong kind, a list or nothing is refused
+        // a null keeps its value, a 0 is a 0; a value of the wrong kind (with its field), a list or nothing is refused
         var noGlow = await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("""{"sky":null,"glow":0}""")));
         Assert.Equal(develop with { Exposure = 0.6, Glow = 0 }, noGlow.Develop);
-        await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("""{"sky":"viel"}""")), HttpStatusCode.BadRequest);
+        Assert.Equal("sky", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("""{"sky":"viel"}""")), HttpStatusCode.BadRequest)).Field);
         await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("[1,2]")), HttpStatusCode.BadRequest);
         await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("null")), HttpStatusCode.BadRequest);
+
+        // a field named twice (in any case) is a 400 with its name, never a 500; a body of very many names is refused at once
+        Assert.Equal("exposure", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop",
+            JsonBody("""{"exposure":0.5,"Exposure":0.7}""")), HttpStatusCode.BadRequest)).Field);
+        await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody("""{"glow":1,"glow":2}""")), HttpStatusCode.BadRequest);
+        var many = "{" + string.Join(',', Enumerable.Range(0, 50_000).Select(i => $"\"k{i}\":0")) + "}";
+        await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop", JsonBody(many)), HttpStatusCode.BadRequest);
         Assert.Equal(develop with { Exposure = 0.6, Glow = 0 }, (await MediaAsync(api, "IMG_2041.JPG")).Develop);
     }
 
@@ -688,6 +695,53 @@ public sealed class AppApiTests : IAsyncLifetime
         {
             Assert.Contains(property, own, StringComparison.Ordinal);
         }
+    }
+
+    [DbFact]
+    public async Task At_the_start_a_library_with_a_sidecar_an_older_reader_read_is_scanned_whatever_its_interval()
+    {
+        // scanned just now and only by hand (interval 0): not due, also at the start while no sidecar waits for the reader of now
+        var scanner = _factory!.Services.GetRequiredService<LibraryScanner>();
+        await WithDbAsync(db => db.Storages.Where(s => s.Id == _storage.Id).ExecuteUpdateAsync(u => u.SetProperty(s => s.ScanIntervalMinutes, 0)));
+        Assert.DoesNotContain(_storage.Id, await scanner.DueAsync(atStart: true, CancellationToken.None));
+        await File.WriteAllTextAsync(Path.Combine(Photos, Harz, "P1050101.JPG.xmp"), XmpSidecar.Write(null, new PhotoMarks { Rating = 2 }, new DevelopSettings { Texture = 30 }));
+        await ScanAsync();
+        Assert.DoesNotContain(_storage.Id, await scanner.DueAsync(atStart: true, CancellationToken.None));
+
+        // after the update its record was read by an older reader (the migration SidecarReader leaves every record at 0): the first look scans it at once
+        await WithDbAsync(db => db.Media.Where(m => m.FileName == "P1050101.JPG").ExecuteUpdateAsync(u => u.SetProperty(m => m.SidecarReader, 0)));
+        Assert.Equal([_storage.Id], await WithDbAsync(db => MarkService.OutdatedAsync(db, CancellationToken.None)));
+        Assert.Contains(_storage.Id, await scanner.DueAsync(atStart: true, CancellationToken.None));
+        Assert.DoesNotContain(_storage.Id, await scanner.DueAsync(atStart: false, CancellationToken.None));
+
+        // that scan reads it again: nothing waits at the next start
+        await ScanAsync();
+        Assert.Empty(await WithDbAsync(db => MarkService.OutdatedAsync(db, CancellationToken.None)));
+        Assert.DoesNotContain(_storage.Id, await scanner.DueAsync(atStart: true, CancellationToken.None));
+    }
+
+    [DbFact]
+    public async Task The_key_of_a_development_follows_the_engine_also_when_its_sidecar_cannot_be_read()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "IMG_2047.JPG");
+        var id = long.Parse(photo.Id, System.Globalization.CultureInfo.InvariantCulture);
+        var develop = new Develop { Exposure = 0.3, Texture = 20, Grain = 35 };
+        Assert.Equal(develop, (await ReadAsync<MediaDto>(await api.PutAsJsonAsync($"libraries/{Library}/media/{photo.Id}/develop", develop, Json))).Develop);
+
+        // the engine draws the grain otherwise than when the new tools came: a key of its own, not the one of then
+        var (content, key, _) = await RecordAsync(id);
+        var settings = new DevelopSettings { Exposure = 0.3, Texture = 20, Grain = 35 };
+        var keyOfThen = MarksTests.KeyOfTheFirstTools(content, settings);
+        Assert.Equal(settings.CacheKey(content), key);
+        Assert.NotEqual(keyOfThen, key);
+
+        // the record as the build of then left it, and its sidecar broken meanwhile: the development stays, the key becomes the one of now
+        await WithDbAsync(db => db.Media.Where(m => m.Id == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.DevelopHash, keyOfThen).SetProperty(m => m.SidecarReader, 0)));
+        await File.WriteAllTextAsync(Path.Combine(Photos, Summer, "IMG_2047.JPG.xmp"), "<x:xmpmeta");
+        await ScanAsync();
+        Assert.Equal(develop, (await MediaAsync(api, "IMG_2047.JPG")).Develop);
+        Assert.Equal((key, XmpSidecar.ReaderVersion), ((await RecordAsync(id)).DevelopHash, (await RecordAsync(id)).SidecarReader));
     }
 
     [DbFact]

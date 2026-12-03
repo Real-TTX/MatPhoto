@@ -83,12 +83,15 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
+            var start = true;
             while (!stoppingToken.IsCancellationRequested)
             {
-                foreach (var id in await DueAsync(stoppingToken))
+                foreach (var id in await DueAsync(start, stoppingToken))
                 {
                     Request(id);
                 }
+
+                start = false;
 
                 // wait for a request, at most a minute (then look at the intervals again)
                 using var wait = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -122,16 +125,22 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         }
     }
 
-    /// <summary>The library storages whose interval has passed.</summary>
-    private async Task<List<long>> DueAsync(CancellationToken ct)
+    /// <summary>
+    /// The library storages whose interval has passed or that have pictures to make. <paramref name="atStart"/> (the first look after the app started): also
+    /// those with a sidecar an older reader read (<see cref="MarkService.OutdatedAsync"/>), whatever their interval says – the update reads them again at once,
+    /// not only at the next scan (which a storage scanned by hand never has), so the apps get the development the files have.
+    /// </summary>
+    internal async Task<List<long>> DueAsync(bool atStart, CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var now = DateTime.UtcNow;
         var storages = await db.Storages.AsNoTracking().Where(s => s.IsActive && s.IsLibrary).Select(s => new { s.Id, s.ScanIntervalMinutes, s.LastScanDate }).ToListAsync(ct);
         var pending = await db.Media.Where(m => m.ThumbState == ThumbState.Pending).Select(m => m.StorageId).Distinct().ToListAsync(ct);
+        var outdated = atStart ? await MarkService.OutdatedAsync(db, ct) : [];
         return storages
-            .Where(s => s.LastScanDate is null || (s.ScanIntervalMinutes > 0 && s.LastScanDate.Value.AddMinutes(s.ScanIntervalMinutes) <= now) || pending.Contains(s.Id))
+            .Where(s => s.LastScanDate is null || (s.ScanIntervalMinutes > 0 && s.LastScanDate.Value.AddMinutes(s.ScanIntervalMinutes) <= now) || pending.Contains(s.Id)
+                || outdated.Contains(s.Id))
             .Select(s => s.Id)
             .ToList();
     }
