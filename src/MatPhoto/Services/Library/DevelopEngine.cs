@@ -142,10 +142,11 @@ public static class DevelopEngine
         var exposure = statistics.Median < 0.42
             ? Math.Clamp(Math.Log2(0.18 / median) * 0.45, 0, 0.9)
             : -Math.Clamp((statistics.BrightShare - 0.03) * 3, 0, 0.3);
-        var shadows = 45 * Math.Clamp(statistics.DarkShare * 3, 0, 1);
+        var shadows = 45 * Math.Clamp(statistics.DarkShare * 3 + Math.Max(0, 0.3 - statistics.Median) * 2, 0, 1);
         var highlights = -45 * Math.Clamp(statistics.BrightShare * 6 + Math.Max(0, statistics.P99 - 0.985) * 20, 0, 1);
         var whites = Math.Clamp((0.96 - statistics.P99) * 120, 0, 30);
-        var blacks = -Math.Clamp((statistics.P01 - 0.03) * 150, 0, 25);
+        // deeper blacks only for a bright, flat (hazy) photo: a dark one needs its shadows
+        var blacks = statistics.Median >= 0.3 ? -Math.Clamp((statistics.P01 - 0.03) * 150, 0, 25) : 0;
         var contrast = Math.Clamp((0.55 - (statistics.P90 - statistics.P10)) * 60, 0, 20);
         var vibrance = Math.Clamp(35 - statistics.Saturation * 100, 5, 35);
         return settings with
