@@ -929,6 +929,9 @@ namespace MatPhoto.Data.Migrations
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("bigint");
 
+                    b.Property<int>("SidecarFailures")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime?>("SidecarModified")
                         .HasColumnType("timestamp with time zone");
 
@@ -1332,6 +1335,10 @@ namespace MatPhoto.Data.Migrations
 
                     b.Property<long?>("CreateUserId")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("DevelopKeys")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<bool>("FacesEnabled")
                         .HasColumnType("boolean");

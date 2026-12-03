@@ -345,6 +345,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
             e.Property(x => x.PublicUrl).HasMaxLength(300);
             e.Property(x => x.CacheFolder).HasMaxLength(500);
             e.Property(x => x.AlbumDateFormat).HasMaxLength(40);
+            e.Property(x => x.DevelopKeys).HasMaxLength(100);
             e.Property(x => x.ImportFolder).HasMaxLength(500);
         });
     }

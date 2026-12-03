@@ -408,6 +408,13 @@ public sealed class Media : SoftEntity
     /// </summary>
     public int SidecarReader { get; set; }
 
+    /// <summary>
+    /// The scans in a row that could not read a sidecar an older reader read (a lock, an error of the file, no permission …); 0 after every read. At
+    /// <see cref="Services.Library.MarkService.MaxSidecarFailures"/> the record counts as read by the reader of now (no start and no re-read waits for it any
+    /// more), but its development stays unconfirmed (<c>developRead</c> false in the API) until a read of its sidecar succeeds.
+    /// </summary>
+    public int SidecarFailures { get; set; }
+
     /// <summary>The revision of the last change that matters to an app (set by the database: the sequence <c>LibraryRevision</c>); the change feed of the app API.</summary>
     public long Revision { get; set; }
 }
@@ -941,4 +948,10 @@ public sealed class SystemSetting : Entity
 
     /// <summary>People may share an album or a list by a secret link with people without an account (on by default; off: every link stops working).</summary>
     public bool SharingEnabled { get; set; } = true;
+
+    /// <summary>
+    /// The revision of the keys of the developed pictures the records have (<see cref="Services.Library.DevelopSettings.KeyRevision"/>); null = never made. Another
+    /// one at the start makes the key of every development again (<see cref="Services.Library.MarkService.RekeyAsync"/>).
+    /// </summary>
+    public string? DevelopKeys { get; set; }
 }

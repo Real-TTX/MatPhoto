@@ -84,7 +84,16 @@ public sealed class FtpProvider(StorageSettings settings, ConnectionPool<AsyncFt
                     throw new StorageException(StorageError.NotFound);
                 }
 
-                return await lease.Client.OpenRead(remote, FtpDataType.Binary, offset, 0L, ct);
+                try
+                {
+                    return await lease.Client.OpenRead(remote, FtpDataType.Binary, offset, 0L, ct);
+                }
+                catch (FtpCommandException ex) when (ex.CompletionCode is "550" or "553")
+                {
+                    // the file was just found (SIZE, a listing), so a 550 to RETR means it may not be read, whatever the words (vsftpd: "Failed to open file.") –
+                    // never "not there", which would leave a sidecar to be read again by every scan
+                    throw new StorageException(StorageError.AccessDenied, ex.Message, ex);
+                }
             }, lease);
             return new HoldingStream(stream, lease);
         }

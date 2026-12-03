@@ -172,6 +172,13 @@ public sealed record DevelopSettings
     /// </summary>
     private const string EngineRevision = "engine-2";
 
+    /// <summary>
+    /// The revision of <see cref="CacheKey"/>: when it differs from the one the installation stored (<c>SystemSetting.DevelopKeys</c>), the start makes the key
+    /// of every development again from what the record has (<see cref="MarkService.RekeyAsync"/>, also of photos in the trash), apart from the sidecars read
+    /// again. Raise it (or <see cref="EngineRevision"/>) whenever a development stored before gets another key.
+    /// </summary>
+    public const string KeyRevision = "develop-1/" + EngineRevision;
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { NumberHandling = JsonNumberHandling.AllowReadingFromString };
 
     /// <summary>The names of the fields on the wire (<c>exposure</c>, <c>colorNoiseReduction</c> …), found in any case.</summary>

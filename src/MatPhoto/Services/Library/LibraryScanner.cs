@@ -57,9 +57,16 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
 
     /// <summary>
     /// A library whose sidecars wait to be read again is scanned once more so long after a scan of it that failed or left some unread: 5, 15, 60 minutes, then
-    /// every hour (and only when it is not known to be unreachable).
+    /// every hour (and only when it is not known to be unreachable) – at most <see cref="MaxRereadTries"/> scans in all.
     /// </summary>
     private static readonly TimeSpan[] RereadRetry = [TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(60)];
+
+    /// <summary>
+    /// After so many scans that failed or left sidecars unread, the re-read of a library ends for this run of the app: it is left to its interval, a scan somebody
+    /// starts and the next start. A sidecar that cannot be read is counted by each scan and counts as read after <see cref="MarkService.MaxSidecarFailures"/>
+    /// (that ends the re-read before this), so only a scan that fails every time (a folder whose listing always fails, an answer that never comes) gets here.
+    /// </summary>
+    internal const int MaxRereadTries = 5;
 
     private readonly Channel<long> _requests = Channel.CreateUnbounded<long>();
     private readonly ConcurrentDictionary<long, ScanProgress> _progress = new();
@@ -67,7 +74,8 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
 
     /// <summary>
     /// The libraries with a sidecar an older reader read, found at the start (<see cref="MarkService.OutdatedAsync"/>), with the number of their scans since that
-    /// failed or left some unread: each stays until none is left in it (<see cref="MarkService.HasOutdatedAsync"/>).
+    /// failed or left some unread: each stays until none is left in it (<see cref="MarkService.HasOutdatedAsync"/>), or <see cref="MaxRereadTries"/> scans did not
+    /// get there.
     /// </summary>
     private readonly ConcurrentDictionary<long, int> _reread = new();
 
@@ -142,7 +150,8 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
     /// the update reads them again at once, not only at the next scan (which a storage scanned by hand never has), so the apps get the development the files
     /// have. <paramref name="atStart"/> (the first look after the app started) finds them (<see cref="MarkService.OutdatedAsync"/>); each stays due until no such
     /// sidecar is left in it – after a scan that failed (the NAS not mounted yet, gone during the scan) or could not read them all (a lock of another program),
-    /// it is tried again <see cref="RereadWait"/> later, when the storage is not known to be unreachable (<see cref="StorageMonitor"/>).
+    /// it is tried again <see cref="RereadWait"/> later, when the storage is not known to be unreachable (<see cref="StorageMonitor"/>), at most
+    /// <see cref="MaxRereadTries"/> times.
     /// </summary>
     internal async Task<List<long>> DueAsync(bool atStart, CancellationToken ct)
     {
@@ -220,16 +229,18 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
                 await db.SaveChangesAsync(ct);
             }
 
-            // the re-read after an update: done once no sidecar an older reader read is left (also by a scan somebody asked for), else tried again later
+            // the re-read after an update: done once no sidecar an older reader read is left (also by a scan somebody asked for), else tried again later – a few
+            // times: a sidecar that cannot be read counts as read after a few scans (MarkService.MaxSidecarFailures), a scan that always fails ends it too
             if (_reread.ContainsKey(storageId))
             {
-                if (await MarkService.HasOutdatedAsync(db, storageId, ct))
-                {
-                    _reread.AddOrUpdate(storageId, 1, (_, tries) => tries + 1);
-                }
-                else
+                if (!await MarkService.HasOutdatedAsync(db, storageId, ct))
                 {
                     _reread.TryRemove(storageId, out _);
+                }
+                else if (_reread.AddOrUpdate(storageId, 1, (_, tries) => tries + 1) >= MaxRereadTries)
+                {
+                    _reread.TryRemove(storageId, out _);
+                    log.LogInformation("The sidecars of {Storage} were not all read again after {Tries} scans: they wait for its next scan.", storage.Name, MaxRereadTries);
                 }
             }
         }

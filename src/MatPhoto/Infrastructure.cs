@@ -35,7 +35,11 @@ public static partial class HealthCheck
 
 public static class Database
 {
-    /// <summary>Creates and updates the tables. The database container may still be starting: try again for a while before giving up.</summary>
+    /// <summary>
+    /// Creates and updates the tables, then the keys of the developed pictures when the engine draws a development otherwise now
+    /// (<see cref="Services.Library.MarkService.RekeyAsync"/>; before the scanner and the endpoints run). The database container may still be starting: try again
+    /// for a while before giving up.
+    /// </summary>
     public static async Task MigrateWithRetryAsync(WebApplication app)
     {
         const int attempts = 30;
@@ -46,6 +50,12 @@ public static class Database
                 using var scope = app.Services.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 await db.Database.MigrateAsync();
+                var rekeyed = await Services.Library.MarkService.RekeyAsync(db);
+                if (rekeyed > 0)
+                {
+                    app.Logger.LogInformation("{Count} developed photos got the key of the engine of now.", rekeyed);
+                }
+
                 app.Logger.LogInformation("The database is up to date.");
                 return;
             }

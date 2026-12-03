@@ -45,6 +45,12 @@ public sealed record LibraryChange<T>(ChangeStatus Status, T? Value = default, s
 public static class MarkService
 {
     /// <summary>
+    /// So many scans in a row that cannot read a sidecar an older reader read (<see cref="Media.SidecarFailures"/>) make it count as read by the reader of now:
+    /// no start and no re-read waits for it any more, but its development stays unconfirmed (<see cref="IsRead"/>) until a read of it succeeds.
+    /// </summary>
+    public const int MaxSidecarFailures = 3;
+
+    /// <summary>
     /// Sets the marks and/or changes the development of a photo (null = keep that part as the sidecar has it). <paramref name="changeDevelop"/> gets the
     /// development the sidecar has (a photo without one: <see cref="DevelopSettings.Default"/>) and answers the new one, so what a client leaves out keeps its
     /// value. <paramref name="storageId"/> limits it to one library (the app API names the library in the address).
@@ -175,7 +181,7 @@ public static class MarkService
         };
     }
 
-    /// <summary>Copies marks and development into a record (with the key of its developed thumbnails and the state of the sidecar).</summary>
+    /// <summary>Copies marks and development into a record (with the key of its developed thumbnails and the state of the sidecar: read by the reader of now).</summary>
     internal static void Apply(Media media, PhotoMarks marks, DevelopSettings develop, StorageEntry? sidecar)
     {
         marks.ApplyTo(media);
@@ -184,10 +190,18 @@ public static class MarkService
         media.SidecarSize = sidecar?.Size;
         media.SidecarModified = sidecar is null ? null : DateTime.SpecifyKind(sidecar.Modified, DateTimeKind.Utc);
         media.SidecarReader = sidecar is null ? 0 : XmpSidecar.ReaderVersion;
+        media.SidecarFailures = 0;
     }
 
     /// <summary>Whether an older reader read the sidecar of a record (<see cref="XmpSidecar.ReaderVersion"/>: one that knew fewer properties).</summary>
     public static bool IsOutdated(Media media) => media.SidecarSize is not null && media.SidecarReader < XmpSidecar.ReaderVersion;
+
+    /// <summary>
+    /// Whether the development of a record is what its sidecar says, read by the reader of now (<c>developRead</c> of the API): not while an older reader's
+    /// reading could not be read again yet (<see cref="IsOutdated"/>), nor while scans could not read the sidecar (<see cref="Media.SidecarFailures"/>, also once
+    /// it counts as read). A copy of such a development, pasted onto another photo, would erase there what the reader learnt.
+    /// </summary>
+    public static bool IsRead(Media media) => !IsOutdated(media) && media.SidecarFailures == 0;
 
     /// <summary>
     /// The storages with a photo whose sidecar an older reader read (<see cref="XmpSidecar.ReaderVersion"/>: one that knew fewer properties) – their next scan
@@ -204,9 +218,10 @@ public static class MarkService
     /// The part of a scan for the sidecars: every photo whose sidecar is new, changed or gone – or was read by an older reader (<see cref="XmpSidecar.ReaderVersion"/>:
     /// one that knew fewer properties) – gets the marks and the development it says. <paramref name="sidecars"/> are the <c>.xmp</c> files the scan listed, by
     /// path. A sidecar that cannot be read leaves its record as it is, to be read by the next scan (a lock of another program, a file gone since the listing, an
-    /// error of the file) – one that may not be read (no permission) counts as read (<see cref="MarkUnreadableAsync"/>); when the storage itself fails (not
-    /// reachable, no answer in time) the step stops and throws, so the scan fails. A record somebody changed while its sidecar was read keeps that change.
-    /// Answers how many records changed.
+    /// error of the file, no permission); for one an older reader read the failure is counted (<see cref="Media.SidecarFailures"/>), and after
+    /// <see cref="MaxSidecarFailures"/> scans in a row it counts as read – unconfirmed (<see cref="IsRead"/>) until a read succeeds, tried by every scan that runs
+    /// anyway. When the storage itself fails (not reachable, no answer in time) the step stops and throws, so the scan fails. A record somebody changed while its
+    /// sidecar was read keeps that change. Answers how many records changed.
     /// </summary>
     public static async Task<int> SyncAsync(AppDbContext db, IStorageProvider provider, long storageId, IReadOnlyDictionary<string, StorageEntry> sidecars, CancellationToken ct)
     {
@@ -241,19 +256,16 @@ public static class MarkService
                 {
                     throw; // the storage is gone: the scan fails (and a re-read after an update is tried again)
                 }
-                catch (StorageException ex) when (ex.Code == StorageError.AccessDenied)
-                {
-                    if (row.SidecarSize is not null && row.SidecarReader < XmpSidecar.ReaderVersion)
-                    {
-                        await MarkUnreadableAsync(db, row.Id, ct);
-                    }
-
-                    continue; // tried again by the next scan
-                }
                 catch (Exception ex) when (ex is not (OperationCanceledException or TimeoutException))
                 {
+                    // a lock, no permission, gone since the listing, an error of the file: read again by the next scan; an outdated record counts the failure
                     StorageErrors.Log?.LogInformation("The sidecar {Path} could not be read: {Message}", entry.Path, ex.Message);
-                    continue; // a lock, gone since the listing, an error of the file: read again by the next scan (an outdated record stays outdated)
+                    if (row.SidecarSize is not null && row.SidecarReader < XmpSidecar.ReaderVersion)
+                    {
+                        await CountFailureAsync(db, row.Id, ct);
+                    }
+
+                    continue;
                 }
             }
 
@@ -267,15 +279,16 @@ public static class MarkService
     }
 
     /// <summary>
-    /// One photo as its sidecar says it, for an app about to work with it (ThixPhoto copies its development, opens it in the photo view): when an older reader
-    /// read its sidecar (<see cref="IsOutdated"/>), the sidecar is read now and the record saved at once, with the key of its developed pictures – the app never
-    /// starts from an old reading, which lacks what the reader learnt (a copy of it pasted onto another photo would erase that there). Any error of that read
-    /// answers the record as it is (the scan reads it later), and so does a storage known to be unreachable; a record somebody changed meanwhile is answered with
-    /// that change. Pages of photos and the change feed never read a file: the scan reads every other sidecar.
+    /// One photo as its sidecar says it, for an app about to work with it (ThixPhoto copies its development, opens it in the photo view): when its development is
+    /// not confirmed (<see cref="IsRead"/>: an older reader read its sidecar, or scans could not read it), the sidecar is read now and the record saved at once,
+    /// with the key of its developed pictures – the app never starts from an old reading, which lacks what the reader learnt (a copy of it pasted onto another
+    /// photo would erase that there). Any error of that read answers the record as it is, still unconfirmed (the scan reads it later), and so does a storage known
+    /// to be unreachable; a record somebody changed meanwhile is answered with that change. Null when the record is gone meanwhile. Pages of photos and the
+    /// change feed never read a file: the scan reads every other sidecar.
     /// </summary>
-    public static async Task<Media> ReadIfOutdatedAsync(AppDbContext db, StorageConnections connections, Storage storage, Media media, CancellationToken ct)
+    public static async Task<Media?> ReadIfUnreadAsync(AppDbContext db, StorageConnections connections, Storage storage, Media media, CancellationToken ct)
     {
-        if (!IsOutdated(media) || connections.StatusOf(storage.Id) is { Reachable: false })
+        if (IsRead(media) || connections.StatusOf(storage.Id) is { Reachable: false })
         {
             return media;
         }
@@ -290,13 +303,13 @@ public static class MarkService
             return media;
         }
 
-        return await ReadIfOutdatedAsync(db, provider, media, ct);
+        return await ReadIfUnreadAsync(db, provider, media, ct);
     }
 
-    /// <inheritdoc cref="ReadIfOutdatedAsync(AppDbContext, StorageConnections, Storage, Media, CancellationToken)"/>
-    internal static async Task<Media> ReadIfOutdatedAsync(AppDbContext db, IStorageProvider provider, Media media, CancellationToken ct)
+    /// <inheritdoc cref="ReadIfUnreadAsync(AppDbContext, StorageConnections, Storage, Media, CancellationToken)"/>
+    internal static async Task<Media?> ReadIfUnreadAsync(AppDbContext db, IStorageProvider provider, Media media, CancellationToken ct)
     {
-        if (!IsOutdated(media))
+        if (IsRead(media))
         {
             return media;
         }
@@ -320,7 +333,7 @@ public static class MarkService
             return media;
         }
 
-        return (await SaveReadingAsync(db, media.Id, media.Revision, media.SidecarReader, entry, content, ct))?.Media ?? media;
+        return (await SaveReadingAsync(db, media.Id, media.Revision, media.SidecarReader, entry, content, ct))?.Media;
     }
 
     /// <summary>
@@ -378,6 +391,7 @@ public static class MarkService
             media.SidecarSize = entry.Size;
             media.SidecarModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);
             media.SidecarReader = XmpSidecar.ReaderVersion;
+            media.SidecarFailures = 0;
             media.DevelopHash = KeyOf(media);
         }
         else
@@ -387,28 +401,67 @@ public static class MarkService
     }
 
     /// <summary>The key of the developed pictures of a record as the engine of now draws its development (null: shown as it is).</summary>
-    private static string? KeyOf(Media media) => media.Type == MediaType.Photo ? DevelopSettings.FromJson(media.Develop).CacheKey(media.ContentHash) : null;
+    internal static string? KeyOf(Media media) => KeyOf(media.Type, media.Develop, media.ContentHash);
+
+    private static string? KeyOf(MediaType type, string? develop, string contentHash) =>
+        type == MediaType.Photo ? DevelopSettings.FromJson(develop).CacheKey(contentHash) : null;
 
     /// <summary>
-    /// A sidecar an older reader read that may not be read now (no permission – that does not pass by itself; a lock of another program is no such error): the
-    /// record keeps its marks and development and counts as read by the reader of now, so it does not make every start scan its library (<see cref="OutdatedAsync"/>);
-    /// its developed pictures get the key of the engine of now, as when it is read. Without the time of its sidecar every scan that runs anyway tries it again,
-    /// and reads it once it may.
+    /// A scan could not read the sidecar of a record an older reader read (a lock of another program, an error of the file, no permission, gone since the
+    /// listing): the failure is counted (<see cref="Media.SidecarFailures"/>). After <see cref="MaxSidecarFailures"/> in a row the record counts as read by the
+    /// reader of now, so it does not make every start scan its library, nor the re-read after an update try it for ever (<see cref="OutdatedAsync"/>); it keeps
+    /// its marks and development, unconfirmed (<see cref="IsRead"/>) until a read succeeds. Without the time of its sidecar every scan that runs anyway tries it
+    /// again, and so does one photo asked for by an app (<see cref="ReadIfUnreadAsync(AppDbContext, StorageConnections, Storage, Media, CancellationToken)"/>).
+    /// Each statement looks at the record as it is then: one read meanwhile is not counted.
     /// </summary>
-    private static async Task MarkUnreadableAsync(AppDbContext db, long mediaId, CancellationToken ct)
+    private static async Task CountFailureAsync(AppDbContext db, long mediaId, CancellationToken ct)
     {
-        db.ChangeTracker.Clear();
-        var media = await db.Media.FirstOrDefaultAsync(m => m.Id == mediaId, ct);
-        if (media is null)
+        var outdated = db.Media.IgnoreQueryFilters().Where(m => m.Id == mediaId && m.SidecarSize != null && m.SidecarReader < XmpSidecar.ReaderVersion);
+        await outdated.ExecuteUpdateAsync(u => u.SetProperty(m => m.SidecarFailures, m => m.SidecarFailures + 1), ct);
+        await outdated.Where(m => m.SidecarFailures >= MaxSidecarFailures)
+            .ExecuteUpdateAsync(u => u.SetProperty(m => m.SidecarReader, XmpSidecar.ReaderVersion).SetProperty(m => m.SidecarModified, (DateTime?)null), ct);
+    }
+
+    /// <summary>
+    /// Makes the key of the developed pictures of every photo again from the development its record has, as the engine of now draws it
+    /// (<see cref="DevelopSettings.CacheKey"/>), once for each <see cref="DevelopSettings.KeyRevision"/> (kept in <see cref="SystemSetting.DevelopKeys"/>): at the
+    /// start, before the scanner and the endpoints run. Every record gets it – also one in the trash, one whose sidecar is not read again yet or cannot be read –,
+    /// so no picture of the engine of before is shown; the sidecars read again only bring what an older reader did not know. Answers how many keys changed.
+    /// </summary>
+    public static async Task<int> RekeyAsync(AppDbContext db, CancellationToken ct = default)
+    {
+        var settings = await SettingsStore.LoadAsync(db, ct);
+        if (settings.DevelopKeys == DevelopSettings.KeyRevision)
         {
-            return;
+            return 0;
         }
 
-        media.SidecarReader = XmpSidecar.ReaderVersion;
-        media.SidecarModified = null;
-        media.DevelopHash = KeyOf(media);
+        var changed = 0;
+        long after = 0;
+        while (true)
+        {
+            var rows = await db.Media.IgnoreQueryFilters().AsNoTracking()
+                .Where(m => m.Id > after && (m.Develop != null || m.DevelopHash != null)).OrderBy(m => m.Id).Take(1000)
+                .Select(m => new { m.Id, m.Type, m.Develop, m.ContentHash, m.DevelopHash }).ToListAsync(ct);
+            if (rows.Count == 0)
+            {
+                break;
+            }
+
+            after = rows[^1].Id;
+            foreach (var row in rows)
+            {
+                var key = KeyOf(row.Type, row.Develop, row.ContentHash);
+                if (key != row.DevelopHash)
+                {
+                    changed += await db.Media.IgnoreQueryFilters().Where(m => m.Id == row.Id).ExecuteUpdateAsync(u => u.SetProperty(m => m.DevelopHash, key), ct);
+                }
+            }
+        }
+
+        settings.DevelopKeys = DevelopSettings.KeyRevision;
         await db.SaveChangesAsync(ct);
-        db.ChangeTracker.Clear();
+        return changed;
     }
 
     /// <summary>

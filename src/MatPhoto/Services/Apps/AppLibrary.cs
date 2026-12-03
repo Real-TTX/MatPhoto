@@ -38,7 +38,8 @@ public sealed record ApiMedia(
     ApiMarks Marks,
     DevelopSettings? Develop,
     string Version,
-    string PictureVersion);
+    string PictureVersion,
+    bool DevelopRead);
 
 public sealed record ApiMediaPage(IReadOnlyList<ApiMedia> Items, string? Next, long Revision);
 
@@ -110,9 +111,11 @@ public static class AppLibrary
     }
 
     /// <summary>
-    /// One photo of a library (<c>libraries/{lib}/media/{id}</c>), for an app about to work with it (copy its development, open it): when an older reader read
-    /// its sidecar, the sidecar is read first and the record saved (<see cref="MarkService.ReadIfOutdatedAsync(AppDbContext, StorageConnections, Storage, Media, CancellationToken)"/>),
-    /// so the app never starts from an old reading; any error of that read answers the record as it is. Null when the library has no such photo.
+    /// One photo of a library (<c>libraries/{lib}/media/{id}</c>), for an app about to work with it (copy its development, open it): when its development is not
+    /// confirmed (an older reader read its sidecar, scans could not read it), the sidecar is read first and the record saved
+    /// (<see cref="MarkService.ReadIfUnreadAsync(AppDbContext, StorageConnections, Storage, Media, CancellationToken)"/>), so the app never starts from an old
+    /// reading; any error of that read answers the record as it is, with <c>developRead</c> false. Null when the library has no such photo – also when it went
+    /// into the trash or became the video of a Live Photo while its sidecar was read (what a page does not show).
     /// </summary>
     public static async Task<ApiMedia?> PhotoAsync(AppDbContext db, StorageConnections connections, Storage storage, string? id, CancellationToken ct = default)
     {
@@ -122,7 +125,8 @@ public static class AppLibrary
         }
 
         var media = await LibraryService.Shown(db, [storage.Id]).FirstOrDefaultAsync(m => m.Id == mediaId, ct);
-        return media is null ? null : ToApi(await MarkService.ReadIfOutdatedAsync(db, connections, storage, media, ct));
+        var read = media is null ? null : await MarkService.ReadIfUnreadAsync(db, connections, storage, media, ct);
+        return read is null || read.UpdateState == SoftEntity.Deleted || (read.Traits & MediaTraits.LiveVideo) != 0 || read.StorageId != storage.Id ? null : ToApi(read);
     }
 
     /// <summary>
@@ -405,7 +409,8 @@ public static class AppLibrary
                 m.Creator ?? string.Empty, m.Copyright ?? string.Empty),
             develop.IsDefault ? null : develop,
             VersionOf(m),
-            PictureVersionOf(m));
+            PictureVersionOf(m),
+            MarkService.IsRead(m));
     }
 
     /// <summary>

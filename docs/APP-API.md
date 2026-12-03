@@ -26,7 +26,8 @@ Errors are `{ "message", "field" }` in German.
 | Developed pictures | `Services/Library/DevelopEngine.cs` (ThixPhoto's pipeline on ImageMagick pixels), `DevelopRenderer.cs` (cache, on demand) |
 | Trash, moves, albums by path | `TrashService.cs`, `MediaActions.MoveAsync`, `AlbumService.CreateAtAsync/RenameAtAsync/TrashAtAsync` |
 | Change feed | the sequence `LibraryRevision` and the triggers of the migration `AppApi` (`MediaRevisionDevelopHash`: also the key of the developed pictures) |
-| Sidecars read again (the update), one photo on demand | `MarkService.SyncAsync` (the scan), `MarkService.ReadIfOutdatedAsync` (`GET media/{id}`), `LibraryScanner.DueAsync` |
+| Sidecars read again (the update), one photo on demand | `MarkService.SyncAsync` (the scan, `SidecarFailures`), `MarkService.ReadIfUnreadAsync` (`GET media/{id}`), `LibraryScanner.DueAsync` |
+| Keys of the developed pictures made again at the start | `MarkService.RekeyAsync` (`DevelopSettings.KeyRevision`, `SystemSetting.DevelopKeys`) |
 | Tests | `tests/MatPhoto.Tests/AppApiTests.cs` (the contract, read with the shapes of ThixPhoto's client), `MarksTests.cs` |
 
 ## The marks live in the sidecar
@@ -41,17 +42,29 @@ of the reader that read its sidecar (`Media.SidecarReader`); when MatPhoto learn
 sidecar once more, changed or not (version 2: Lightroom's texture, grain, noise reduction and split toning of files read before), and what reads differently
 comes through the change feed. That scan does not wait for the interval of the library: the first look of the scanner after the start (15 s) scans every library
 with such a sidecar, also one that is scanned only by hand, and the library stays due until no such sidecar is left in it (a scan somebody starts counts too):
-after a scan that failed (the NAS not mounted yet, gone while the sidecars are read: that fails the scan) or could not read them all (another program holds a
-sidecar open or locked – SMB sharing violation, WebDAV 423: `StorageError.Locked`, read again) it is scanned again 5, 15, 60 minutes later, then every hour,
-while the storage is not known to be unreachable. A sidecar MatPhoto may not read (another user's file; FTP: a 550 that says "denied", "permission" or "not
-allowed") counts as read and gets the key of the engine of now, so it does not make every start scan its library; every scan that runs anyway tries it again.
+after a scan that failed (the NAS not mounted yet, gone while the sidecars are read: that fails the scan) or could not read them all it is scanned again 5,
+15, 60 minutes later, then every hour, while the storage is not known to be unreachable – at most 5 scans in a run of MatPhoto (a scan that fails every
+time, a folder whose listing always fails, then waits for the next scan or start). Every scan that cannot read such a sidecar counts it
+(`Media.SidecarFailures`): another program holds it open or locked (SMB sharing violation, WebDAV 423: `StorageError.Locked`), an error of the file or the
+server, no permission (another user's file; FTP: a 550 that says "denied", "permission" or "not allowed", and any 550 to RETR of a file SIZE has just found –
+vsftpd's "Failed to open file."), gone since the listing. A read in between starts again from 0; **three in a row** make the record count as read by the
+reader of now, so neither the re-read nor any start waits for it any more, but its development stays **unconfirmed** (`developRead` false) until a read
+of the sidecar succeeds: every scan that runs anyway tries it, and so does `GET media/{id}`.
 
 `media` and `changes` answer the records as they are and never read a file. **One photo**, `GET libraries/{lib}/media/{id}` (the Media of a page; 404 when
-the library has no such photo), reads the sidecar of a photo an older reader read first and saves the record at once, with the key of its developed pictures:
-an app asks for it before it copies a development or opens a photo to develop it, so it never starts from the old reading (a copy of it, pasted onto another
-photo, would erase there what the reader learnt). Any error of that read (a lock, the storage gone or known to be unreachable, an error of the file) answers
-the record as it is; a change made while the sidecar was read (a `PUT`, the web) wins over that read. The endpoint is an addition to version 1 of the
-contract: an older MatPhoto answers 404, and an app then works with what it has.
+the library has no such photo), reads the sidecar of a photo whose development is not confirmed first (an older reader read it, or scans could not) and
+saves the record at once, with the key of its developed pictures: an app asks for it before it copies a development or opens a photo to develop it, so it
+never starts from the old reading (a copy of it, pasted onto another photo, would erase there what the reader learnt). Any error of that read (a lock, the
+storage gone or known to be unreachable, an error of the file) answers the record as it is, with `developRead` false; a change made while the sidecar was
+read (a `PUT`, the web) wins over that read – a move or a rename made meanwhile leaves the old reading, again with `developRead` false; a photo that went
+into the trash or became the video of a Live Photo meanwhile is **404**, as for a page. The endpoint is an addition to version 1 of the contract: an older
+MatPhoto answers 404, and an app then works with what it has.
+
+**`developRead`** (in every Media: pages, the change feed, one photo, the answers of changes) is false when the development of the record is not what its
+sidecar says as MatPhoto reads it now – an older reader's reading not read again yet, or a sidecar scans could not read. An app copies no such development
+and starts no preset from it (it would erase, wherever it is pasted, what the reader learnt); it asks `GET media/{id}` again later. The change feed carries a
+photo whose development becomes unconfirmed by failed reads or confirmed again; one that became unconfirmed by an update of MatPhoto (a new reader) is not
+in it – `GET media/{id}` answers how it is now. An older MatPhoto sends no `developRead`: read.
 
 Setting marks writes into the storage, so it needs the role Editor; everybody who sees a photo sees its marks. `PUT …/marks` changes only the marks: the
 development stays as the sidecar has it, and the answer shows it (ThixPhoto sends `develop` only when its development differs from that one).
@@ -96,8 +109,10 @@ and count nothing in the key, above it the amount is (value − 25) / 75. Alone 
 `develop` null and no developed pictures; the value stays in the sidecar and comes with a development made on top of it. The radii of the noise reduction follow the long edge of the whole picture of the render
 before it is turned and cropped (made for 4000 px: the noise is as large as the pixels of the photo, however much a crop keeps), the cells of the grain the long
 edge of the part that is shown (1/1600 of it), so a thumbnail looks like the full size made smaller. A development with noise reduction, grain or foliage, which
-the engine draws otherwise than when the new tools came, has a key with the revision of the engine: its cached pictures are made again (the record gets the key
-when the scan reads its sidecar again), every other key stays.
+the engine draws otherwise than when the new tools came, has a key with the revision of the engine: its cached pictures are made again, every other key stays.
+The keys are made apart from reading the sidecars again: the first start of a MatPhoto with another revision of the keys (`DevelopSettings.KeyRevision`,
+kept in `SystemSetting.DevelopKeys`) gives every record the key of its stored development, also the photos in the trash and those whose sidecar is not
+read again yet or cannot be read (`MarkService.RekeyAsync`, before the scanner and the endpoints run); a photo restored from the trash gets it too.
 
 ## The change feed
 
@@ -110,7 +125,10 @@ fingerprint of the file, the marks, the development and the key of its developed
 key was part of it). `pictureVersion` is a fingerprint of its pictures only (16 hex digits of the key of its developed pictures, or of the content of a photo
 without a development – the key `thumb` and `preview` are made by): it changes when the server draws the photo otherwise – a new file, another development,
 the engine draws a tool otherwise – and never with the marks. An app keeps the thumbnail and the preview it fetched by `pictureVersion` (by `version` every
-star would fetch them again); an older MatPhoto sends none.
+star would fetch them again); an older MatPhoto sends none. When the developed picture of a photo cannot be made just now (its original cannot be read for
+the moment, the NAS does not answer in time …), `thumb` and `preview` answer the picture as it is, with the header **`X-MatPhoto-Picture: undeveloped`** and
+`Cache-Control: no-store` (no ETag): an app shows it but never keeps it under the `pictureVersion` of the developed one, and asks again the next time. The
+web does the same (`/media/{id}/thumb|preview`, the pages of a link), and its service worker keeps no `no-store` answer.
 
 ## Trash and collections
 

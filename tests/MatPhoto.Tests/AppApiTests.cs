@@ -124,6 +124,9 @@ public sealed class AppApiTests : IAsyncLifetime
         public string Version { get; init; } = "";
 
         public string PictureVersion { get; init; } = "";
+
+        /// <summary>False: MatPhoto could not read the development as its sidecar has it (an older MatPhoto sends none: read).</summary>
+        public bool DevelopRead { get; init; } = true;
     }
 
     private sealed record MediaPage(IReadOnlyList<MediaDto> Items, string? Next, long Revision);
@@ -390,11 +393,45 @@ public sealed class AppApiTests : IAsyncLifetime
         public Task<StorageSpace?> SpaceAsync(CancellationToken ct) => inner.SpaceAsync(ct);
     }
 
+    /// <summary>
+    /// A storage where listing a folder or opening a file fails as <paramref name="fault"/> says (it gets the path and answers the error, or null: as the storage
+    /// does it). Everything else as the storage does it.
+    /// </summary>
+    private sealed class Faulty(IStorageProvider inner, Func<string, Exception?> fault) : IStorageProvider
+    {
+        public StorageKind Kind => inner.Kind;
+
+        public bool HasPermissions => inner.HasPermissions;
+
+        public Task CheckAsync(CancellationToken ct) => inner.CheckAsync(ct);
+
+        public Task<IReadOnlyList<StorageEntry>> ListAsync(string path, CancellationToken ct) => fault(path) is { } error ? throw error : inner.ListAsync(path, ct);
+
+        public Task<StorageEntry?> GetAsync(string path, CancellationToken ct) => inner.GetAsync(path, ct);
+
+        public Task<Stream> OpenReadAsync(string path, long offset, CancellationToken ct) => fault(path) is { } error ? throw error : inner.OpenReadAsync(path, offset, ct);
+
+        public Task WriteAsync(string path, Stream content, long? length, bool overwrite, CancellationToken ct) => inner.WriteAsync(path, content, length, overwrite, ct);
+
+        public Task CreateFolderAsync(string path, CancellationToken ct) => inner.CreateFolderAsync(path, ct);
+
+        public Task MoveAsync(string from, string to, bool overwrite, CancellationToken ct) => inner.MoveAsync(from, to, overwrite, ct);
+
+        public Task DeleteAsync(string path, CancellationToken ct) => inner.DeleteAsync(path, ct);
+
+        public Task<StorageSpace?> SpaceAsync(CancellationToken ct) => inner.SpaceAsync(ct);
+    }
+
     /// <summary>Every provider of the app (scan, API) reads the sidecars through <paramref name="read"/> until the result is disposed.</summary>
-    private IDisposable SidecarsRead(Func<string, byte[], Task<byte[]>> read)
+    private IDisposable SidecarsRead(Func<string, byte[], Task<byte[]>> read) => Wrap(inner => new SidecarReads(inner, read));
+
+    /// <summary>Every provider of the app (scan, API, the developed pictures) fails as <paramref name="fault"/> says until the result is disposed.</summary>
+    private IDisposable Faults(Func<string, Exception?> fault) => Wrap(inner => new Faulty(inner, fault));
+
+    private IDisposable Wrap(Func<IStorageProvider, IStorageProvider> wrap)
     {
         var connections = _factory!.Services.GetRequiredService<StorageConnections>();
-        connections.WrapForTests = inner => new SidecarReads(inner, read);
+        connections.WrapForTests = wrap;
         return new Unwrap(connections);
     }
 
@@ -862,30 +899,76 @@ public sealed class AppApiTests : IAsyncLifetime
     }
 
     [DbFact]
-    public async Task A_sidecar_that_may_not_be_read_does_not_make_every_start_scan_its_library()
+    public async Task A_sidecar_that_cannot_be_read_counts_as_read_after_three_scans_and_stays_unconfirmed_until_it_is_read()
     {
+        using var api = Client(await SignInAsync(_anna));
         var scanner = _factory!.Services.GetRequiredService<LibraryScanner>();
         var connections = _factory.Services.GetRequiredService<StorageConnections>();
         await WithDbAsync(db => db.Storages.Where(s => s.Id == _storage.Id).ExecuteUpdateAsync(u => u.SetProperty(s => s.ScanIntervalMinutes, 0)));
         await File.WriteAllTextAsync(Path.Combine(Photos, Harz, "P1050101.JPG.xmp"), XmpSidecar.Write(null, PhotoMarks.Empty, new DevelopSettings { Exposure = 0.2, Texture = 30 }));
         await ScanAsync();
-        Task<string?> DevelopAsync() => WithDbAsync(db => db.Media.Where(m => m.FileName == "P1050101.JPG").Select(m => m.Develop).FirstAsync());
+        var photo = await MediaAsync(api, "P1050101.JPG");
+        Assert.True(photo.DevelopRead);
+        var file = new Develop { Exposure = 0.2, Texture = 30 };
+        var old = new Develop { Exposure = 0.2 };
+        async Task<(int Failures, int Reader, DateTime? Modified)> StateAsync()
+        {
+            var m = await WithDbAsync(db => db.Media.AsNoTracking().FirstAsync(x => x.FileName == "P1050101.JPG"));
+            return (m.SidecarFailures, m.SidecarReader, m.SidecarModified);
+        }
 
-        // after the update its record is one of an older reader, and the sidecar belongs to another user now (mode 600): the scan may not read it
-        var old = new DevelopSettings { Exposure = 0.2 }.ToJson();
-        await WithDbAsync(db => db.Media.Where(m => m.FileName == "P1050101.JPG").ExecuteUpdateAsync(u => u.SetProperty(m => m.Develop, old).SetProperty(m => m.SidecarReader, 0)));
-        var unreadable = new UnreadableSidecars(connections.Create(_storage));
-        var entry = (await unreadable.GetAsync($"{Harz}/P1050101.JPG.xmp", CancellationToken.None))!;
-        await WithDbAsync(db => MarkService.SyncAsync(db, unreadable, _storage.Id, new Dictionary<string, StorageEntry> { [entry.Path] = entry }, CancellationToken.None));
+        // after the update its record is one of an older reader: unconfirmed in a page, and the start scans the library for it
+        var oldJson = new DevelopSettings { Exposure = 0.2 }.ToJson();
+        await WithDbAsync(db => db.Media.Where(m => m.FileName == "P1050101.JPG").ExecuteUpdateAsync(u => u.SetProperty(m => m.Develop, oldJson).SetProperty(m => m.SidecarReader, 0)));
+        Assert.False((await MediaAsync(api, "P1050101.JPG")).DevelopRead);
+        connections.Report(_storage.Id, new StorageStatus(true, DateTime.UtcNow));
+        Assert.Contains(_storage.Id, await scanner.DueAsync(atStart: true, CancellationToken.None));
 
-        // the record keeps what it has, and the next start does not scan the library for it (it never could read it)
-        Assert.Equal(old, await DevelopAsync());
-        Assert.Empty(await WithDbAsync(db => MarkService.OutdatedAsync(db, CancellationToken.None)));
-        Assert.DoesNotContain(_storage.Id, await scanner.DueAsync(atStart: true, CancellationToken.None));
+        // the sidecar belongs to another user now (mode 600): no scan may read it. Each scan counts it, the library stays due – until the third
+        using (Wrap(inner => new UnreadableSidecars(inner)))
+        {
+            for (var scan = 1; scan <= MarkService.MaxSidecarFailures; scan++)
+            {
+                await ScanAsync();
+                var state = await StateAsync();
+                Assert.Equal(scan, state.Failures);
+                if (scan < MarkService.MaxSidecarFailures)
+                {
+                    Assert.Equal(0, state.Reader);
+                    Assert.Equal(scan, scanner.RereadTries(_storage.Id));
+                    await ScannedMinutesAgoAsync((int)LibraryScanner.RereadWait(scan).TotalMinutes + 1);
+                    Assert.Contains(_storage.Id, await scanner.DueAsync(atStart: false, CancellationToken.None));
+                }
+            }
 
-        // every scan that runs anyway tries it again: once it may be read, the record has what the file says
+            // then it counts as read: nothing waits for it, not even the next start (the defect of every start scanning the library), and the record keeps
+            // what it has – unconfirmed, in a page and in the one photo, which tries the file again and still may not read it
+            Assert.Equal((XmpSidecar.ReaderVersion, (DateTime?)null), ((await StateAsync()).Reader, (await StateAsync()).Modified));
+            Assert.Null(scanner.RereadTries(_storage.Id));
+            Assert.Empty(await WithDbAsync(db => MarkService.OutdatedAsync(db, CancellationToken.None)));
+            await ScannedMinutesAgoAsync(120);
+            Assert.DoesNotContain(_storage.Id, await scanner.DueAsync(atStart: false, CancellationToken.None));
+            Assert.DoesNotContain(_storage.Id, await scanner.DueAsync(atStart: true, CancellationToken.None));
+            var page = await MediaAsync(api, "P1050101.JPG");
+            Assert.Equal((old, false), (page.Develop, page.DevelopRead));
+            var one = await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"));
+            Assert.Equal((old, false), (one.Develop, one.DevelopRead));
+            Assert.Equal(MarkService.MaxSidecarFailures, (await StateAsync()).Failures);
+        }
+
+        // it may be read again: every scan that runs anyway tries it – the record has what the file says, confirmed
         await ScanAsync();
-        Assert.Equal(new DevelopSettings { Exposure = 0.2, Texture = 30 }, DevelopSettings.FromJson(await DevelopAsync()));
+        var read = await MediaAsync(api, "P1050101.JPG");
+        Assert.Equal((file, true), (read.Develop, read.DevelopRead));
+        Assert.Equal(0, (await StateAsync()).Failures);
+
+        // and so does the one photo an app asks for
+        await WithDbAsync(db => db.Media.Where(m => m.FileName == "P1050101.JPG").ExecuteUpdateAsync(u => u
+            .SetProperty(m => m.Develop, oldJson).SetProperty(m => m.SidecarFailures, MarkService.MaxSidecarFailures).SetProperty(m => m.SidecarModified, (DateTime?)null)));
+        Assert.False((await MediaAsync(api, "P1050101.JPG")).DevelopRead);
+        var asked = await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"));
+        Assert.Equal((file, true), (asked.Develop, asked.DevelopRead));
+        Assert.Equal(0, (await StateAsync()).Failures);
     }
 
     /// <summary>Lightroom's sidecars of the two photos of the summer with texture and split toning, read by the scan; answers the development they have.</summary>
@@ -933,7 +1016,7 @@ public sealed class AppApiTests : IAsyncLifetime
         await OldReadingAsync("IMG_2041.JPG");
         await OldReadingAsync("IMG_2047.JPG");
         var old = new Develop { Exposure = 0.2 };
-        Assert.All((await AllMediaAsync(api)).Where(m => m.AlbumPath == Summer), m => Assert.Equal(old, m.Develop));
+        Assert.All((await AllMediaAsync(api)).Where(m => m.AlbumPath == Summer), m => Assert.Equal((old, false), (m.Develop, m.DevelopRead)));
         var changes = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"));
         Assert.Equal(new[] { source.Id, target.Id }.Order(), changes.Items.Select(m => m.Id).Order());
         Assert.All(changes.Items, m => Assert.Equal(old, m.Develop));
@@ -941,7 +1024,8 @@ public sealed class AppApiTests : IAsyncLifetime
 
         // the one photo an app asks for is read first and saved at once, with the key of what the file says: the change feed carries it too
         var fresh = await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{source.Id}"));
-        Assert.Equal(lightroom, fresh.Develop);
+        Assert.True(source.DevelopRead);
+        Assert.Equal((lightroom, true), (fresh.Develop, fresh.DevelopRead));
         Assert.Equal((source.Id, source.FileName, source.AlbumPath, source.Version, source.PictureVersion), (fresh.Id, fresh.FileName, fresh.AlbumPath, fresh.Version, fresh.PictureVersion));
         Assert.Equal((key, XmpSidecar.ReaderVersion), ((await RecordAsync(sourceId)).DevelopHash, (await RecordAsync(sourceId)).SidecarReader));
         var read = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={changes.Revision}"));
@@ -982,13 +1066,15 @@ public sealed class AppApiTests : IAsyncLifetime
         await OldReadingAsync("IMG_2041.JPG");
         var old = new Develop { Exposure = 0.2 };
 
-        // whatever the read of the sidecar throws – an error of the disk, a lock, the NAS gone, something nobody expected – the answer is the record, nothing is written
+        // whatever the read of the sidecar throws – an error of the disk, a lock, the NAS gone, something nobody expected – the answer is the record, nothing is
+        // written, and it says that its development is not confirmed (an app copies nothing from it)
         foreach (var error in new Exception[] { new IOException("Input/output error"), new StorageException(StorageError.Locked), new StorageException(StorageError.Unreachable),
             new StorageException(StorageError.Timeout), new InvalidOperationException("unexpected"), new TimeoutException() })
         {
             using (SidecarsRead((_, _) => throw error))
             {
-                Assert.Equal(old, (await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"))).Develop);
+                var answer = await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"));
+                Assert.Equal((old, false), (answer.Develop, answer.DevelopRead));
             }
 
             Assert.Equal(0, await ReaderOfAsync("IMG_2041.JPG"));
@@ -1004,12 +1090,14 @@ public sealed class AppApiTests : IAsyncLifetime
             return Task.FromResult(bytes);
         }))
         {
-            Assert.Equal(old, (await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"))).Develop);
+            var away = await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"));
+            Assert.Equal((old, false), (away.Develop, away.DevelopRead));
             Assert.Equal(0, reads);
 
-            // reachable again: read
+            // reachable again: read, confirmed
             connections.Report(_storage.Id, new StorageStatus(true, DateTime.UtcNow));
-            Assert.Equal(lightroom, (await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"))).Develop);
+            var read = await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"));
+            Assert.Equal((lightroom, true), (read.Develop, read.DevelopRead));
             Assert.Equal(1, reads);
         }
 
@@ -1123,7 +1211,7 @@ public sealed class AppApiTests : IAsyncLifetime
     }
 
     [DbFact]
-    public async Task A_sidecar_that_may_not_be_read_gets_the_key_of_now_and_one_locked_or_gone_stays_to_be_read()
+    public async Task Every_failed_read_of_an_outdated_sidecar_counts_and_three_in_a_row_make_it_read_unconfirmed()
     {
         using var api = Client(await SignInAsync(_anna));
         var connections = _factory!.Services.GetRequiredService<StorageConnections>();
@@ -1131,40 +1219,275 @@ public sealed class AppApiTests : IAsyncLifetime
         var id = long.Parse(photo.Id, System.Globalization.CultureInfo.InvariantCulture);
         var develop = new Develop { Exposure = 0.3, Grain = 35 };
         await ReadAsync<MediaDto>(await api.PutAsJsonAsync($"libraries/{Library}/media/{photo.Id}/develop", develop, Json));
-        var (content, key, _) = await RecordAsync(id);
-        var keyOfThen = MarksTests.KeyOfTheFirstTools(content, new DevelopSettings { Exposure = 0.3, Grain = 35 });
+        var (_, key, _) = await RecordAsync(id);
         Task<int> AsAfterTheUpdateAsync() =>
-            WithDbAsync(db => db.Media.Where(m => m.Id == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.DevelopHash, keyOfThen).SetProperty(m => m.SidecarReader, 0)));
+            WithDbAsync(db => db.Media.Where(m => m.Id == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.SidecarReader, 0).SetProperty(m => m.SidecarFailures, 0)));
+        Task<int> FailuresAsync() => WithDbAsync(db => db.Media.Where(m => m.Id == id).Select(m => m.SidecarFailures).FirstAsync());
         var file = $"{Summer}/IMG_2047.JPG.xmp";
         var entry = (await connections.Create(_storage).GetAsync(file, CancellationToken.None))!;
         Task SyncAsync(IStorageProvider provider) =>
             WithDbAsync(db => MarkService.SyncAsync(db, provider, _storage.Id, new Dictionary<string, StorageEntry> { [entry.Path] = entry }, CancellationToken.None));
+        IStorageProvider Failing(Exception error) => new SidecarReads(connections.Create(_storage), (_, _) => throw error);
 
-        // a lock of another program, an error of the disk: the record keeps its reading and its key, and stays to be read (it never was)
-        foreach (var error in new Exception[] { new StorageException(StorageError.Locked, "423 Locked"), new IOException("Input/output error"), new StorageException(StorageError.Remote, "500") })
+        // a lock of another program, an error of the disk or of the server, no permission (counted like any other): the record keeps its reading and its key, the
+        // failure is counted, and it stays to be read
+        foreach (var error in new Exception[] { new StorageException(StorageError.Locked, "423 Locked"), new IOException("Input/output error"),
+            new StorageException(StorageError.Remote, "500"), new StorageException(StorageError.AccessDenied, "550 Permission denied") })
         {
             await AsAfterTheUpdateAsync();
-            await SyncAsync(new SidecarReads(connections.Create(_storage), (_, _) => throw error));
-            Assert.Equal((keyOfThen, 0), ((await RecordAsync(id)).DevelopHash, (await RecordAsync(id)).SidecarReader));
+            await SyncAsync(Failing(error));
+            Assert.Equal((key, 0), ((await RecordAsync(id)).DevelopHash, (await RecordAsync(id)).SidecarReader));
+            Assert.Equal(1, await FailuresAsync());
             Assert.Equal([_storage.Id], await WithDbAsync(db => MarkService.OutdatedAsync(db, CancellationToken.None)));
         }
 
-        // no permission (that does not pass): it counts as read, keeps its development and gets the key of the engine of now – the change feed tells the apps
+        // in a row: a read that succeeds in between starts again from 0
+        await AsAfterTheUpdateAsync();
+        await SyncAsync(Failing(new IOException("Input/output error")));
+        await SyncAsync(Failing(new IOException("Input/output error")));
+        Assert.Equal(2, await FailuresAsync());
+        await SyncAsync(connections.Create(_storage));
+        Assert.Equal((0, XmpSidecar.ReaderVersion), (await FailuresAsync(), (await RecordAsync(id)).SidecarReader));
+
+        // three in a row: it counts as read – nothing waits for it – with its development and key, unconfirmed; the change feed tells the apps so
+        await AsAfterTheUpdateAsync();
         var revision = await WithDbAsync(db => AppLibrary.RevisionAsync(db, _storage.Id));
-        await SyncAsync(new UnreadableSidecars(connections.Create(_storage)));
+        for (var scan = 0; scan < MarkService.MaxSidecarFailures; scan++)
+        {
+            await SyncAsync(Failing(new StorageException(StorageError.Locked, "STATUS_SHARING_VIOLATION")));
+        }
+
         Assert.Equal((key, XmpSidecar.ReaderVersion), ((await RecordAsync(id)).DevelopHash, (await RecordAsync(id)).SidecarReader));
+        Assert.Equal(MarkService.MaxSidecarFailures, await FailuresAsync());
         Assert.Empty(await WithDbAsync(db => MarkService.OutdatedAsync(db, CancellationToken.None)));
         var changed = Assert.Single((await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"))).Items);
-        Assert.Equal(develop, changed.Develop);
+        Assert.Equal((develop, false), (changed.Develop, changed.DevelopRead));
 
-        // a sidecar gone since the scan listed it is not read, so it does not count as read; the next scan records that it is gone
+        // failing again changes nothing; read: confirmed, and the change feed tells that too
+        await SyncAsync(Failing(new IOException("Input/output error")));
+        Assert.Equal(MarkService.MaxSidecarFailures, await FailuresAsync());
+        var unconfirmed = await WithDbAsync(db => AppLibrary.RevisionAsync(db, _storage.Id));
+        await SyncAsync(connections.Create(_storage));
+        Assert.Equal(0, await FailuresAsync());
+        var confirmed = Assert.Single((await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={unconfirmed}"))).Items);
+        Assert.Equal((develop, true), (confirmed.Develop, confirmed.DevelopRead));
+
+        // a sidecar gone since the scan listed it is not read: counted like any failure; the next scan records that it is gone
         await AsAfterTheUpdateAsync();
         File.Delete(Path.Combine(Photos, Summer, "IMG_2047.JPG.xmp"));
         await SyncAsync(connections.Create(_storage));
-        Assert.Equal((keyOfThen, 0), ((await RecordAsync(id)).DevelopHash, (await RecordAsync(id)).SidecarReader));
+        Assert.Equal((key, 0, 1), ((await RecordAsync(id)).DevelopHash, (await RecordAsync(id)).SidecarReader, await FailuresAsync()));
         await ScanAsync();
         Assert.Empty(await WithDbAsync(db => MarkService.OutdatedAsync(db, CancellationToken.None)));
-        Assert.Null((await MediaAsync(api, "IMG_2047.JPG")).Develop);
+        var gone = await MediaAsync(api, "IMG_2047.JPG");
+        Assert.Equal((null, true), (gone.Develop, gone.DevelopRead));
+        Assert.Equal(0, await FailuresAsync());
+    }
+
+    [DbFact]
+    public async Task A_reread_whose_scans_fail_every_time_ends_after_a_few_tries()
+    {
+        var scanner = _factory!.Services.GetRequiredService<LibraryScanner>();
+        var connections = _factory.Services.GetRequiredService<StorageConnections>();
+        await WithDbAsync(db => db.Storages.Where(s => s.Id == _storage.Id).ExecuteUpdateAsync(u => u.SetProperty(s => s.ScanIntervalMinutes, 0)));
+        await LightroomSummerAsync();
+        await OldReadingAsync("IMG_2041.JPG");
+        connections.Report(_storage.Id, new StorageStatus(true, DateTime.UtcNow));
+        Assert.Contains(_storage.Id, await scanner.DueAsync(atStart: true, CancellationToken.None));
+
+        // the listing of one folder fails every time (a WebDAV server answers 500): every scan fails; the library is tried again 5, 15, 60 minutes later, then
+        // hourly – but not for ever
+        using (Faults(path => path == Harz ? new StorageException(StorageError.Remote, "500 Internal Server Error") : null))
+        {
+            for (var scan = 1; scan <= LibraryScanner.MaxRereadTries; scan++)
+            {
+                Assert.Equal("failed", (await scanner.ScanAsync(_storage.Id, CancellationToken.None)).Phase);
+                if (scan < LibraryScanner.MaxRereadTries)
+                {
+                    Assert.Equal(scan, scanner.RereadTries(_storage.Id));
+                    await ScannedMinutesAgoAsync((int)LibraryScanner.RereadWait(scan).TotalMinutes - 1);
+                    Assert.DoesNotContain(_storage.Id, await scanner.DueAsync(atStart: false, CancellationToken.None));
+                    await ScannedMinutesAgoAsync((int)LibraryScanner.RereadWait(scan).TotalMinutes + 1);
+                    Assert.Contains(_storage.Id, await scanner.DueAsync(atStart: false, CancellationToken.None));
+                }
+            }
+        }
+
+        // the re-read of this run has ended: the library scanned by hand waits for a scan somebody starts (or the next start)
+        Assert.Null(scanner.RereadTries(_storage.Id));
+        await ScannedMinutesAgoAsync(24 * 60);
+        Assert.DoesNotContain(_storage.Id, await scanner.DueAsync(atStart: false, CancellationToken.None));
+        Assert.Equal(0, await ReaderOfAsync("IMG_2041.JPG"));
+        await ScanAsync();
+        Assert.Equal(XmpSidecar.ReaderVersion, await ReaderOfAsync("IMG_2041.JPG"));
+    }
+
+    [DbFact]
+    public async Task One_photo_trashed_paired_or_moved_while_its_sidecar_is_read_is_never_answered_as_read()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        using var other = Client(await SignInAsync(_anna));
+        await LightroomSummerAsync();
+        var photo = await MediaAsync(api, "IMG_2041.JPG");
+        var id = long.Parse(photo.Id, System.Globalization.CultureInfo.InvariantCulture);
+        var old = new Develop { Exposure = 0.2 };
+
+        // moved into another album while its sidecar is read: the answer is the record as it is now – still the old reading, so it says so
+        await OldReadingAsync("IMG_2041.JPG");
+        var first = true;
+        using (SidecarsRead(async (_, bytes) =>
+        {
+            if (first)
+            {
+                first = false;
+                await ReadAsync<List<MediaDto>>(await other.PostAsJsonAsync($"libraries/{Library}/media/move", new { ids = new[] { photo.Id }, albumPath = Harz }, Json));
+            }
+
+            return bytes;
+        }))
+        {
+            var moved = await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"));
+            Assert.Equal((Harz, old, false), (moved.AlbumPath, moved.Develop, moved.DevelopRead));
+        }
+
+        // the video of a Live Photo now (what a page does not show): 404
+        await OldReadingAsync("IMG_2041.JPG");
+        first = true;
+        using (SidecarsRead(async (_, bytes) =>
+        {
+            if (first)
+            {
+                first = false;
+                await WithDbAsync(db => db.Media.Where(m => m.Id == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.Traits, m => m.Traits | MediaTraits.LiveVideo)));
+            }
+
+            return bytes;
+        }))
+        {
+            await ErrorAsync(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"), HttpStatusCode.NotFound);
+        }
+
+        await WithDbAsync(db => db.Media.Where(m => m.Id == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.Traits, m => m.Traits & ~MediaTraits.LiveVideo)));
+
+        // into the trash while its sidecar is read: 404, as for a page
+        await OldReadingAsync("IMG_2041.JPG");
+        first = true;
+        using (SidecarsRead(async (_, bytes) =>
+        {
+            if (first)
+            {
+                first = false;
+                Assert.True((await other.PostAsJsonAsync($"libraries/{Library}/media/trash", new { ids = new[] { photo.Id } }, Json)).IsSuccessStatusCode);
+            }
+
+            return bytes;
+        }))
+        {
+            await ErrorAsync(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"), HttpStatusCode.NotFound);
+        }
+
+        await ErrorAsync(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"), HttpStatusCode.NotFound);
+    }
+
+    [DbFact]
+    public async Task At_the_start_every_development_gets_the_key_of_the_engine_of_now_also_in_the_trash()
+    {
+        using var api = Client(await SignInAsync(_anna));
+
+        // the start of this MatPhoto did it already (the migration leaves the revision of the keys empty)
+        Assert.Equal(DevelopSettings.KeyRevision, await WithDbAsync(db => db.SystemSettings.Where(s => s.Id == 1).Select(s => s.DevelopKeys).FirstAsync()));
+
+        // two photos with a development the engine draws otherwise now (grain); one of them in the trash
+        var photo = await MediaAsync(api, "IMG_2047.JPG");
+        var trashed = await MediaAsync(api, "IMG_2041.JPG");
+        var id = long.Parse(photo.Id, System.Globalization.CultureInfo.InvariantCulture);
+        var trashedId = long.Parse(trashed.Id, System.Globalization.CultureInfo.InvariantCulture);
+        await ReadAsync<MediaDto>(await api.PutAsJsonAsync($"libraries/{Library}/media/{photo.Id}/develop", new Develop { Exposure = 0.3, Grain = 35 }, Json));
+        await ReadAsync<MediaDto>(await api.PutAsJsonAsync($"libraries/{Library}/media/{trashed.Id}/develop", new Develop { Exposure = 0.4, Grain = 20 }, Json));
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/media/trash", new { ids = new[] { trashed.Id } }, Json)).IsSuccessStatusCode);
+        var (content, key, _) = await RecordAsync(id);
+        var trashedRow = await WithDbAsync(db => db.Media.IgnoreQueryFilters().AsNoTracking().FirstAsync(m => m.Id == trashedId));
+        var trashedKey = trashedRow.DevelopHash;
+        var keyOfThen = MarksTests.KeyOfTheFirstTools(content, new DevelopSettings { Exposure = 0.3, Grain = 35 });
+        var trashedKeyOfThen = MarksTests.KeyOfTheFirstTools(trashedRow.ContentHash, new DevelopSettings { Exposure = 0.4, Grain = 20 });
+
+        // the records as the build of then left them: the keys of then; the sidecar of the one not read again yet (another key's matter), no revision of the keys
+        Task<int> AsBeforeTheUpdateAsync() => WithDbAsync(async db =>
+            await db.Media.IgnoreQueryFilters().Where(m => m.Id == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.DevelopHash, keyOfThen).SetProperty(m => m.SidecarReader, 0))
+            + await db.Media.IgnoreQueryFilters().Where(m => m.Id == trashedId).ExecuteUpdateAsync(u => u.SetProperty(m => m.DevelopHash, trashedKeyOfThen))
+            + await db.SystemSettings.Where(s => s.Id == 1).ExecuteUpdateAsync(u => u.SetProperty(s => s.DevelopKeys, (string?)null)));
+        await AsBeforeTheUpdateAsync();
+        var revision = await WithDbAsync(db => AppLibrary.RevisionAsync(db, _storage.Id));
+
+        // the start makes every key again – apart from the sidecars, which are read again by the scan: the pictures follow the engine at once, also in the trash
+        Assert.Equal(2, await WithDbAsync(db => MarkService.RekeyAsync(db)));
+        Assert.Equal((key, 0), ((await RecordAsync(id)).DevelopHash, (await RecordAsync(id)).SidecarReader));
+        Assert.Equal(trashedKey, await WithDbAsync(db => db.Media.IgnoreQueryFilters().Where(m => m.Id == trashedId).Select(m => m.DevelopHash).FirstAsync()));
+        var rekeyed = Assert.Single((await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"))).Items);
+        Assert.Equal((photo.Id, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(key!)))[..16]), (rekeyed.Id, rekeyed.PictureVersion));
+
+        // once for each revision of the keys: the next start leaves them
+        await WithDbAsync(db => db.Media.Where(m => m.Id == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.DevelopHash, keyOfThen)));
+        Assert.Equal(0, await WithDbAsync(db => MarkService.RekeyAsync(db)));
+        Assert.Equal(keyOfThen, (await RecordAsync(id)).DevelopHash);
+
+        // a photo that comes back from the trash gets the key of now too
+        await WithDbAsync(db => db.Media.IgnoreQueryFilters().Where(m => m.Id == trashedId).ExecuteUpdateAsync(u => u.SetProperty(m => m.DevelopHash, trashedKeyOfThen)));
+        var item = Assert.Single(await ReadAsync<List<TrashDto>>(await api.GetAsync($"libraries/{Library}/trash")));
+        var restored = Assert.Single(await ReadAsync<List<MediaDto>>(await api.PostAsJsonAsync($"libraries/{Library}/trash/restore", new { ids = new[] { item.Id } }, Json)));
+        Assert.Equal(trashed.Id, restored.Id);
+        Assert.Equal(trashedKey, await WithDbAsync(db => db.Media.Where(m => m.Id == trashedId).Select(m => m.DevelopHash).FirstAsync()));
+    }
+
+    [DbFact]
+    public async Task A_developed_picture_that_cannot_be_made_now_is_answered_undeveloped_and_kept_by_nobody()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "IMG_2047.JPG");
+        var id = long.Parse(photo.Id, System.Globalization.CultureInfo.InvariantCulture);
+
+        // ThixPhoto developed it on the NAS: the scan reads the sidecar, its developed pictures are made when they are first asked for
+        await File.WriteAllTextAsync(Path.Combine(Photos, Summer, "IMG_2047.JPG.xmp"), XmpSidecar.Write(null, PhotoMarks.Empty, new DevelopSettings { Exposure = 0.7 }));
+        await ScanAsync();
+        var (content, key, _) = await RecordAsync(id);
+        Assert.NotNull(key);
+        var cache = _factory!.Services.GetRequiredService<ThumbnailCache>();
+        var album = await WithDbAsync(db => db.Albums.FirstAsync(a => a.Path == Summer));
+        var share = await WithDbAsync(db => ShareService.CreateAsync(db, _anna.Id, new ShareTarget(true, album.Id, album.Name), new ShareInput(null, null, null, false),
+            DateOnly.FromDateTime(DateTime.Today)));
+        var token = (await WithDbAsync(db => ShareService.GetAsync(db, _anna.Id, false, share.Id!.Value)))!.Token;
+        using var web = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var addresses = new[]
+        {
+            ($"libraries/{Library}/media/{photo.Id}/thumb", ThumbKind.Thumb, api), ($"libraries/{Library}/media/{photo.Id}/preview", ThumbKind.Preview, api),
+            ($"/s/{token}/media/{photo.Id}/thumb?v={key![..16]}", ThumbKind.Thumb, web), ($"/s/{token}/media/{photo.Id}/preview?v={key[..16]}", ThumbKind.Preview, web),
+        };
+
+        // the original cannot be read just now (the NAS does not answer in time): the picture as it is, marked so and kept by nobody – not under the
+        // pictureVersion of the developed one, not by the browser or its service worker
+        using (Faults(path => path == $"{Summer}/IMG_2047.JPG" ? new StorageException(StorageError.Timeout) : null))
+        {
+            foreach (var (address, kind, client) in addresses)
+            {
+                var response = await client.GetAsync(address);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                Assert.Equal("undeveloped", Assert.Single(response.Headers.GetValues(LibraryEndpoints.PictureHeader)));
+                Assert.True(response.Headers.CacheControl?.NoStore, address);
+                Assert.Null(response.Headers.ETag);
+                Assert.Equal(await cache.ReadAsync(content, kind, CancellationToken.None), await response.Content.ReadAsByteArrayAsync());
+            }
+        }
+
+        // the next request gets the developed picture, which may be kept
+        foreach (var (address, kind, client) in addresses)
+        {
+            var response = await client.GetAsync(address);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.False(response.Headers.Contains(LibraryEndpoints.PictureHeader), address);
+            Assert.False(response.Headers.CacheControl?.NoStore ?? false, address);
+            Assert.NotNull(response.Headers.ETag);
+            Assert.Equal(await cache.ReadAsync(key, kind, CancellationToken.None), await response.Content.ReadAsByteArrayAsync());
+        }
     }
 
     [DbFact]

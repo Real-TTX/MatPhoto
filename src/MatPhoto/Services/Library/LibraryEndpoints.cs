@@ -510,16 +510,30 @@ public static class LibraryEndpoints
                 return Results.Bytes(developed, "image/jpeg");
             }
 
-            return await PictureAsync(media.ContentHash, kind, http, cache, immutable: false);
+            // the developed picture cannot be made now (the original cannot be read for the moment …): the picture as it is, kept by nobody
+            return await PictureAsync(media.ContentHash, kind, http, cache, undeveloped: true);
         }
 
         return await PictureAsync(media.ContentHash, kind, http, cache);
     }
 
-    private static async Task<IResult> PictureAsync(string hash, ThumbKind kind, HttpContext http, ThumbnailCache cache, bool immutable = true)
+    /// <summary>The header of a picture of a photo with a development that is answered undeveloped, because the developed one cannot be made now.</summary>
+    public const string PictureHeader = "X-MatPhoto-Picture";
+
+    /// <summary>
+    /// Marks the answer of a picture as the undeveloped stand-in of a developed one (<see cref="PictureHeader"/>: <c>undeveloped</c>): nobody may keep it – not the
+    /// browser, its service worker or an app under the version of the developed picture –, so the next request asks for the developed one again.
+    /// </summary>
+    internal static void Undeveloped(HttpResponse response)
+    {
+        response.Headers[PictureHeader] = "undeveloped";
+        response.Headers.CacheControl = "no-store";
+    }
+
+    private static async Task<IResult> PictureAsync(string hash, ThumbKind kind, HttpContext http, ThumbnailCache cache, bool undeveloped = false)
     {
         var etag = new EntityTagHeaderValue($"\"{hash}{(kind == ThumbKind.Thumb ? "t" : "p")}\"");
-        if (http.Request.Headers.IfNoneMatch.ToString().Contains(etag.Tag.ToString(), StringComparison.Ordinal))
+        if (!undeveloped && http.Request.Headers.IfNoneMatch.ToString().Contains(etag.Tag.ToString(), StringComparison.Ordinal))
         {
             return Results.StatusCode(StatusCodes.Status304NotModified);
         }
@@ -530,7 +544,13 @@ public static class LibraryEndpoints
             return Results.NotFound();
         }
 
-        http.Response.Headers.CacheControl = immutable && http.Request.Query.ContainsKey("v") ? "private, max-age=31536000, immutable" : "private, no-cache";
+        if (undeveloped)
+        {
+            Undeveloped(http.Response);
+            return Results.Bytes(data, "image/jpeg");
+        }
+
+        http.Response.Headers.CacheControl = http.Request.Query.ContainsKey("v") ? "private, max-age=31536000, immutable" : "private, no-cache";
         http.Response.Headers.ETag = etag.ToString();
         return Results.Bytes(data, "image/jpeg");
     }

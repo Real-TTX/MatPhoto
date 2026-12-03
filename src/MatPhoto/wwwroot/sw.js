@@ -3,11 +3,13 @@
    - Pages and the months of the grids (/live/timeline, /live/items) come from the network; a copy of the last ones is kept, so without a network what was seen
      last is still shown (read-only in effect: every change needs the network). Other pages without a network: the offline page with a button to try again.
    - Thumbnails and previews (/media/{id}/thumb|preview?v=…): their address names their content, so they come from the cache first (the last 3000), and the
-     photos you scrolled through are there offline too.
+     photos you scrolled through are there offline too. An answer that may not be kept (no-store: the undeveloped stand-in of a developed picture the server
+     could not make just then) is shown and never kept, so the next look asks again.
    - Originals, videos, uploads, the platform API and every change (POST) are never touched. */
 const VERSION = 'matphoto-v3';
 const PAGES = 'mp-pages';
-const THUMBS = 'mp-thumbs';
+// a new name drops the pictures kept before (one of them may be an undeveloped stand-in kept under the address of a developed picture)
+const THUMBS = 'mp-thumbs-2';
 const SHELL = [
   '/offline.html', '/js/offline.js', '/js/pwa.js', '/matui/matui.css', '/matui/matui.js', '/matui/matui.boot.js', '/css/app.css', '/favicon.svg', '/img/icon-192.png', '/img/icon-512.png',
   '/img/logo/matphoto-logo.svg', '/img/logo/matphoto-logo-dark.svg', '/img/logo/matphoto-mark.svg', '/manifest.webmanifest', '/js/util.js', '/js/photos.js',
@@ -51,9 +53,11 @@ function networkFirst(request, cacheName, max, fallback) {
   }).catch(() => caches.open(cacheName).then(cache => cache.match(request)).then(hit => hit || (fallback ? caches.match(fallback) : Response.error())));
 }
 
+const mayKeep = response => response.ok && !/no-store/i.test(response.headers.get('Cache-Control') || '');
+
 function cacheFirst(request, cacheName, max) {
   return caches.open(cacheName).then(cache => cache.match(request).then(hit => hit || fetch(request).then(response => {
-    if (response.ok) {
+    if (mayKeep(response)) {
       cache.put(request, response.clone()).then(() => (Math.random() < 0.02 ? trim(cache, max) : undefined));
     }
     return response;

@@ -133,6 +133,10 @@ public static class TrashService
         media.Path = target;
         media.FileName = AlbumNames.FolderName(target);
         media.AlbumId = album.Id;
+
+        // the pictures as the engine of now draws its development (it may have changed while the photo lay in the trash); its sidecar, if an older reader read
+        // it, is read by the next scan or when an app asks for the photo
+        media.DevelopHash = MarkService.KeyOf(media);
         if (await provider.GetAsync(target, ct) is { } entry)
         {
             media.FileModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);

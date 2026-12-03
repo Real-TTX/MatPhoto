@@ -81,7 +81,7 @@ public static class AppApiEndpoints
                 ? Results.Json(await AppLibrary.MediaAsync(db, found.Storage.Id, cursor, limit, ct), Json)
                 : NotFound());
 
-        // one photo as its sidecar says it (read first when an older reader read it): an app about to copy its development or open it asks for this
+        // one photo as its sidecar says it (read first when its development is not confirmed, developRead): an app about to copy its development or open it asks for this
         lib.MapGet("{lib}/media/{id}", async (string lib, string id, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
             await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found && await AppLibrary.PhotoAsync(db, connections, found.Storage, id, ct) is { } media
                 ? Results.Json(media, Json)
@@ -332,10 +332,19 @@ public static class AppApiEndpoints
             key = data is null ? key : developed;
         }
 
+        var undeveloped = media.DevelopHash is not null && data is null;
         data ??= ThumbnailCache.IsHash(media.ContentHash) ? await cache.ReadAsync(media.ContentHash, kind, http.RequestAborted) : null;
         if (data is null)
         {
             return Error(StatusCodes.Status404NotFound, Text.T("Api.Error.NoPicture"));
+        }
+
+        if (undeveloped)
+        {
+            // the developed picture cannot be made now (the original cannot be read for the moment …): the picture as it is, which no app may keep under the
+            // pictureVersion of the developed one – the next request asks for the developed picture again
+            LibraryEndpoints.Undeveloped(http.Response);
+            return Results.Bytes(data, "image/jpeg");
         }
 
         var etag = $"\"{key[..16]}{(kind == ThumbKind.Thumb ? "t" : "p")}\"";

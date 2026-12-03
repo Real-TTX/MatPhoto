@@ -180,7 +180,148 @@ public sealed class StorageProviderTests
         Assert.DoesNotContain("pw1", ConnectionPool<Box>.KeyOf("sftp", "nas", "22", "anna", "pw1"), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task An_ftp_file_that_is_there_but_refused_by_retr_may_not_be_read_and_one_that_is_not_there_is_not_found()
+    {
+        // vsftpd with a file of another user (mode 600): SIZE finds it, RETR answers "550 Failed to open file." – no word of a right
+        await using var server = new TinyFtpServer("/fotos/IMG_1.JPG.xmp", "550 Failed to open file.");
+        using var pool = new ConnectionPool<FluentFTP.AsyncFtpClient>(c => c.IsConnected, c => c.Dispose());
+        var ftp = new FtpProvider(new StorageSettings(MatPhoto.Data.StorageKind.Ftp, "/fotos", Host: "127.0.0.1", Port: server.Port, Username: "anna", Password: "pw"), pool);
+
+        var refused = await Assert.ThrowsAsync<StorageException>(() => ftp.OpenReadAsync("IMG_1.JPG.xmp", 0, None));
+        Assert.Equal(StorageError.AccessDenied, refused.Code);
+        Assert.Contains("RETR /fotos/IMG_1.JPG.xmp", server.Commands);
+
+        // a file that is not there: SIZE says so, RETR is never sent
+        var missing = await Assert.ThrowsAsync<StorageException>(() => ftp.OpenReadAsync("IMG_2.JPG.xmp", 0, None));
+        Assert.Equal(StorageError.NotFound, missing.Code);
+        Assert.DoesNotContain("RETR /fotos/IMG_2.JPG.xmp", server.Commands);
+    }
+
     private static MemoryStream Text(string text) => new(Encoding.UTF8.GetBytes(text));
+
+    /// <summary>
+    /// An FTP server of a few lines on the loopback for one file: it signs in anybody, names SIZE and MDTM as its features, knows the size of <paramref name="file"/>
+    /// (550 for any other) and answers RETR of it with <paramref name="retr"/> after the data connection (EPSV) was opened.
+    /// </summary>
+    private sealed class TinyFtpServer : IAsyncDisposable
+    {
+        private readonly System.Net.Sockets.TcpListener _listener = new(System.Net.IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly string _file;
+        private readonly string _retr;
+        private readonly Task _accepting;
+
+        public TinyFtpServer(string file, string retr)
+        {
+            (_file, _retr) = (file, retr);
+            _listener.Start();
+            _accepting = AcceptAsync();
+        }
+
+        public int Port => ((System.Net.IPEndPoint)_listener.LocalEndpoint).Port;
+
+        public System.Collections.Concurrent.ConcurrentQueue<string> Commands { get; } = new();
+
+        private async Task AcceptAsync()
+        {
+            try
+            {
+                while (true)
+                {
+                    var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    _ = ServeAsync(client);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // stopped
+            }
+        }
+
+        private async Task ServeAsync(System.Net.Sockets.TcpClient client)
+        {
+            using var _ = client;
+            System.Net.Sockets.TcpListener? data = null;
+            try
+            {
+                var stream = client.GetStream();
+                using var reader = new StreamReader(stream, Encoding.ASCII);
+                await using var writer = new StreamWriter(stream, Encoding.ASCII) { NewLine = "\r\n", AutoFlush = true };
+                await writer.WriteLineAsync("220 TinyFtp ready");
+                while (await reader.ReadLineAsync(_stop.Token) is { } line)
+                {
+                    Commands.Enqueue(line);
+                    var space = line.IndexOf(' ', StringComparison.Ordinal);
+                    var (verb, argument) = space < 0 ? (line.ToUpperInvariant(), string.Empty) : (line[..space].ToUpperInvariant(), line[(space + 1)..]);
+                    switch (verb)
+                    {
+                        case "USER":
+                            await writer.WriteLineAsync("331 Password please");
+                            break;
+                        case "PASS":
+                            await writer.WriteLineAsync("230 Signed in");
+                            break;
+                        case "FEAT":
+                            await writer.WriteLineAsync("211-Features:\r\n SIZE\r\n MDTM\r\n EPSV\r\n211 End");
+                            break;
+                        case "SYST":
+                            await writer.WriteLineAsync("215 UNIX Type: L8");
+                            break;
+                        case "PWD":
+                            await writer.WriteLineAsync("257 \"/\" is the current directory");
+                            break;
+                        case "TYPE" or "OPTS" or "NOOP" or "CWD":
+                            await writer.WriteLineAsync("200 OK");
+                            break;
+                        case "SIZE":
+                            await writer.WriteLineAsync(argument == _file ? "213 120" : "550 Could not get file size.");
+                            break;
+                        case "MDTM":
+                            await writer.WriteLineAsync(argument == _file ? "213 20261203120000" : "550 Could not get file modification time.");
+                            break;
+                        case "EPSV":
+                            data?.Stop();
+                            data = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                            data.Start();
+                            await writer.WriteLineAsync($"229 Entering Extended Passive Mode (|||{((System.Net.IPEndPoint)data.LocalEndpoint).Port}|)");
+                            break;
+                        case "RETR" when data is not null:
+                            using (await data.AcceptTcpClientAsync(_stop.Token))
+                            {
+                                await writer.WriteLineAsync(argument == _file ? _retr : "550 No such file.");
+                            }
+
+                            data.Stop();
+                            data = null;
+                            break;
+                        case "QUIT":
+                            await writer.WriteLineAsync("221 Bye");
+                            return;
+                        default:
+                            await writer.WriteLineAsync("502 Not implemented");
+                            break;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or System.Net.Sockets.SocketException or ObjectDisposedException)
+            {
+                // the client went away, or the server stops
+            }
+            finally
+            {
+                data?.Stop();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync();
+            _listener.Stop();
+            await _accepting;
+            _stop.Dispose();
+        }
+    }
 
     public sealed class Box(int number)
     {
