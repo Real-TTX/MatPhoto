@@ -39,5 +39,5 @@
   "Account.Register.ToLogin": { "en": "To the sign-in", "de": "Zur Anmeldung" },
   "Account.Register.Submit": { "en": "Create account", "de": "Konto erstellen" },
   "Account.Register.HaveAccount": { "en": "Already have an account?", "de": "Schon ein Konto?" },
-  "Account.Register.Welcome": { "en": "Welcome to MatPhoto! Try the quick add: “Buy milk tomorrow 5pm p1”.", "de": "Willkommen bei MatPhoto! Probiere die Schnelleingabe: „Milch kaufen morgen 17 Uhr p1“." }
+  "Account.Register.Welcome": { "en": "Welcome to MatPhoto! Your photos appear here once a storage has been scanned.", "de": "Willkommen bei MatPhoto! Deine Fotos erscheinen hier, sobald ein Speicher gescannt ist." }
 }
