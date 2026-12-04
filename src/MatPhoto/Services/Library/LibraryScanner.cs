@@ -253,6 +253,11 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         var provider = connections.Create(storage);
         await provider.CheckAsync(ct);
         connections.Seen(storage.Id, true);
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        // what MatPhoto itself changes while the scan lists and reads (an album moved, photos trashed) is left out of this scan (LibraryChanges)
+        using var watch = LibraryChanges.Watch(db, storage.Id);
 
         // ---- 1. list every folder ------------------------------------------------------------------------------------------------
         var excluded = MediaFormats.ParseExcluded(storage.ExcludeFolders);
@@ -299,9 +304,26 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
             progress.Files = files.Count;
         }
 
+        // ---- 2. and 3. the listing against the records, while no change of MatPhoto runs -----------------------------------------
+        // a place a change touched while the scan listed is left as the records say: the listing may show it before the change (an album moved meanwhile would
+        // look gone with every photo in it); the next scan sees it as it is
+        using var comparison = await watch.CompareAsync(ct);
+        var covered = new Dictionary<string, StorageEntry>(StringComparer.Ordinal);
+        if (comparison.Any)
+        {
+            foreach (var path in files.Keys.Where(comparison.Covers).ToList())
+            {
+                covered[path] = files[path];
+                files.Remove(path);
+            }
+
+            foreach (var path in sidecars.Keys.Where(comparison.Covers).ToList())
+            {
+                sidecars.Remove(path);
+            }
+        }
+
         // ---- 2. the albums: every folder with photos, and those known that still exist ----------------------------------------
-        using var scope = scopes.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var albums = await db.Albums.Where(a => a.StorageId == storage.Id).ToListAsync(ct);
         var albumByPath = albums.ToDictionary(a => a.Path, StringComparer.Ordinal);
         foreach (var folder in files.Keys.Select(AlbumNames.ParentOf).Distinct(StringComparer.Ordinal))
@@ -316,9 +338,11 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
             }
         }
 
-        foreach (var gone in albums.Where(a => !folders.Contains(a.Path)))
+        // an album made or brought back meanwhile (an upload, a photo moved or put back into a new folder) keeps its record, the files beside it are this scan's
+        foreach (var gone in albums.Where(a => !folders.Contains(a.Path) && !comparison.CoversAlbum(a.Path)))
         {
             gone.UpdateState = SoftEntity.Deleted;
+            gone.TrashedInId = null; // no trash took it: no move of an album takes it along
         }
 
         await db.SaveChangesAsync(ct);
@@ -327,8 +351,22 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         var known = await db.Media.AsNoTracking().Where(m => m.StorageId == storage.Id)
             .Select(m => new Known(m.Id, m.Path, m.Size, m.FileModified, m.ContentHash, m.ThumbState)).ToListAsync(ct);
         var knownByPath = known.ToDictionary(k => k.Path, StringComparer.Ordinal);
-        var missing = known.Where(k => !files.ContainsKey(k.Path)).ToList();
+        var missing = known.Where(k => !files.ContainsKey(k.Path) && !comparison.Covers(k.Path)).ToList();
         var missingSizes = missing.Select(m => m.Size).ToHashSet();
+
+        // a file moved outside MatPhoto (the NAS, since the last scan) is matched by its content with the record it leaves – unless a change touched its old or
+        // its new place while the scan listed: then one of the two is left out above, and the other must wait for the next scan too, which sees both as they are.
+        // Its new place touched (the album it lies in moved, renamed or trashed, or a photo MatPhoto moved, uploaded or put back there under its name): the file
+        // is left out, so the records that look gone and have the size of such a file no record knows are not deleted now (deleted, the photo would come back as
+        // a new record without its favourites, lists and people). A photo MatPhoto put into its folder beside it leaves it to this scan, which matches the two.
+        var leftSizes = covered.Values.Where(e => !knownByPath.ContainsKey(e.Path)).Select(e => e.Size).ToHashSet();
+        var spared = missing.Where(k => leftSizes.Contains(k.Size)).Select(k => k.Id).ToHashSet();
+
+        // its old place touched (its album moved or renamed, a photo moved there under its name): the record is left out, so a file of its size that no record knows is read
+        // first and is not made a second record of that photo when its content is that record's
+        var away = known.Where(k => comparison.Covers(k.Path) && !covered.ContainsKey(k.Path)).ToList();
+        var awaySizes = away.Select(k => k.Size).ToHashSet();
+        var awayFacts = away.Select(k => (k.ContentHash, k.Size)).ToHashSet();
         var candidates = new List<StorageEntry>();
         var fresh = new List<Media>();
         foreach (var (path, entry) in files)
@@ -338,7 +376,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
                 continue;
             }
 
-            if (missingSizes.Contains(entry.Size))
+            if (missingSizes.Contains(entry.Size) || awaySizes.Contains(entry.Size))
             {
                 candidates.Add(entry); // perhaps a file that moved: read it first and compare
                 continue;
@@ -360,14 +398,12 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
             });
         }
 
-        foreach (var chunk in fresh.Chunk(500))
-        {
-            db.Media.AddRange(chunk);
-            await db.SaveChangesAsync(ct);
-            db.ChangeTracker.Clear();
-        }
-
-        progress.Added = fresh.Count;
+        // the changes go on; each record written from here – the new ones a part at a time, then each one the reading writes – is written while the storage is
+        // held, and not for a file a change touched from now on (an album moved meanwhile: its photo at the old path would become a second record there, of a
+        // file that is not there)
+        watch.Advance();
+        comparison.Dispose();
+        progress.Added = await AddAsync(db, watch, fresh, ct);
 
         // ---- 4. read what is new or changed (newest first) -------------------------------------------------------------------------
         var changed = known.Where(k => files.TryGetValue(k.Path, out var e) && (e.Size != k.Size || Math.Abs((e.Modified - k.FileModified).TotalSeconds) > 2)).Select(k => k.Path);
@@ -378,27 +414,43 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         var moved = new ConcurrentDictionary<long, Known>(missing.ToDictionary(m => m.Id));
         var dates = albumByPath.Values.ToDictionary(a => a.Path, a => a.AlbumDate, StringComparer.Ordinal);
         var ids = albumByPath.Values.ToDictionary(a => a.Path, a => a.Id, StringComparer.Ordinal);
+        var moving = candidates.Select(c => c.Path).ToHashSet(StringComparer.Ordinal);
 
         await Parallel.ForEachAsync(work, new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = ct }, async (entry, token) =>
         {
             progress.Current = entry.Path;
             var folder = AlbumNames.ParentOf(entry.Path);
+            var candidate = moving.Contains(entry.Path);
             try
             {
                 var facts = await indexer.IndexAsync(provider, entry.Path, entry.Size, entry.Modified, dates.GetValueOrDefault(folder), token);
-                await SaveAsync(storage.Id, ids[folder], entry, facts, moved, progress, token);
+                await SaveAsync(storage.Id, ids[folder], entry, facts, candidate, moved, awayFacts, watch, progress, token);
                 Interlocked.Increment(ref progress.Indexed);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
             {
                 Interlocked.Increment(ref progress.Failed);
                 log.LogInformation("{Path} of {Storage} could not be read: {Message}", entry.Path, storage.Name, ex.Message);
+                if (candidate)
+                {
+                    // a file that may have moved here, gone or changed under a change of MatPhoto while it was read (its album moved on): which of the records that
+                    // look gone it is cannot be told now, so those of its size wait for the next scan, which reads it where it is
+                    using var held = await watch.CompareAsync(token);
+                    if (held.Covers(entry.Path))
+                    {
+                        foreach (var k in moved.Values.Where(k => k.Size == entry.Size).ToList())
+                        {
+                            moved.TryRemove(k.Id, out _);
+                        }
+                    }
+                }
+
                 await MarkFailedAsync(storage.Id, entry.Path, StorageErrors.Message(ex), token);
             }
         });
 
         // ---- 5. what is gone, the Live Photos, the numbers of the albums -------------------------------------------------------------
-        var vanished = moved.Keys.ToList();
+        var vanished = moved.Keys.Where(id => !spared.Contains(id)).ToList();
         foreach (var chunk in vanished.Chunk(500))
         {
             await db.Media.Where(m => chunk.Contains(m.Id)).ExecuteUpdateAsync(u => u.SetProperty(m => m.UpdateState, SoftEntity.Deleted).SetProperty(m => m.UpdateDate, DateTime.UtcNow), ct);
@@ -410,24 +462,74 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         await RecountAlbumsAsync(db, storage.Id, ct);
 
         // ---- 6. the marks and the development of the sidecars that are new, changed or gone (ThixPhoto, Lightroom, another MatPhoto) --------------------------------
+        // only of the photos listed where their records say: one MatPhoto moved meanwhile has its sidecar beside it, not where the listing saw it
         db.ChangeTracker.Clear();
-        await MarkService.SyncAsync(db, provider, storage.Id, sidecars, ct);
+        await MarkService.SyncAsync(db, provider, storage.Id, sidecars, ct, files);
     }
 
     private sealed record Known(long Id, string Path, long Size, DateTime FileModified, string ContentHash, ThumbState ThumbState);
 
-    /// <summary>Writes the facts of one file: into its record, into the record of a file that moved here, or as a new record.</summary>
-    private async Task SaveAsync(long storageId, long albumId, StorageEntry entry, MediaFacts facts, ConcurrentDictionary<long, Known> moved, ScanProgress progress, CancellationToken ct)
+    /// <summary>
+    /// Writes the records of the new files a part at a time, each part while the storage is held, and none of a file a change touched since the comparison
+    /// (<see cref="LibraryChanges.Watcher.Advance"/>: an album moved or trashed meanwhile, its file is not where the listing saw it; the next scan finds it where
+    /// it is – an upload into its album touched only its own file). A first scan of a large NAS writes hundreds of thousands: another change waits for one part,
+    /// never for all of them (an upload of an app would give up meanwhile). Answers how many it wrote.
+    /// </summary>
+    private static async Task<int> AddAsync(AppDbContext db, LibraryChanges.Watcher watch, IReadOnlyList<Media> fresh, CancellationToken ct)
+    {
+        var added = 0;
+        foreach (var chunk in fresh.Chunk(500))
+        {
+            using var held = await watch.CompareAsync(ct);
+            var still = held.Any ? chunk.Where(m => !held.Covers(m.Path)).ToArray() : chunk;
+            db.Media.AddRange(still);
+            await db.SaveChangesAsync(ct);
+            db.ChangeTracker.Clear();
+            added += still.Length;
+        }
+
+        return added;
+    }
+
+    /// <summary>
+    /// Writes the facts of one file: into its record, into the record of a file that moved here (a <paramref name="candidate"/>: no record has its path), or as
+    /// a new record – while the storage is held, and not at all when a change of MatPhoto touched the file since the comparison (<paramref name="watch"/>,
+    /// <see cref="LibraryChanges.Watcher.Advance"/>): it moved, was trashed or put back while it was read, itself or with the album it lies in, and the next scan
+    /// reads it where it is. A photo MatPhoto moved, uploaded or put back into its folder meanwhile touches only its own file and the album's record
+    /// (<see cref="LibraryChanges.Change.TouchAlbum"/>): the files of the NAS beside it are written as read – a first scan reads for days, and one upload must
+    /// not leave out every photo of an album. The record of a file that moved here outside MatPhoto then waits for that scan too: it stays out of <paramref name="moved"/>, which
+    /// the scan deletes at its end – deleted, the file would come back as a new record, without its favourites, lists and people. A candidate with the content
+    /// of a record the comparison left out (<paramref name="away"/>: a change touched its place while the scan listed) is no new photo either: it is that
+    /// record's file, moved outside MatPhoto, and waits for the next scan, which finds the record gone from its place and moves it here.
+    /// </summary>
+    private async Task SaveAsync(long storageId, long albumId, StorageEntry entry, MediaFacts facts, bool candidate, ConcurrentDictionary<long, Known> moved,
+        IReadOnlySet<(string ContentHash, long Size)> away, LibraryChanges.Watcher watch, ScanProgress progress, CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        using var held = await watch.CompareAsync(ct);
+        Known? Origin() => moved.Values.FirstOrDefault(k => k.ContentHash == facts.ContentHash && k.Size == facts.Size);
+        if (held.Covers(entry.Path))
+        {
+            if (candidate && Origin() is { } waiting)
+            {
+                moved.TryRemove(waiting.Id, out _);
+            }
+
+            return;
+        }
+
         var media = await db.Media.FirstOrDefaultAsync(m => m.StorageId == storageId && m.Path == entry.Path, ct);
         if (media is null)
         {
-            var origin = moved.Values.FirstOrDefault(k => k.ContentHash == facts.ContentHash && k.Size == facts.Size);
+            var origin = Origin();
             if (origin is not null && moved.TryRemove(origin.Id, out _))
             {
                 media = await db.Media.FirstOrDefaultAsync(m => m.Id == origin.Id, ct);
+            }
+            else if (candidate && away.Contains((facts.ContentHash, facts.Size)))
+            {
+                return;
             }
 
             if (media is null)
@@ -485,26 +587,44 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         }
     }
 
-    /// <summary>The numbers of every album of a storage: how many photos, how many bytes, from when to when (the video part of a Live Photo does not count).</summary>
+    /// <summary>
+    /// The numbers of every album of a storage: how many photos, how many bytes, from when to when (the video part of a Live Photo does not count). Only the
+    /// numbers are written, and only where they changed: it runs while other changes of the library go on (a scan reads, a batch lets go of the storage), and an
+    /// album moved or trashed meanwhile keeps what that change wrote – its path, its state, and the moment of its trash, by which a photo put back finds it.
+    /// </summary>
     internal static async Task RecountAlbumsAsync(AppDbContext db, long storageId, CancellationToken ct)
     {
         var stats = await db.Media.Where(m => m.StorageId == storageId && (m.Traits & MediaTraits.LiveVideo) == 0)
             .GroupBy(m => m.AlbumId)
             .Select(g => new { AlbumId = g.Key, Count = g.Count(), Bytes = g.Sum(m => m.Size), Start = g.Min(m => m.SortDate), End = g.Max(m => m.SortDate) })
             .ToDictionaryAsync(x => x.AlbumId, ct);
-        var albums = await db.Albums.Where(a => a.StorageId == storageId).ToListAsync(ct);
+        var albums = await db.Albums.AsNoTracking().Where(a => a.StorageId == storageId)
+            .Select(a => new { a.Id, a.MediaCount, a.Bytes, a.StartDate, a.EndDate }).ToListAsync(ct);
         foreach (var album in albums)
         {
-            if (stats.TryGetValue(album.Id, out var s))
+            var (count, bytes, start, end) = stats.TryGetValue(album.Id, out var s) ? (s.Count, s.Bytes, (DateTime?)s.Start, (DateTime?)s.End) : (0, 0L, null, null);
+            if ((count, bytes, start, end) != (album.MediaCount, album.Bytes, album.StartDate, album.EndDate))
             {
-                (album.MediaCount, album.Bytes, album.StartDate, album.EndDate) = (s.Count, s.Bytes, s.Start, s.End);
-            }
-            else
-            {
-                (album.MediaCount, album.Bytes, album.StartDate, album.EndDate) = (0, 0, null, null);
+                await db.Albums.Where(a => a.Id == album.Id).ExecuteUpdateAsync(u => u
+                    .SetProperty(a => a.MediaCount, count).SetProperty(a => a.Bytes, bytes).SetProperty(a => a.StartDate, start).SetProperty(a => a.EndDate, end), ct);
             }
         }
 
-        await db.SaveChangesAsync(ct);
+        // the albums this context holds (the caller's) say the new numbers too, as written
+        foreach (var entry in db.ChangeTracker.Entries<Album>().Where(e => e.State == EntityState.Unchanged && e.Entity.StorageId == storageId).ToList())
+        {
+            var (count, bytes, start, end) = stats.TryGetValue(entry.Entity.Id, out var s) ? (s.Count, s.Bytes, (DateTime?)s.Start, (DateTime?)s.End) : (0, 0L, null, null);
+            Written(entry.Property(a => a.MediaCount), count);
+            Written(entry.Property(a => a.Bytes), bytes);
+            Written(entry.Property(a => a.StartDate), start);
+            Written(entry.Property(a => a.EndDate), end);
+        }
+
+        static void Written<T>(Microsoft.EntityFrameworkCore.ChangeTracking.PropertyEntry<Album, T> property, T value)
+        {
+            property.CurrentValue = value;
+            property.OriginalValue = value;
+            property.IsModified = false;
+        }
     }
 }

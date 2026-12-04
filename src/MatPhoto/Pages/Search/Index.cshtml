@@ -5,6 +5,7 @@
     ViewData["SearchText"] = Model.Query;
     ViewData["Width"] = "wide";
     ViewData["Crumbs"] = new List<(string, string?)> { (L["Search.Title"].Value, null) };
+    var albumIcon = new Microsoft.AspNetCore.Mvc.ViewFeatures.ViewDataDictionary(ViewData) { ["AlbumIcon"] = true };
 }
 @section TopActions {
     <partial name="_GridZoom" />
@@ -25,12 +26,10 @@ else
         <section class="md-section" aria-labelledby="search-albums">
             <h2 class="md-section__title" id="search-albums">@Ui.Icon("album")@L["Search.AlbumsAndLists"]</h2>
             <div class="md-cards">
+                @* the cards of the album list (everything in an album, the albums inside it, the album it lies in), with the album icon beside the lists *@
                 @foreach (var a in Model.Albums)
                 {
-                    <a class="md-card" href="/Albums/View/@a.Id">
-                        <span class="md-card__media">@if (a.CoverId is { } c && a.CoverHash is { Length: >= 12 } h) { <img src="/media/@c/thumb?v=@h[..12]" alt="" loading="lazy" decoding="async" /> } else { @Ui.Icon("album", "md-card__placeholder") }</span>
-                        <span class="md-card__body"><span class="md-card__title">@Ui.Icon("album")<span>@a.Name</span></span><span class="md-card__meta">@L["Explore.Count", a.MediaCount.ToString("N0")]</span></span>
-                    </a>
+                    <partial name="_AlbumCard" model="a" view-data="albumIcon" />
                 }
                 @foreach (var l in Model.Lists)
                 {

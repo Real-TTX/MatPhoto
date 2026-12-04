@@ -8,6 +8,11 @@
     var s = Model.Share;
 }
 
+@if (Model.AlbumsLeftOut)
+{
+    @* a link shows an album's own photos only: the albums inside it, which its card counts, are not part of it *@
+    <div class="mat-alert mat-alert--info" role="status">@Ui.Icon("album")<div class="mat-alert__body">@L["Shares.AlbumsLeftOut", Model.Target.Name]</div></div>
+}
 @if (s is not null)
 {
     if (s.Expired)

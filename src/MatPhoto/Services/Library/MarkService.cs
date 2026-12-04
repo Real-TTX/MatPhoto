@@ -221,9 +221,11 @@ public static class MarkService
     /// error of the file, no permission); for one an older reader read the failure is counted (<see cref="Media.SidecarFailures"/>), and after
     /// <see cref="MaxSidecarFailures"/> scans in a row it counts as read – unconfirmed (<see cref="IsRead"/>) until a read succeeds, tried by every scan that runs
     /// anyway. When the storage itself fails (not reachable, no answer in time) the step stops and throws, so the scan fails. A record somebody changed while its
-    /// sidecar was read keeps that change. Answers how many records changed.
+    /// sidecar was read keeps that change. <paramref name="listed"/> (the scan's media files): only the records of those – a photo MatPhoto moved since the listing
+    /// keeps its sidecar beside it, and the listing has it where it was. Answers how many records changed.
     /// </summary>
-    public static async Task<int> SyncAsync(AppDbContext db, IStorageProvider provider, long storageId, IReadOnlyDictionary<string, StorageEntry> sidecars, CancellationToken ct)
+    public static async Task<int> SyncAsync(AppDbContext db, IStorageProvider provider, long storageId, IReadOnlyDictionary<string, StorageEntry> sidecars, CancellationToken ct,
+        IReadOnlyDictionary<string, StorageEntry>? listed = null)
     {
         var rows = await db.Media.AsNoTracking().Where(m => m.StorageId == storageId)
             .Select(m => new { m.Id, m.Path, m.SidecarSize, m.SidecarModified, m.SidecarReader, m.Revision }).ToListAsync(ct);
@@ -231,6 +233,11 @@ public static class MarkService
         foreach (var row in rows)
         {
             ct.ThrowIfCancellationRequested();
+            if (listed is not null && !listed.ContainsKey(row.Path))
+            {
+                continue;
+            }
+
             var entry = sidecars.GetValueOrDefault(XmpSidecar.SidecarOf(row.Path)) ?? sidecars.GetValueOrDefault(XmpSidecar.AdobeSidecarOf(row.Path));
             if (entry is null)
             {

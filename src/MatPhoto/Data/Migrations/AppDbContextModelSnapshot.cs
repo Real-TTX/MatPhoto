@@ -137,6 +137,9 @@ namespace MatPhoto.Data.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<long?>("TrashedInId")
+                        .HasColumnType("bigint");
+
                     b.Property<DateTime>("UpdateDate")
                         .HasColumnType("timestamp with time zone");
 
@@ -153,6 +156,10 @@ namespace MatPhoto.Data.Migrations
                     b.HasIndex("StorageId", "Path");
 
                     b.HasIndex("StorageId", "Revision");
+
+                    b.HasIndex(new[] { "StorageId", "Path" }, "IX_Album_StorageId_PathBytes");
+
+                    NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "StorageId", "Path" }, "IX_Album_StorageId_PathBytes"), new[] { null, "C" });
 
                     b.ToTable("Album", (string)null);
                 });

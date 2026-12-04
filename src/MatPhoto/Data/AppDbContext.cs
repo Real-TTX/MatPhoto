@@ -122,6 +122,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
         {
             e.ToTable("Album");
             e.HasIndex(x => new { x.StorageId, x.Path });
+
+            // the albums below an album are one range of this index: in byte order ("C") every path below "a" lies between "a/" and "a0" (AlbumService)
+            e.HasIndex(x => new { x.StorageId, x.Path }, "IX_Album_StorageId_PathBytes").UseCollation(null!, "C");
             e.HasIndex(x => x.StartDate);
             e.HasOne(x => x.Storage).WithMany().HasForeignKey(x => x.StorageId).OnDelete(DeleteBehavior.Cascade);
             e.Property(x => x.Path).HasMaxLength(2000);

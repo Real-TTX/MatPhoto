@@ -22,6 +22,8 @@
   "Shares.ShareList": { "en": "Share the list by a link", "de": "Liste per Link teilen" },
   "Shares.NewFor": { "en": "Share {0}", "de": "{0} teilen" },
   "Shares.What.Text": { "en": "Anybody who has the link sees \"{0}\" – the photos and videos you may see of it, without an account. You can withdraw the link at any time.", "de": "Alle, die den Link haben, sehen „{0}“ – die Fotos und Videos, die du davon sehen darfst, ohne Konto. Du kannst den Link jederzeit widerrufen." },
+  "Shares.AlbumsLeftOut": { "en": "The link shows only the photos that lie in \"{0}\" itself, not those of the albums inside it. Share an album inside it with a link of its own.", "de": "Der Link zeigt nur die Fotos, die in „{0}“ selbst liegen, nicht die der Alben darin. Teile ein Album darin mit einem eigenen Link." },
+  "Shares.ShareAlbumOwn": { "en": "Share the photos of the album by a link (not those of the albums inside it)", "de": "Die Fotos des Albums per Link teilen (ohne die der Alben darin)" },
   "Shares.Address": { "en": "Address", "de": "Adresse" },
   "Shares.AddressHint": { "en": "Whoever has this address sees what it shows. Send it only to the people it is meant for.", "de": "Wer diese Adresse hat, sieht, was sie zeigt. Schicke sie nur an die Leute, für die sie gedacht ist." },
   "Shares.Copy": { "en": "Copy the link", "de": "Link kopieren" },

@@ -24,7 +24,7 @@ Errors are `{ "message", "field" }` in German.
 | Sign-in, tokens, the bearer authentication | `Services/Apps/AppAccess.cs` (`AppAccess`, `AppTokenHandler`), pages `Pages/Account/Apps`, `Pages/Account/AppLink` |
 | Marks and development | `Services/Library/Marks.cs` (`PhotoMarks`, `DevelopSettings`, `MarkFilter`), `MarkService.cs`, `XmpSidecar.cs` |
 | Developed pictures | `Services/Library/DevelopEngine.cs` (ThixPhoto's pipeline on ImageMagick pixels), `DevelopRenderer.cs` (cache, on demand) |
-| Trash, moves, albums by path | `TrashService.cs`, `MediaActions.MoveAsync`, `AlbumService.CreateAtAsync/RenameAtAsync/TrashAtAsync` |
+| Trash, moves, albums by path | `TrashService.cs`, `MediaActions.MoveAsync`, `AlbumService.CreateAtAsync/RenameAtAsync/TrashAtAsync` (a rename is `AlbumService.MoveAsync`, the move of the web too) |
 | Change feed | the sequence `LibraryRevision` and the triggers of the migration `AppApi` (`MediaRevisionDevelopHash`: also the key of the developed pictures) |
 | Sidecars read again (the update), one photo on demand | `MarkService.SyncAsync` (the scan, `SidecarFailures`), `MarkService.ReadIfUnreadAsync` (`GET media/{id}`), `LibraryScanner.DueAsync` |
 | Keys of the developed pictures made again at the start | `MarkService.RekeyAsync` (`DevelopSettings.KeyRevision`, `SystemSetting.DevelopKeys`) |
@@ -130,10 +130,48 @@ the moment, the NAS does not answer in time …), `thumb` and `preview` answer t
 `Cache-Control: no-store` (no ETag): an app shows it but never keeps it under the `pictureVersion` of the developed one, and asks again the next time. The
 web does the same (`/media/{id}/thumb|preview`, the pages of a link), and its service worker keeps no `no-store` answer.
 
+## Albums by path
+
+An album is a folder, named by its path in the library (`2024/2024.07.14 Sommer am See`); albums lie in albums by their paths alone (`Urlaube/2023 Italien` lies
+in `Urlaube`). `albums/rename` is the same move as the page of an album in the web (`AlbumService.MoveAsync`): another name, another folder or another album
+of the same library, or both in one step; the folders above the new path are made, the photos and the albums below keep their ids and come through the change
+feed with their new paths. The answers stay: the top of a library 400 (`path`), a path that is not valid or lies below the album itself 400 (`newPath`), an album
+or a folder of that name there 409 (`newPath`; another album of that path in another case too – on a storage that tells the case apart it is another folder,
+and two albums of one path would stop every scan), the storage refusing 500 with its words (`newPath`), a Viewer 403, an album that is not there 404. Also 409
+(`newPath`): the library still knows albums or photos below the new path (a folder moved or deleted outside MatPhoto and not scanned since: their records and
+the moved ones would share paths), or the storage spells the album's own folder otherwise than its record (`fest` for `Fest` on an SMB share: the move would
+take the other album). A folder of the new path above the album that is there is taken as the storage spells it (`Urlaube` for `urlaube/x`: SMB and Windows
+ignore the case, and the records must say what a scan lists). `albums` (create) answers 409 (`path`) for a folder that is there under another spelling, and
+`albums/trash` refuses (500, `path`) an album whose folder the storage spells otherwise – it would trash the other album. A part of a path may be of any
+length a dated title makes (121 characters and more: the web makes them, the list shows them) up to 255 bytes in UTF-8, what every file system takes – or
+of up to 120 characters of any letters, as always; a longer part (more than 255 characters, which no file system takes, or more than 120 characters and 255
+bytes) is 400 on its field (`path`, `newPath`, `albumPath`), never handed to the storage. **Nothing goes into a folder a scan skips** – hidden ones, the
+NAS's own, the trash, and those the library's storage excludes (`Storage.ExcludeFolders`, e.g. `Backup`): the album or the photos would be gone after the next
+scan, so `albums/rename` (`newPath`), `albums` (`path`), `media/move` and the upload (`albumPath`) answer 400 for such a path. A rename, a create, a trash,
+`media/move`, `trash/restore` and the upload are finished once they began, also when the app stops waiting (the records follow the files; when the database
+cannot save them, a moved album's folder goes back and the answer is 500), and no scan that listed the library meanwhile drops their records
+(`LibraryChanges`). `media/trash`, `media/move` and `trash/restore` of many photos hold the library for one photo at a time: an upload or another change
+meanwhile waits for one photo, not for the whole batch (an upload would run into the app's timeout); a scan holds it while it compares its listing with the
+records (seconds) and then for a part of its new records at a time (500), never for all of them (a first scan of a large NAS writes hundreds of thousands). A `media/move` whose album is trashed while it runs, or
+one of whose photos is, says so (500, "Das wurde inzwischen geändert.") for those photos; an album moved meanwhile is followed. A folder the album left that holds nothing now and is no album (an emptied year folder) is removed, upwards – only where the protocol
+removes a folder alone and refuses one that is not empty (local folder, SFTP, FTP, SMB; never WebDAV, whose DELETE takes everything inside); nothing that holds
+anything is ever touched, nor the folder where another storage begins (a source of imports inside the library – also one that names the NAS by another name
+or address, or a local folder linked into the library, or one that may begin in the home of an SFTP/FTP account); the folders made for a move the storage refused go again. `albums` (create) answers 409 also when a
+rename or a scan put an album at that path while it waited for the library (the album there is another one).
+
 ## Trash and collections
 
 What MatPhoto moves into `.matphoto-trash/` (the web, the API, a trashed album) is recorded, so `trash` lists it and `trash/restore` puts it back with its id,
-favourites, lists and marks. **`trash/empty` deletes the files for good** – the one place MatPhoto deletes, only what it moved there itself and only when an Editor
+favourites, lists and marks – into its album where that is now (an album renamed or moved meanwhile: `originalPath` follows it; not that of a photo of an
+earlier album trashed at the same path, nor of an album trashed on its own in that earlier album – also when an older album was moved to that path and on –, which go back where they were and bring back those albums). A trashed album lists its
+photos only; a photo restored brings back the album trashed and the albums between it and the photo, with their records (the change feed shows them again), and
+once the album is back the albums in it without photos with their folders – only the albums that trash took, never one trashed before or after it or the
+old record of a folder the NAS renamed meanwhile. `media/trash`, `media/move` and `trash/restore` look for the files where their records are when they begin
+(an album moved while they waited for the library: the photo goes from, or comes back into, the place the move put it; `albums/rename` and `albums/trash` of an album whose parent album moved meanwhile move or trash it from where it is now – a rename in the folder it lay in
+renames it where it is now, a move into an album that moved meanwhile follows that album – also a move into another folder of the album the app's album lies
+in when that album moved while the request looked: `Urlaube/Tag 3` renamed to `Urlaube/Tag 4/Tag 3` goes into `Reisen/Urlaube/Tag 4` when Urlaube went
+into Reisen, also while the request looks the folder up one level after the other (no 500; a folder gone meanwhile that no album took along answers 409) and
+with a folder named in another case than the storage spells it, `urlaube/Tag 4/Tag 3` –, and one into an album trashed meanwhile answers 409 (`newPath`); a folder a move or a trash took away is never made again at its old place). **`trash/empty` deletes the files for good** – the one place MatPhoto deletes, only what it moved there itself and only when an Editor
 asks for it (files trashed before this version are not recorded and stay).
 
 A collection of ThixPhoto is a MatPhoto list that belongs to the library (`Collection.StorageId`, its id is the GUID of the device, `Collection.Uid`): it shows

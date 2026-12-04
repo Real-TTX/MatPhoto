@@ -11,6 +11,24 @@ public static class StorageErrors
     /// <summary>Set at the start of the app (the static business layer has no logger of its own).</summary>
     public static ILogger? Log { get; set; }
 
+    /// <summary>Writes to <see cref="Log"/> where a failing log must not stop what it tells of (the folder of a move going back): a log that fails is left out.</summary>
+    public static void Write(Action<ILogger> write)
+    {
+        if (Log is not { } log)
+        {
+            return;
+        }
+
+        try
+        {
+            write(log);
+        }
+        catch (Exception)
+        {
+            // a logger whose host stopped (the tests start and stop several): the message is lost, not the work around it
+        }
+    }
+
     public static (StorageError Code, string? Detail) Classify(Exception ex)
     {
         switch (ex)

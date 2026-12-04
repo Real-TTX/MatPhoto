@@ -6,7 +6,10 @@ using System.Globalization;
 
 namespace MatPhoto.Pages.Albums;
 
-/// <summary>The albums (the folders of the library storages) as cards: a toolbar (search, filter by storage and year, sort), the pager under them, "New album" below.</summary>
+/// <summary>
+/// The albums (the folders of the library storages) as cards: a toolbar (search, filter by storage and year, sort), the pager under them, "New album" below.
+/// Without a search only the albums that lie in no other album (the others are on the pages of the albums they lie in); a search finds every album.
+/// </summary>
 public sealed class IndexModel(AppDbContext db) : AppPageModel
 {
     private const int PageSize = 48;

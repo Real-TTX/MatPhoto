@@ -232,6 +232,14 @@ public sealed class Album : SoftEntity
 
     public string? Description { get; set; }
 
+    /// <summary>
+    /// For a record the trash of an album deleted (<c>AlbumService.DeleteAsync</c>): the album the album trashed lay in then – the nearest album above it, not
+    /// the top of the storage –, the same for every record that trash took; null when it lay in none, and for a record deleted otherwise (a scan found its
+    /// folder gone). A move of an album takes along the deleted records below it whose album then is it or one that goes along (<c>AlbumService.MovePathsAsync</c>):
+    /// what it trashed while it lay elsewhere comes with it, what the old album of the place it moved onto trashed stays where it was.
+    /// </summary>
+    public long? TrashedInId { get; set; }
+
     /// <summary>The revision of its last change of path or existence (set by the database; the change feed of the app API).</summary>
     public long Revision { get; set; }
 }

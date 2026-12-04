@@ -272,6 +272,47 @@ public sealed class SmbProvider(StorageSettings settings, ConnectionPool<SmbSess
         });
     }, ct);
 
+    /// <summary>The delete of a folder alone: SMB refuses it for a folder with anything in it (STATUS_DIRECTORY_NOT_EMPTY), nothing inside is touched.</summary>
+    public Task<bool> RemoveEmptyFolderAsync(string path, CancellationToken ct) => Task.Run(() =>
+    {
+        var normalized = PathGuard.Check(path);
+        if (normalized.Length == 0)
+        {
+            throw new StorageException(StorageError.InvalidPath);
+        }
+
+        RequireInsideShare(normalized);
+        using var lease = Rent(normalized);
+        return Run(lease, s =>
+        {
+            var remote = Resolve(normalized);
+            if (!Exists(s, remote, out var folder))
+            {
+                throw new StorageException(StorageError.NotFound);
+            }
+
+            if (!folder)
+            {
+                throw new StorageException(StorageError.InvalidPath);
+            }
+
+            var store = s.Store!;
+            var status = store.CreateFile(out var handle, out _, remote, AccessMask.DELETE | AccessMask.SYNCHRONIZE, FileAttributes.Normal, ShareAccess.Read | ShareAccess.Write | ShareAccess.Delete,
+                CreateDisposition.FILE_OPEN, CreateOptions.FILE_DIRECTORY_FILE | CreateOptions.FILE_SYNCHRONOUS_IO_ALERT, null);
+            Check(status);
+            try
+            {
+                Check(store.SetFileInformation(handle, new FileDispositionInformation { DeletePending = true }));
+            }
+            finally
+            {
+                CloseQuietly(store, handle);
+            }
+
+            return true;
+        });
+    }, ct);
+
     public Task<StorageSpace?> SpaceAsync(CancellationToken ct) => Task.Run(() =>
     {
         // without a share the space belongs to each share, not to the server

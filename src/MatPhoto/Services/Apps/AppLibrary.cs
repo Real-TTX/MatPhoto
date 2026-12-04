@@ -312,7 +312,8 @@ public static class AppLibrary
     // ---- upload --------------------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Imports one file into an album of a library (made when it is missing): read and indexed like a scan does, written into the folder (a name that is taken gets
+    /// Imports one file into an album of a library (made when it is missing; never a folder a scan skips, the storage's excluded ones too): read and indexed like a
+    /// scan does, written into the folder (a name that is taken gets
     /// " (2)"), recorded. <paramref name="localFile"/> holds the bytes the app sent. A local storage keeps the time of the file the app had.
     /// </summary>
     public static async Task<LibraryChange<Media>> ImportAsync(AppDbContext db, StorageConnections connections, MediaIndexer indexer, long userId, long storageId,
@@ -329,7 +330,7 @@ public static class AppLibrary
             return LibraryChange<Media>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
         }
 
-        if (AlbumService.CleanPath(albumPath) is not { } folder)
+        if (AlbumService.CleanPath(albumPath, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { } folder)
         {
             return LibraryChange<Media>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "albumPath");
         }
@@ -345,33 +346,48 @@ public static class AppLibrary
         {
             var (date, _) = AlbumNames.Parse(AlbumNames.FolderName(folder));
             var facts = await indexer.IndexLocalAsync(localFile, name, date, ct);
-            await StorageFolders.EnsureAsync(provider, folder, ct);
-            var album = await AlbumService.EnsureRecordAsync(db, storageId, folder, ct);
-            var target = await TrashService.FreePathAsync(db, provider, storageId, folder.Length == 0 ? name : $"{folder}/{name}", ct);
-            await using (var content = File.OpenRead(localFile))
+
+            // the file and its record together, with no scan comparing meanwhile (LibraryChanges): a scan that listed before the file came would drop the record
+            var media = new Media { StorageId = storageId };
+            using (var change = await LibraryChanges.BeginAsync(db, storageId, ct))
             {
-                await provider.WriteAsync(target, content, content.Length, overwrite: false, ct);
+                if (folder.Length > 0)
+                {
+                    change.TouchAlbum(folder); // its album may be new: only its record, the files in it are not moved
+                }
+
+                await StorageFolders.EnsureAsync(provider, folder, ct);
+                var album = await AlbumService.EnsureRecordAsync(db, storageId, folder, ct);
+                var target = await TrashService.FreePathAsync(db, provider, storageId, folder.Length == 0 ? name : $"{folder}/{name}", ct);
+                change.Touch(target);
+                await using (var content = File.OpenRead(localFile))
+                {
+                    await provider.WriteAsync(target, content, content.Length, overwrite: false, ct);
+                }
+
+                // written: from here it is finished, whoever stops waiting (a file without its record would be read again by the next scan, as a stranger)
+                if (modified is { } time && provider.LocalPathOf(target) is { } local)
+                {
+                    File.SetLastWriteTimeUtc(local, time.UtcDateTime);
+                }
+
+                var entry = await provider.GetAsync(target, CancellationToken.None) ?? throw new StorageException(StorageError.NotFound);
+                (media.AlbumId, media.Path, media.FileName) = (album.Id, target, AlbumNames.FolderName(target));
+                facts.ApplyTo(media);
+                media.FileModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);
+                if (facts.TakenDate is null)
+                {
+                    media.SortDate = DateTime.SpecifyKind(MetadataReader.ToLocal(modified?.UtcDateTime ?? entry.Modified), DateTimeKind.Unspecified);
+                }
+
+                db.Media.Add(media);
+                ActivityLog.Add(db, userId, "import", media.FileName, "app", storageId: storageId, albumId: album.Id);
+                await db.SaveChangesAsync(CancellationToken.None);
             }
 
-            if (modified is { } time && provider.LocalPathOf(target) is { } local)
-            {
-                File.SetLastWriteTimeUtc(local, time.UtcDateTime);
-            }
-
-            var entry = await provider.GetAsync(target, ct) ?? throw new StorageException(StorageError.NotFound);
-            var media = new Media { StorageId = storageId, AlbumId = album.Id, Path = target, FileName = AlbumNames.FolderName(target) };
-            facts.ApplyTo(media);
-            media.FileModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);
-            if (facts.TakenDate is null)
-            {
-                media.SortDate = DateTime.SpecifyKind(MetadataReader.ToLocal(modified?.UtcDateTime ?? entry.Modified), DateTimeKind.Unspecified);
-            }
-
-            db.Media.Add(media);
-            ActivityLog.Add(db, userId, "import", media.FileName, "app", storageId: storageId, albumId: album.Id);
-            await db.SaveChangesAsync(ct);
-            await LibraryScanner.PairLivePhotosAsync(db, storageId, ct);
-            await LibraryScanner.RecountAlbumsAsync(db, storageId, ct);
+            // the pairs and the numbers once the storage is free again: they read every photo of the library
+            await LibraryScanner.PairLivePhotosAsync(db, storageId, CancellationToken.None);
+            await LibraryScanner.RecountAlbumsAsync(db, storageId, CancellationToken.None);
             return LibraryChange<Media>.Success(media);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

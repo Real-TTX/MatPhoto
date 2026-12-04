@@ -252,6 +252,39 @@ public sealed class LocalProvider : IStorageProvider
         return Task.CompletedTask;
     }
 
+    /// <summary>rmdir: the system refuses a folder with anything in it (a hidden file too); a link is never removed.</summary>
+    public Task<bool> RemoveEmptyFolderAsync(string path, CancellationToken ct)
+    {
+        if (PathGuard.Normalize(path).Length == 0)
+        {
+            throw new StorageException(StorageError.InvalidPath);
+        }
+
+        var full = Resolve(path);
+        var info = new DirectoryInfo(full);
+        if (!info.Exists)
+        {
+            throw new StorageException(File.Exists(full) ? StorageError.InvalidPath : StorageError.NotFound);
+        }
+
+        if (info.LinkTarget is not null)
+        {
+            throw new StorageException(StorageError.InvalidPath);
+        }
+
+        try
+        {
+            Guard(() => Directory.Delete(full, recursive: false));
+        }
+        catch (IOException ex)
+        {
+            // ENOTEMPTY / ERROR_DIR_NOT_EMPTY: it stays
+            throw new StorageException(StorageError.Conflict, null, ex);
+        }
+
+        return Task.FromResult(true);
+    }
+
     public Task<StorageSpace?> SpaceAsync(CancellationToken ct)
     {
         try

@@ -2,6 +2,7 @@ using ImageMagick;
 using MatPhoto.Data;
 using MatPhoto.Services.Library;
 using MatPhoto.Services.Storages;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -11,6 +12,141 @@ namespace MatPhoto.Tests;
 /// <summary>The pieces of the library that need no database: names of albums, dates in names, places, scopes, the suggestion of the import, the picture hash.</summary>
 public sealed class LibraryTests
 {
+    [Fact]
+    public void The_edit_page_moves_an_album_only_when_lies_in_was_changed()
+    {
+        var album = new AlbumDetail(1, "Rom", "Rom", null, null, "Reisen  2019/Rom", 1, "NAS", 1, 1, null, null, null, true, false);
+        Assert.Null(Pages.Albums.EditModel.ParentToSave(album, string.Empty, string.Empty)); // a form without the field (a page opened before it existed)
+        Assert.Null(Pages.Albums.EditModel.ParentToSave(album, "Reisen  2019", "Reisen  2019")); // as shown: it stays, also when it was moved meanwhile
+        Assert.Equal("Urlaube", Pages.Albums.EditModel.ParentToSave(album, "Urlaube", "Reisen  2019"));
+        Assert.Equal(string.Empty, Pages.Albums.EditModel.ParentToSave(album, string.Empty, "Reisen  2019")); // emptied: the top of the storage
+        Assert.Null(Pages.Albums.EditModel.ParentToSave(album with { Path = string.Empty }, "Urlaube", string.Empty)); // the top of a storage has no place
+        Assert.Null(Pages.Albums.EditModel.ParentToSave(null, "Urlaube", string.Empty));
+    }
+
+    [Fact]
+    public void A_save_keeps_the_name_of_the_folder_while_its_date_and_title_stay()
+    {
+        var day = new DateOnly(2023, 11, 9);
+        Assert.Equal("2023-11-09", AlbumNames.NameFor("2023-11-09", day, string.Empty, day, string.Empty, "yyyy.MM.dd")); // a camera's day folder moves as it is
+        Assert.Equal("2023-11-09", AlbumNames.NameFor("2023-11-09", day, string.Empty, day, null, "yyyy.MM.dd"));
+        Assert.Equal("2023-11-09 Fest: Teil 1", AlbumNames.NameFor("2023-11-09 Fest: Teil 1", day, "Fest: Teil 1", day, " Fest: Teil 1 ", "yyyy.MM.dd"));
+        Assert.Equal("2023.11.09 Feier", AlbumNames.NameFor("2023-11-09 Fest", day, "Fest", day, "Feier", "yyyy.MM.dd"));
+        Assert.Equal("2023.11.10 Fest", AlbumNames.NameFor("2023-11-09 Fest", day, "Fest", day.AddDays(1), "Fest", "yyyy.MM.dd"));
+        Assert.Equal(string.Empty, AlbumNames.NameFor("2023-11-09", day, string.Empty, null, string.Empty, "yyyy.MM.dd")); // no date, no title: no name
+    }
+
+    [Fact]
+    public void A_path_of_the_apps_takes_a_dated_title_of_any_length_and_no_part_too_long_for_a_file_system()
+    {
+        var name = "2024.07.14 " + new string('x', 110);
+        Assert.Equal($"2024/{name}", AlbumService.CleanPath($"2024/{name}"));
+        Assert.Null(AlbumService.CleanPath("2024/a:b"));
+        Assert.Null(AlbumService.CleanPath("2024/.versteckt"));
+
+        // 255 bytes every file system takes; more characters none does (the request is wrong, not the storage)
+        var longest = new string('a', 255);
+        Assert.Equal($"2024/{longest}", AlbumService.CleanPath($"2024/{longest}"));
+        Assert.Null(AlbumService.CleanPath("2024/" + new string('a', 256)));
+        Assert.Null(AlbumService.CleanPath(new string('a', 300) + "/2024.07.14 Gardasee"));
+
+        // more than 255 bytes in UTF-8 (ext4 refuses them) only within the 120 characters the apps' paths always took (NTFS and SMB count characters)
+        Assert.Null(AlbumService.CleanPath("2024/" + new string('ü', 200)));
+        var japanese = new string('日', 100);
+        Assert.Equal($"2024/{japanese}", AlbumService.CleanPath($"2024/{japanese}"));
+    }
+
+    [Fact]
+    public void The_line_of_an_album_in_the_suggestions_says_where_it_lies()
+    {
+        var card = new AlbumCard(1, "2024.07.14 Sommer", "Sommer", new DateOnly(2024, 7, 14), null, null, 3, 3, 1, 1, "NAS", "Urlaube/2024.07.14 Sommer", null, null, 0, "Urlaube");
+        Assert.EndsWith(" · in Urlaube", AlbumText.Line(card), StringComparison.Ordinal);
+        Assert.Equal(AlbumText.Dates(card.AlbumDate, null, null), AlbumText.Line(card with { Parent = null }));
+        Assert.Equal("in Urlaube", AlbumText.Line(card with { AlbumDate = null }));
+    }
+
+    [Fact]
+    public void The_card_of_an_album_says_how_many_photos_before_its_dates()
+    {
+        // an album with albums inside spans years: a phone's narrow card cuts the end of the line, and the number must not be what is cut
+        var card = new AlbumCard(1, "Urlaube", "Urlaube", null, new DateTime(2005, 5, 12), new DateTime(2024, 8, 3), 0, 2345, 1, 1, "NAS", "Urlaube", null, null, 3);
+        var count = MatPhoto.Localization.Text.T("Explore.Count", 2345.ToString("N0", System.Globalization.CultureInfo.CurrentCulture));
+        Assert.Equal($"{count} · {AlbumText.Dates(null, card.StartDate, card.EndDate)}", AlbumText.Meta(card));
+        Assert.Equal(count, AlbumText.Meta(card with { StartDate = null, EndDate = null }));
+    }
+
+    [Fact]
+    public async Task A_scan_keeps_the_places_changes_touched_while_it_runs_however_long_it_reads()
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql($"Host=localhost;Database=changes-{Guid.NewGuid():N}").Options);
+        using (var before = await LibraryChanges.BeginAsync(db, 1, CancellationToken.None))
+        {
+            before.Touch("vorher");
+        }
+
+        // a scan begins to list; a change moves an album; then the scan reads for days while hundreds of changes end – it still knows the album moved
+        var watch = LibraryChanges.Watch(db, 1);
+        using (var change = await LibraryChanges.BeginAsync(db, 1, CancellationToken.None))
+        {
+            change.Touch("2023/Fest");
+        }
+
+        for (var i = 0; i < 300; i++)
+        {
+            using var later = await LibraryChanges.BeginAsync(db, 1, CancellationToken.None);
+            later.Touch($"x/{i}");
+        }
+
+        using (var held = await watch.CompareAsync(CancellationToken.None))
+        {
+            Assert.True(held.Covers("2023/Fest/IMG_1.jpg"));
+            Assert.True(held.Covers("x/299"));
+            Assert.False(held.Covers("vorher"));
+            watch.Advance(); // compared: from here on only what changes touch now
+        }
+
+        using (var change = await LibraryChanges.BeginAsync(db, 1, CancellationToken.None))
+        {
+            change.Touch("2024/Neu");
+        }
+
+        // an upload into an album of the NAS: its record may be new, the photos copied there stay the scan's – only the file it wrote is left out
+        using (var change = await LibraryChanges.BeginAsync(db, 1, CancellationToken.None))
+        {
+            change.TouchAlbum("2024/Gardasee");
+            change.Touch("2024/Gardasee/UP.jpg");
+        }
+
+        using (var held = await watch.CompareAsync(CancellationToken.None))
+        {
+            Assert.False(held.Covers("2023/Fest/IMG_1.jpg"));
+            Assert.True(held.Covers("2024/Neu/IMG_2.jpg"));
+            Assert.True(held.Covers("2024/Gardasee/UP.jpg"));
+            Assert.False(held.Covers("2024/Gardasee/NAS_1.jpg"));
+            Assert.False(held.Covers("2024/Gardasee"));
+            Assert.True(held.CoversAlbum("2024/Gardasee"));
+            Assert.True(held.CoversAlbum("2024/Neu/Tag 1"));
+            Assert.False(held.CoversAlbum("2024/Gardasee/Tag 2"));
+        }
+
+        // a second scan beside it watches from its own start; the first one ending leaves the second its places
+        var second = LibraryChanges.Watch(db, 1);
+        using (var change = await LibraryChanges.BeginAsync(db, 1, CancellationToken.None))
+        {
+            change.Touch("2025/Party");
+        }
+
+        watch.Dispose();
+        using (var held = await second.CompareAsync(CancellationToken.None))
+        {
+            Assert.True(held.Covers("2025/Party"));
+            Assert.False(held.Covers("2024/Neu"));
+        }
+
+        second.Dispose();
+    }
+
     [Theory]
     [InlineData("2023.11.09 Hochzeit Julius", 2023, 11, 9, "Hochzeit Julius")]
     [InlineData("2023-11-09 Hochzeit", 2023, 11, 9, "Hochzeit")]

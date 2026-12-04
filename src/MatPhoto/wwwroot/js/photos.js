@@ -162,13 +162,7 @@ class PhotoGrid {
       const data = await request('GET', `${base}/live/timeline?scope=${encodeURIComponent(this.scope)}${this.filterQuery}`);
       this.status.hidden = true;
       if (!data.buckets.length) {
-        if (this.filterQuery) {
-          // nothing matches the filter: say so (the empty state speaks of a library without photos)
-          this.status.replaceChildren(icon('filter'), el('span', { text: t('Grid.NoMatch') }));
-          this.status.hidden = false;
-          return;
-        }
-        this.root.querySelector('[data-grid-empty]').hidden = false;
+        this.showEmpty();
         return;
       }
       this.sections = data.buckets.map(b => ({ key: b.k, label: b.label, year: b.y, count: b.n, items: null, rows: null, top: 0, height: 0, node: null, loading: null }));
@@ -346,10 +340,29 @@ class PhotoGrid {
     this.markScrubber(view);
   }
 
+  /** What of the canvas is in view, in its own coordinates: from the lower edge of the bar that sticks to the top of the scroller to its bottom. */
   viewport() {
-    const rect = this.canvas.getBoundingClientRect();
-    const top = -rect.top;
-    return { top, bottom: top + this.scroller.clientHeight };
+    const top = this.edge() - this.canvas.getBoundingClientRect().top;
+    return { top: top + this.covered(), bottom: top + this.scroller.clientHeight };
+  }
+
+  /** The top of the scroller in the window (0 when the page itself scrolls: the page of a link). */
+  edge() {
+    return this.scroller === document.scrollingElement ? 0 : this.scroller.getBoundingClientRect().top;
+  }
+
+  /** The height the bar that sticks to the top of the scroller covers (the top bar, the head of the page of a link). */
+  covered() {
+    const bar = this.scroller.querySelector('.mat-topbar, .md-share-head');
+    return bar && getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0;
+  }
+
+  /**
+   * The scroll position that puts the point <y> of the canvas at the top of what is in view, just below that bar. Measured on the screen: offsetTop counts
+   * from the grid (it is positioned), not from the scroller, and leaves out whatever lies above the grid – the albums inside an album, the head of a person.
+   */
+  scrollFor(y) {
+    return this.scroller.scrollTop + this.canvas.getBoundingClientRect().top - this.edge() + y - this.covered();
   }
 
   async load(s) {
@@ -444,7 +457,25 @@ class PhotoGrid {
     ids.forEach(id => this.selected.delete(id));
     this.redraw();
     this.selectionBar.update();
-    if (!this.sections.length) this.root.querySelector('[data-grid-empty]').hidden = false;
+    if (!this.sections.length) this.showEmpty();
+  }
+
+  /**
+   * Shows that the grid has no photos (none loaded, or the last ones went into the trash). With a filter it says that nothing matches and keeps the filter to
+   * change – the album or the library still has photos, and the empty state would speak of one without any. Without a filter, where the grid is one part of
+   * a page (`data-grid-part`: the photos of an album with albums inside), it takes that part away: the page is not empty, and "This album is empty" under its
+   * albums would say it is.
+   */
+  showEmpty() {
+    this.root.querySelector('[data-grid-scrubber]')?.setAttribute('hidden', '');
+    if (this.filterQuery) {
+      this.status.replaceChildren(icon('filter'), el('span', { text: t('Grid.NoMatch') }));
+      this.status.hidden = false;
+      return;
+    }
+    const part = this.root.closest('[data-grid-part]');
+    if (part) part.hidden = true;
+    else this.root.querySelector('[data-grid-empty]').hidden = false;
   }
 
   setFavorite(ids, on) {
@@ -462,14 +493,15 @@ class PhotoGrid {
     for (const s of this.sections) if (!years.length || years[years.length - 1].year !== s.year) years.push({ year: s.year, section: s });
     if (years.length < 2) return;
     nav.replaceChildren(...years.map(y => el('button', { type: 'button', class: 'md-scrubber__year', text: String(y.year), dataset: { key: y.section.key },
-      onclick: () => { this.scroller.scrollTo({ top: this.canvas.offsetTop + y.section.top - 8, behavior: reduceMotion() ? 'auto' : 'smooth' }); } })));
+      onclick: () => { this.scroller.scrollTo({ top: this.scrollFor(y.section.top) - 8, behavior: reduceMotion() ? 'auto' : 'smooth' }); } })));
     nav.hidden = false;
   }
 
   markScrubber(view) {
     const nav = this.root.querySelector('[data-grid-scrubber]');
     if (!nav || nav.hidden) return;
-    const current = this.sections.find(s => s.top + s.height > view.top) || this.sections[0];
+    // the month at the top of the view; a month of which only the space below its last row (16) is left there is over – a year of the bar puts its month 8 below the edge
+    const current = this.sections.find(s => s.top + s.height > view.top + 16) || this.sections[0];
     for (const b of nav.children) b.classList.toggle('is-active', Number(b.textContent) === current.year);
   }
 
@@ -511,9 +543,8 @@ class PhotoGrid {
     for (const s of this.sections) {
       const b = s.blocks?.find(x => x.kind === 'tile' && x.item.i === id);
       if (b) {
-        const y = this.canvas.offsetTop + s.top + b.y;
         const view = this.viewport();
-        if (s.top + b.y < view.top || s.top + b.y + b.h > view.bottom) this.scroller.scrollTop = y - this.scroller.clientHeight / 3;
+        if (s.top + b.y < view.top || s.top + b.y + b.h > view.bottom) this.scroller.scrollTop = this.scrollFor(s.top + b.y) - (view.bottom - view.top) / 3;
         requestAnimationFrame(() => this.canvas.querySelector(`.md-tile[data-id="${id}"]`)?.focus({ preventScroll: true }));
         return;
       }

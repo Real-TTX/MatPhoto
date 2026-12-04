@@ -61,13 +61,30 @@ public static partial class AlbumNames
         return text.Length == 0 ? prefix : $"{prefix} {text}";
     }
 
-    /// <summary>A name that every file system takes: no slashes, colons or other forbidden characters, no dot or space at the end, at most 120 characters.</summary>
-    public static string Clean(string name)
+    /// <summary>
+    /// The folder name a save of an album gives it: its own name (<paramref name="folderName"/>) while the date and the title are those it has – a move or a new
+    /// description keeps <c>2023-11-09</c> of a camera's day folder, a colon of a Linux share –, else the date and the title in the pattern of the installation
+    /// (<see cref="Compose"/>).
+    /// </summary>
+    public static string NameFor(string folderName, DateOnly? albumDate, string albumTitle, DateOnly? date, string? title, string dateFormat)
+        => date == albumDate && string.Equals((title ?? string.Empty).Trim(), albumTitle, StringComparison.Ordinal) ? folderName : Compose(date, title, dateFormat);
+
+    /// <summary>
+    /// The longest name of a file or a folder a file system takes: 255 – bytes in UTF-8 on ext4, ZFS and Btrfs, characters (UTF-16 units) on NTFS, SMB and APFS;
+    /// a name of more characters no file system takes.
+    /// </summary>
+    public const int MaxFileName = 255;
+
+    /// <summary>
+    /// A name that every file system takes: no slashes, colons or other forbidden characters, no dot or space at the end, at most <paramref name="max"/> characters
+    /// (120: a title; a folder name of a date and a title may be longer, never more than <see cref="MaxFileName"/>).
+    /// </summary>
+    public static string Clean(string name, int max = 120)
     {
         var text = SpacesRegex().Replace(ForbiddenRegex().Replace(name, " "), " ").Trim().TrimEnd('.', ' ');
-        if (text.Length > 120)
+        if (text.Length > max)
         {
-            text = text[..120].TrimEnd('.', ' ');
+            text = text[..max].TrimEnd('.', ' ');
         }
 
         return text is "." or ".." ? string.Empty : text;

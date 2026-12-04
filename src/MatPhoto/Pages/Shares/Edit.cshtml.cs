@@ -35,6 +35,9 @@ public sealed class EditModel(AppDbContext db, LibrarySettings settings, IMemory
 
     public ShareTarget Target { get; private set; } = null!;
 
+    /// <summary>The album has albums inside it, which the link leaves out (it shows the album's own photos): the page says so.</summary>
+    public bool AlbumsLeftOut { get; private set; }
+
     public ShareDetail? Share { get; private set; }
 
     public string Heading { get; private set; } = string.Empty;
@@ -137,6 +140,7 @@ public sealed class EditModel(AppDbContext db, LibrarySettings settings, IMemory
             ReadOnly = !Share.IsMine;
             Heading = Share.Title ?? Share.Target.Name;
             Address = $"{await OriginAsync()}/s/{Share.Token}";
+            AlbumsLeftOut = Target.IsAlbum && await AlbumService.HasAlbumsInsideAsync(db, UserId, Target.Id, ct);
             return true;
         }
 
@@ -147,6 +151,7 @@ public sealed class EditModel(AppDbContext db, LibrarySettings settings, IMemory
 
         Target = target;
         Heading = Text.T("Shares.NewFor", target.Name);
+        AlbumsLeftOut = target.IsAlbum && await AlbumService.HasAlbumsInsideAsync(db, UserId, target.Id, ct);
         return true;
     }
 }

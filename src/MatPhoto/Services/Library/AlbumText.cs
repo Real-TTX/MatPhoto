@@ -1,10 +1,38 @@
 using System.Globalization;
+using MatPhoto.Localization;
 
 namespace MatPhoto.Services.Library;
 
 /// <summary>How the dates of an album read: "9 Nov 2023", "9 – 12 Nov 2023", "28 Dec 2023 – 2 Jan 2024".</summary>
 public static class AlbumText
 {
+    /// <summary>
+    /// The line of an album under its name in the suggestions of the search: its dates and the album it lies in ("14 Jul 2024 · in Urlaube"), as its card says –
+    /// two albums of one name in two albums tell apart.
+    /// </summary>
+    public static string Line(AlbumCard album)
+    {
+        var dates = Dates(album.AlbumDate, album.StartDate, album.EndDate);
+        if (album.Parent is not { } parent)
+        {
+            return dates;
+        }
+
+        var where = Text.T("Albums.In", parent);
+        return dates.Length == 0 ? where : $"{dates} · {where}";
+    }
+
+    /// <summary>
+    /// The first line of the card of an album under its name: how many photos everything in it has, then its dates ("2,345 items · 12 May 2005 – 3 Aug 2024").
+    /// The number first: a phone's narrow card cuts a long line at its end, and the dates of an album with albums inside span years – cut, they still say when.
+    /// </summary>
+    public static string Meta(AlbumCard album)
+    {
+        var count = Text.T("Explore.Count", album.TotalCount.ToString("N0", CultureInfo.CurrentCulture));
+        var dates = Dates(album.AlbumDate, album.StartDate, album.EndDate);
+        return dates.Length == 0 ? count : $"{count} · {dates}";
+    }
+
     public static string Dates(DateOnly? albumDate, DateTime? start, DateTime? end)
     {
         var culture = CultureInfo.CurrentUICulture;

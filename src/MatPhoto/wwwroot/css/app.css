@@ -114,6 +114,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .md-section { display: flex; flex-direction: column; gap: var(--mat-space-3); }
 .md-section__title { display: flex; align-items: center; gap: var(--mat-space-2); margin: 0; font-size: var(--mat-fs-md); }
 .md-section__title .mat-icon { color: var(--mat-text-muted); }
+.md-section__count { color: var(--mat-text-muted); font-size: var(--mat-fs-sm); font-weight: 400; }
 
 /* ---- Cards with a picture (albums, places, types) ---------------------------------------------------------------------------- */
 .md-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: var(--mat-space-4); }
@@ -136,7 +137,17 @@ a.md-card:focus-visible .md-card__media { box-shadow: var(--mat-focus-ring); }
 /* the folder and the description of an album or a list */
 .md-album-where { display: flex; align-items: center; gap: var(--mat-space-2); margin: 0; color: var(--mat-text-muted); font-size: var(--mat-fs-sm); overflow-wrap: anywhere; }
 .md-album-where .mat-icon { flex: none; width: 16px; height: 16px; }
+/* the albums an album lies in, on a phone (its top bar hides the crumbs) */
+.md-album-in { display: none; align-items: center; flex-wrap: wrap; gap: var(--mat-space-1) var(--mat-space-2); margin: 0; color: var(--mat-text-muted); font-size: var(--mat-fs-sm); overflow-wrap: anywhere; }
+.md-album-in .mat-icon { flex: none; width: 16px; height: 16px; }
+@media (max-width: 599px) { .md-album-in { display: flex; } }
+/* its links stand in for the crumbs, which are 44 px on a touch screen (MOBILE-04): the same look, more room around it */
+@media (pointer: coarse) {
+  .md-album-in { row-gap: 0; }
+  .md-album-in a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+}
 .md-album-text { margin: 0; max-width: 70ch; }
+.md-album-will { overflow-wrap: anywhere; }
 .md-thumb { display: inline-grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: var(--mat-radius-sm); overflow: hidden; background: var(--mat-surface-3); }
 .md-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .md-thumb .mat-icon[data-colour] { color: var(--mat-swatch); }
@@ -146,7 +157,12 @@ a.md-card:focus-visible .md-card__media { box-shadow: var(--mat-focus-ring); }
 .md-grid__status { display: flex; align-items: center; gap: var(--mat-space-2); margin: 0; color: var(--mat-text-muted); }
 .md-grid__status[hidden] { display: none; }
 .md-grid__canvas { position: relative; min-height: 40vh; }
-@media (min-width: 900px) { .md-grid:has(.md-scrubber:not([hidden])) { padding-right: 56px; } }
+/* the year bar lies over the right edge of the page: the grid keeps clear of it, and so does everything of the page beside the grid (the albums inside an
+   album above its photos, a long folder line) – not a part that holds the grid, whose grid keeps clear itself */
+@media (min-width: 900px) {
+  .md-grid:has(.md-scrubber:not([hidden])) { padding-right: 56px; }
+  .mat-page:has(.md-scrubber:not([hidden])) > :not(.md-grid):not(:has(.md-grid)) { margin-right: 56px; }
+}
 
 /* a month: its title and its days, the tiles placed by photos.js (left, top, width and height are data, set by the script) */
 .md-month { position: absolute; left: 0; right: 0; }

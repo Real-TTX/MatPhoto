@@ -7,6 +7,7 @@
     ViewData["Crumbs"] = Model.IsNew
         ? new List<(string, string?)> { (L["Albums.Title"].Value, "/Albums"), (L["Common.New"].Value, null) }
         : new List<(string, string?)> { (L["Albums.Title"].Value, "/Albums"), (Model.Heading, $"/Albums/View/{Model.Id}"), (L["Common.Edit"].Value, null) };
+    var folders = $"album-folders-{Model.StorageId}";
 }
 
 <form class="mat-form" method="post" novalidate>
@@ -17,19 +18,46 @@
             @if (Model.IsNew)
             {
                 <md-field name="StorageId" kind="radios" label="@L["Albums.Storage"]" value="@Model.StorageId" options="Model.Storages" />
-                <md-field name="ParentFolder" label="@L["Albums.Parent"]" value="@Model.ParentFolder" maxlength="1000" optional mono hint="@L["Albums.Parent.Hint"]" autocomplete="off" />
+                <md-field name="ParentFolder" label="@L["Albums.Parent"]" value="@Model.ParentFolder" maxlength="1000" optional mono hint="@L["Albums.Parent.Hint"]" autocomplete="off" list="@folders" />
             }
             else
             {
                 <p class="md-album-where">@Ui.Icon("folder")<span class="mat-mono">@Model.Where</span></p>
+                @if (!Model.IsRoot)
+                {
+                    <md-field name="ParentFolder" label="@L["Albums.LiesIn"]" value="@Model.ParentFolder" maxlength="1000" optional mono hint="@L["Albums.LiesIn.Hint"]" autocomplete="off" list="@folders" />
+                    @* the field as shown: only a change of it moves the album *@
+                    <input type="hidden" name="ParentFolderShown" value="@Model.ParentFolderShown" />
+                }
+            }
+            @foreach (var (storage, storageName, list) in Model.FolderLists)
+            {
+                @* the folders of the storage as suggestions (the albums and the folders above them); "/" is its top *@
+                <datalist id="album-folders-@storage" data-storage="@storageName">
+                    <option value="/" label="@L["Albums.Top"]"></option>
+                    @foreach (var folder in list)
+                    {
+                        <option value="@folder"></option>
+                    }
+                </datalist>
+            }
+            @if (Model.FolderLists.Count > 0)
+            {
+                @* whether the folder sent is one of these suggestions (album-folders.js): one that is gone by then is not made again *@
+                <input type="hidden" name="ParentFolderOffered" value="false" />
             }
             @if (!Model.IsRoot)
             {
                 <div class="mat-form__grid">
                     <md-field name="Date" kind="date" label="@L["Albums.Date"]" value="@Model.Date" optional hint="@L["Albums.Date.Hint"]" />
-                    <md-field name="Title" label="@L["Albums.TitleField"]" value="@Model.Title" maxlength="110" required msg-required="@L["Common.NameRequired"]" autocomplete="off" />
+                    @* not required: a date alone names an album (a camera's day folder 2023-11-09); the server says when both are empty *@
+                    <md-field name="Title" label="@L["Albums.TitleField"]" value="@Model.Title" maxlength="110" hint="@L["Albums.TitleField.Hint"]" autocomplete="off" />
                 </div>
-                <p class="mat-hint">@L["Albums.NameWillBe"] <strong class="mat-mono">@Model.Example</strong></p>
+                @* the folder after the save, as the fields say while they are typed in (album-folders.js): its name from the date and the title – its own while they
+                   stay as they are –, its place from the storage and the folder *@
+                var own = Model.Own;
+                <p class="mat-hint md-album-will">@L["Albums.NameWillBe"] <strong class="mat-mono" data-album-name data-format="@Model.DateFormat" data-folder="@own?.Folder"
+                    data-date="@own?.Date" data-title="@own?.Title">@Model.Example</strong> @L["Albums.PlaceWillBe"] <strong class="mat-mono" data-album-place>@Model.Destination</strong></p>
             }
         </div>
     </div>
@@ -42,3 +70,10 @@
     <md-buttons save="@L[Model.IsNew ? "Albums.Create" : "Common.Save"]" back="@(Model.IsNew ? "/Albums" : $"/Albums/View/{Model.Id}")" delete-handler="@(Model.IsNew || Model.IsRoot ? null : "Delete")"
                 delete-label="@L["Albums.Delete"]" delete-confirm="@L["Albums.DeleteConfirm", Model.FolderName]" />
 </form>
+
+@section Scripts {
+    @if (Model.FolderLists.Count > 0)
+    {
+        <script src="~/js/album-folders.js" asp-append-version="true"></script>
+    }
+}

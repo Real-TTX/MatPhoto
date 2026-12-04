@@ -360,7 +360,7 @@ public static class LibraryEndpoints
                 groups.Add(new
                 {
                     name = Text.T("Albums.Title"),
-                    items = albums.Items.Select(a => new { title = a.Name, text = AlbumText.Dates(a.AlbumDate, a.StartDate, a.EndDate), href = $"/Albums/View/{a.Id}", icon = "album", kind = "album", id = a.Id.ToString(CultureInfo.InvariantCulture) }),
+                    items = albums.Items.Select(a => new { title = a.Name, text = AlbumText.Line(a), href = $"/Albums/View/{a.Id}", icon = "album", kind = "album", id = a.Id.ToString(CultureInfo.InvariantCulture) }),
                 });
             }
 

@@ -140,6 +140,21 @@ public sealed class StorageRemoteTests : IDisposable
 
             _ = await provider.SpaceAsync(None); // not every server tells; it must not fail
 
+            // an empty folder is removed on its own, one with anything in it stays (WebDAV has no such step: it deletes a folder with everything in it)
+            await provider.CreateFolderAsync($"{top}/empty", None);
+            if (settings.Kind == StorageKind.WebDav)
+            {
+                Assert.False(await provider.RemoveEmptyFolderAsync($"{top}/empty", None));
+                Assert.NotNull(await provider.GetAsync($"{top}/empty", None));
+            }
+            else
+            {
+                Assert.True(await provider.RemoveEmptyFolderAsync($"{top}/empty", None));
+                Assert.Null(await provider.GetAsync($"{top}/empty", None));
+                await Assert.ThrowsAnyAsync<Exception>(() => provider.RemoveEmptyFolderAsync($"{top}/moved", None));
+                Assert.NotNull(await provider.GetAsync($"{top}/moved/c.txt", None));
+            }
+
             await provider.DeleteAsync($"{top}/moved", None);
             Assert.Null(await provider.GetAsync($"{top}/moved", None));
             Assert.Equal(StorageError.InvalidPath, (await Assert.ThrowsAsync<StorageException>(() => provider.ListAsync("../", None))).Code);

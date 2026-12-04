@@ -1666,6 +1666,11 @@ public sealed class AppApiTests : IAsyncLifetime
         await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums", new { path = ".matphoto-trash/x" }, Json), HttpStatusCode.BadRequest);
         Assert.Contains(new AlbumDto("2026/2026.12.24 Weihnachten", 0), await ReadAsync<List<AlbumDto>>(await api.GetAsync($"libraries/{Library}/albums")));
 
+        // a part no file system takes (more than 255 characters): the request is wrong (400), not the storage (500), and nothing is made
+        Assert.Equal("path", (await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums", new { path = "2027/" + new string('a', 300) }, Json),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.False(Directory.Exists(Path.Combine(Photos, "2027")));
+
         // renamed (and moved to another year): the photos keep their ids and come in the change feed with their new album
         const string renamed = "2024/2024.07.14 Sommer am Plöner See";
         Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = Summer, newPath = renamed }, Json)).IsSuccessStatusCode);
@@ -1675,7 +1680,14 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.All(changes.Items, m => Assert.Equal(renamed, m.AlbumPath));
         Assert.Contains(renamed, changes.Albums);
         await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = renamed, newPath = Harz }, Json), HttpStatusCode.Conflict);
+        Assert.Equal("newPath", (await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = renamed, newPath = renamed + "/Tag 1" }, Json),
+            HttpStatusCode.BadRequest)).Field);
         await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = "gibt es nicht", newPath = "x" }, Json), HttpStatusCode.NotFound);
+        Assert.Equal("newPath", (await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = renamed, newPath = "2024/" + new string('a', 300) }, Json),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("newPath", (await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = renamed, newPath = "2024/" + new string('ü', 200) }, Json),
+            HttpStatusCode.BadRequest)).Field); // 200 characters, 400 bytes: too long for ext4, refused as always
+        Assert.True(File.Exists(Path.Combine(Photos, renamed, "IMG_2041.JPG")));
 
         // into the trash: the album and its photos; every photo can come back
         Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums/trash", new { path = renamed }, Json)).IsSuccessStatusCode);
@@ -1711,6 +1723,12 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal("Neu", again.AlbumPath);
         Assert.Contains(await ReadAsync<List<AlbumDto>>(await api.GetAsync($"libraries/{Library}/albums")), a => a.Path == "Neu" && a.PhotoCount == 1);
         await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/media/move", new { ids = new[] { "999999" }, albumPath = "Neu" }, Json), HttpStatusCode.NotFound);
+
+        // into a folder no file system takes (more than 255 characters): 400, and nothing is made
+        Assert.Equal("albumPath", (await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/media/move",
+            new { ids = new[] { photo.Id }, albumPath = "2027/" + new string('a', 300) }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.False(Directory.Exists(Path.Combine(Photos, "2027")));
+        Assert.Equal("Neu", (await AllMediaAsync(api)).Single(m => m.Id == photo.Id).AlbumPath);
     }
 
     [DbFact]
@@ -1772,6 +1790,16 @@ public sealed class AppApiTests : IAsyncLifetime
 
         using var text = new MultipartFormDataContent { { new StringContent("2026"), "albumPath" }, { new StringContent("hello"), "file", "notes.txt" } };
         Assert.Equal("file", (await ErrorAsync(await api.PostAsync($"libraries/{Library}/media", text), HttpStatusCode.BadRequest)).Field);
+
+        // into a folder no file system takes (more than 255 characters): 400 on the album, and nothing is made
+        await using var second = File.OpenRead(source);
+        using var tooLong = new MultipartFormDataContent
+        {
+            { new StringContent("2027/" + new string('a', 300)), "albumPath" },
+            { new StreamContent(second), "file", "DSC_0002.JPG" },
+        };
+        Assert.Equal("albumPath", (await ErrorAsync(await api.PostAsync($"libraries/{Library}/media", tooLong), HttpStatusCode.BadRequest)).Field);
+        Assert.False(Directory.Exists(Path.Combine(Photos, "2027")));
     }
 
     // ---- collections -------------------------------------------------------------------------------------------------------------------

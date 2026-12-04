@@ -17,27 +17,7 @@
     }
     else
     {
-        <div class="md-cards md-cards--albums">
-            @foreach (var a in Model.Items)
-            {
-                <a class="md-card" href="/Albums/View/@a.Id">
-                    <span class="md-card__media">
-                        @if (a.CoverId is { } c && a.CoverHash is { Length: >= 12 } h)
-                        {
-                            <img src="/media/@c/thumb?v=@h[..12]" alt="" loading="lazy" decoding="async" />
-                        }
-                        else
-                        {
-                            @Ui.Icon("album", "md-card__placeholder")
-                        }
-                    </span>
-                    <span class="md-card__body">
-                        <span class="md-card__title">@(a.Title.Length > 0 ? a.Title : a.Name)</span>
-                        <span class="md-card__meta">@AlbumText.Dates(a.AlbumDate, a.StartDate, a.EndDate) · @L["Explore.Count", a.MediaCount.ToString("N0")]</span>
-                    </span>
-                </a>
-            }
-        </div>
+        <partial name="_AlbumCards" model="Model.Items" />
     }
 
     <partial name="_Pager" model="Model.Pager" />

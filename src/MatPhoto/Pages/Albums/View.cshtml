@@ -4,17 +4,53 @@
 @{
     var a = Model.Album;
     var title = a.Title.Length > 0 ? a.Title : a.Name;
+    var children = Model.Children;
+
+    // an album with no photos of its own but with albums inside is their folder: no empty grid, the dates are those of everything in it; its own photos are
+    // looked at, not its count (a scan counts at its end: photos copied into its folder show while the scan reads them)
+    var grid = Model.OwnPhotos;
+    var start = children.Select(c => c.StartDate).Append(a.StartDate).Where(d => d is not null).Min();
+    var end = children.Select(c => c.EndDate).Append(a.EndDate).Where(d => d is not null).Max();
+    var sub = new List<string>();
+    var dates = AlbumText.Dates(a.AlbumDate, start, end);
+    if (dates.Length > 0)
+    {
+        sub.Add(dates);
+    }
+
+    // the photos of everything in it, as its card in the list says (and as its dates are); its own photos, when it has albums inside too, at the heading of its grid
+    var own = L["Explore.Count", a.MediaCount.ToString("N0")].Value + " · " + Ui.Bytes(a.Bytes);
+    if (children.Count == 0)
+    {
+        sub.Add(own);
+    }
+    else
+    {
+        sub.Add(L["Explore.Count", (a.MediaCount + children.Sum(c => c.TotalCount)).ToString("N0")].Value);
+        sub.Add(children.Count == 1 ? L["Albums.CountOne"].Value : L["Albums.Count", children.Count.ToString("N0")].Value);
+    }
+
     ViewData["Title"] = title;
-    ViewData["PageSub"] = AlbumText.Dates(a.AlbumDate, a.StartDate, a.EndDate) + " · " + L["Explore.Count", a.MediaCount.ToString("N0")].Value + " · " + Ui.Bytes(a.Bytes);
+    ViewData["PageSub"] = string.Join(" · ", sub);
     ViewData["NavKey"] = "albums";
     ViewData["Width"] = "wide";
-    ViewData["Crumbs"] = new List<(string, string?)> { (L["Albums.Title"].Value, "/Albums"), (title, null) };
+
+    // the crumbs: Albums › the albums it lies in › this one
+    var crumbs = new List<(string, string?)> { (L["Albums.Title"].Value, "/Albums") };
+    crumbs.AddRange(Model.Parents.Select(p => (p.Name, (string?)$"/Albums/View/{p.Id}")));
+    crumbs.Add((title, null));
+    ViewData["Crumbs"] = crumbs;
 }
 @section TopActions {
-    <partial name="_GridZoom" />
-    @if (Library.Current.SharingEnabled)
+    @if (grid)
     {
-        <a class="mat-btn mat-btn--ghost mat-btn--icon" href="/Shares/Edit?album=@a.Id" aria-label="@L["Shares.ShareAlbum"]" data-tip="@L["Shares.ShareAlbum"]">@Ui.Icon("link")</a>
+        <partial name="_GridZoom" />
+    }
+    @* a link shows the album's own photos: one with none, only albums inside, would show nothing; one with albums inside says it leaves them out *@
+    @if (Library.Current.SharingEnabled && grid)
+    {
+        var tip = L[children.Count > 0 ? "Shares.ShareAlbumOwn" : "Shares.ShareAlbum"];
+        <a class="mat-btn mat-btn--ghost mat-btn--icon" href="/Shares/Edit?album=@a.Id" aria-label="@tip" data-tip="@tip">@Ui.Icon("link")</a>
     }
     @if (a.CanEdit && a.Path.Length > 0)
     {
@@ -22,14 +58,61 @@
     }
 }
 
+@* the albums it lies in, for a phone: its top bar has no room for the crumbs *@
+@if (Model.Parents.Count > 0)
+{
+    <nav class="md-album-in" aria-label="@L["Albums.LiesIn"]">
+        @Ui.Icon("album")<span>@L["Albums.LiesIn"]</span>
+        @for (var i = 0; i < Model.Parents.Count; i++)
+        {
+            if (i > 0)
+            {
+                <span aria-hidden="true">›</span>
+            }
+            <a href="/Albums/View/@Model.Parents[i].Id">@Model.Parents[i].Name</a>
+        }
+    </nav>
+}
 <p class="md-album-where">@Ui.Icon("folder")<span class="mat-mono">@a.StorageName / @(a.Path.Length == 0 ? "" : a.Path)</span></p>
 @if (!string.IsNullOrWhiteSpace(a.Description))
 {
     <p class="md-album-text">@a.Description</p>
 }
 
-<partial name="_PhotoGrid" model="@(new GridModel("album:" + a.Id, title, "album", L["Albums.EmptyAlbum"].Value, L["Albums.EmptyAlbumText"].Value) { AlbumId = a.Id })" />
+@if (children.Count > 0)
+{
+    <section class="md-section" aria-labelledby="album-albums">
+        <h2 class="md-section__title" id="album-albums">@Ui.Icon("album")@L["Albums.Inside"]</h2>
+        <partial name="_AlbumCards" model="children" />
+    </section>
+}
+
+@if (grid)
+{
+    var photos = new GridModel("album:" + a.Id, title, "album", L["Albums.EmptyAlbum"].Value, L["Albums.EmptyAlbumText"].Value) { AlbumId = a.Id };
+    if (children.Count > 0)
+    {
+        @* one part of the page: when its last photo goes into the trash, the part goes (data-grid-part) – the album is not empty, the albums inside stay *@
+        <section class="md-section" aria-labelledby="album-photos" data-grid-part>
+            <h2 class="md-section__title" id="album-photos">
+                @Ui.Icon("image")@L["Photos.Title"]
+                @if (a.MediaCount > 0)
+                {
+                    <span class="md-section__count">@own</span>
+                }
+            </h2>
+            <partial name="_PhotoGrid" model="photos" />
+        </section>
+    }
+    else
+    {
+        <partial name="_PhotoGrid" model="photos" />
+    }
+}
 
 @section Scripts {
-    <script type="module" src="~/js/photos.js" asp-append-version="true"></script>
+    @if (grid)
+    {
+        <script type="module" src="~/js/photos.js" asp-append-version="true"></script>
+    }
 }

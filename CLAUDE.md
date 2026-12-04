@@ -7,7 +7,7 @@ Guidance for working in this repository. Keep it in sync with the code: update i
 A photo library in the browser (like the photo apps people know) that leaves the photos where they are: on **storages** – folders of the server (bind mounts of a
 NAS below `/storage`) and shares over **SMB, WebDAV, SFTP, FTP** (the providers of MatFile/MatDrive). A storage that is a *library* is **scanned** (sync, every
 `ScanIntervalMinutes`): every folder with photos or videos is an **album** – the album IS the folder, its name is human readable (`2023.11.09 Hochzeit Julius`, the
-pattern `AlbumDateFormat`), renaming the album renames the folder. **Lists** (`Collection`) link photos of any album for a project, links only. **Shared links** (`Share`, `/s/{token}`) show one album or list to people without an account. Thumbnails and previews
+pattern `AlbumDateFormat`), renaming the album renames the folder, and albums lie in albums by their folders (an album moves into another one). **Lists** (`Collection`) link photos of any album for a project, links only. **Shared links** (`Share`, `/s/{token}`) show one album or list to people without an account. Thumbnails and previews
 are made once (ImageMagick via Magick.NET: JPEG, HEIC, PNG, WebP, AVIF, TIFF, RAW; ffmpeg for videos) and kept in the **cache**: the data volume or a folder of a
 storage (the NAS), keyed by the content hash. **Explore** makes automatic albums: places (offline reverse geocoding with GeoNames, `Resources/Geo`), types
 (videos, screenshots, selfies, panoramas, Live Photos, animations, RAW, no date, no place), years, cameras. **Duplicates**: the same file (SHA-256) and similar pictures
@@ -31,7 +31,39 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
 - **Build:** `dotnet build MatPhoto.slnx` (SDK 10, `global.json`). Expected: 0 warnings, 0 errors.
 - **Tests:** `dotnet test`. Database tests run when `MATPHOTO_TEST_DB` is set (an administrator connection string, e.g.
   `Host=localhost;Port=4832;Username=matphoto;Password=matphoto;Database=postgres` while the local stack runs); each test creates, migrates and drops a database of its own.
-  `LibraryDbTests`: scan, visibility, moves, album rename and trash, duplicates, lists, shared links (what a link shows, expiry, withdrawal), people (grouping, naming, joining, "not this person", forgetting). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: names, dates, places, scopes, the import suggestion, dHash,
+  `LibraryDbTests`: scan, visibility, moves, album rename and trash, albums inside albums (a move into another album with its photos and albums, name and place
+  in one save, the refusals and their fields – a folder of that name in another folder named with the folder and the name, the apps' text unchanged –, the top of a storage stays, the apps' rename is the same move, an emptied year folder goes and a folder with
+  anything in it stays and so does one where another storage begins, the list at the top and a search of all, the page of an album with its crumbs and the
+  albums inside, the folder suggestions, the year filter – a photo of that year, a print of 1962 in an album of 2023 offers 1962 and none of the years between –
+  and the number of photos of everything in an album, the place unchanged saved without a look at the storage, a folder taken as the storage spells it –
+  two spaces, another case – and the next scan finding every album, nothing into a folder the storage excludes – web and apps –, no change of case onto another
+  album, no new album and no trash or move of a record the storage spells in another case, a dated title of 110 characters – the apps reach it by its path –,
+  a move the storage refuses leaves no folder made for it, one the database cannot save puts the folder back, one the person leaves is finished, a move while a
+  scan lists loses no record, no move onto the records of a folder gone outside MatPhoto, an album named by its date alone moves and a save keeps the name it
+  has, an album with an emoji and an album inside moves into a folder a Mac named – `ü` as `u` and its dots – typed on a keyboard, the photos of an album with
+  albums inside shown before a scan counts them, a trashed album without photos of its own comes back with the albums in it – records, description, the empty
+  one with its folder – and a photo put back comes into its album where a move put it, a photo trashed while its album moves goes into the trash from where the
+  move put it, one put back or moved by an app while its album moves goes from or comes into where the move put it, a new album where a move put one meanwhile
+  is refused – web and apps –, a photo a scan reads while its album moves gets no second record at the old place, a photo moved on the NAS keeps its record when
+  MatPhoto changes its new folder while a scan reads it, and when MatPhoto changes its new or its old folder while a scan lists (none deleted, none made twice),
+  a trash, a restore and a move of photos hold the storage for one photo at a time (an upload or a new album meanwhile waits for one photo, not for all), a
+  photo put back brings back only the albums its trash took – not an album trashed on its own before,
+  not the old record of a folder the NAS renamed `kai` → `Kai`, whose place in the trash folder is the folder with photos of the trash on Windows and SMB –, a
+  move of a new album leaves what an old album of its path took into the trash where it was (put back, it brings back the old album), also an album trashed
+  on its own in the old one before it, and an album takes an album trashed in it along to the place of an album trashed later and on from there, an older
+  album moved onto the place of a trashed album and on leaves what that one trashed on its own where it was (put back, its photo comes back there), a trash or
+  a move of an album that waited for a move of the album it lies in goes from where that move put it (a rename of the apps, which sends the folder it read, is
+  renamed in that album where the move put it, never pulled out into the old place made again), a move into an album that moved meanwhile follows it – web
+  and apps, also into a plain folder in it, also with the folder typed in another case, also when that move committed after the request read its album and
+  before it looked at the folder or between two levels of that look (a folder beside the album in the album both lie in goes where that album went, never made
+  again at the top or in an album above that stayed; the apps get no 500) – and one into an album trashed meanwhile is refused with nothing made at its old
+  place, a save of an edit page made before a move of the album is refused and the person chooses again, and so is a folder the page offered that a move
+  or a trash took away since (web, a new album too), a
+  scan writes its new records a part at a time (a change meanwhile waits for one part, not for all, and what it touched gets no record of that scan), an
+  upload, a restore or a photo moved into an album while a scan writes or reads leaves none of the photos of the NAS in it out, a
+  trash lets go of each photo once saved, and one the person leaves is finished with the numbers of its albums, a
+  folder where another storage begins by another name of the NAS or through a link stays, and so does one where it may begin in the home of an SFTP/FTP account),
+  duplicates, lists, shared links (what a link shows, expiry, withdrawal), people (grouping, naming, joining, "not this person", forgetting). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: the edit page moves an album only when "Liegt in" was changed, a save keeps the name of the folder while its date and title stay, a path of the apps of any length a dated title makes and no part too long for a file system (more than 255 characters, or more than 120 and 255 bytes in UTF-8: 400, not the storage's 500), the line of an album in the suggestions of the search ("in Urlaube"), the card of an album says the number before the dates, a scan keeps the places changes touched while it runs however long it reads (`LibraryChanges`; a folder whose album record a change made covers only that record), names, dates, places, scopes, the import suggestion, dHash,
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German.
   `StorageRemoteTests` run against real SFTP/SMB/FTP/WebDAV servers when `MATPHOTO_TEST_STORAGES` is set (see the class).
   `AppApiTests`: every endpoint of the API for apps against its contract (MatPhoto in memory, answers read with the shapes and JSON options of ThixPhoto's
@@ -47,7 +79,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   in the trash; a restore too), a new key comes through the change feed with another version, `pictureVersion` changes with the pictures and never with the
   marks, a developed picture that cannot be made now is answered undeveloped with `X-MatPhoto-Picture: undeveloped` and `no-store` (API and link), a RAW with
   only Lightroom's colour noise reduction 25 is not developed. The host of these tests runs no background service (they scan when they mean to).
-  `StorageProviderTests`: the local folder as a location, the pool, the words of every error, a lock (SMB, WebDAV) is `Locked`, an FTP 550 is AccessDenied
+  `StorageProviderTests`: the local folder as a location, an empty folder removed alone (one with a hidden file stays), the pool, the words of every error, a lock (SMB, WebDAV) is `Locked`, an FTP 550 is AccessDenied
   only when it says so – and always to RETR of a file SIZE found (a small FTP server on the loopback, vsftpd's "Failed to open file.").
   `MarksTests`: the sidecar format (names of FORMAT.md, foreign properties kept, −1 = rejected, no DTD, the new tools with Adobe's and ThixPhoto's names, unsigned
   where Adobe writes no sign; the owned properties against the reader version), the key of a development (one of before keeps it; Lightroom's colour noise
@@ -83,22 +115,28 @@ src/MatPhoto
                              MediaFavorite, Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item,
                              Activity, SystemSetting (+ DevelopKeys), TrashItem, AppToken, DeviceLink), AppDbContext.cs, Migrations/ (AppApi: the sequence LibraryRevision
                              and its triggers; SidecarReader: every sidecar read again once; MediaRevisionDevelopHash: the trigger of Media also counts DevelopHash;
-                             SidecarFailures: the failed reads of a sidecar, the revision of the keys, the trigger also counts a development becoming unconfirmed or confirmed)
+                             SidecarFailures: the failed reads of a sidecar, the revision of the keys, the trigger also counts a development becoming unconfirmed or confirmed;
+                             AlbumNesting: the index IX_Album_StorageId_PathBytes, the paths of the albums in byte order; AlbumTrashedIn: `Album.TrashedInId`, the
+                             album a record the trash of an album deleted lay in)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
                              collections, the upload), AppAccess (device sign-in, tokens, "Connected apps", AppTokenHandler: the bearer scheme, only for /api/apps/v1)
-  Services/Storages/         the providers (like MatFile): IStorageProvider + Local/Smb/Sftp/Ftp/WebDav, PathGuard (every path), ConnectionPool, StorageConnections
+  Services/Storages/         the providers (like MatFile): IStorageProvider + Local/Smb/Sftp/Ftp/WebDav (RemoveEmptyFolderAsync: a folder alone, refused when not
+                             empty – rmdir, RMDIR, RMD, SMB; WebDAV has none), PathGuard (every path), ConnectionPool, StorageConnections
                              (providers, secrets, reachability), StorageMonitor (check every 5 min), StorageAdmin (administrators: list, save with secrets encrypted – the administrator who adds a storage becomes its Editor –,
                              test, delete, access), StorageAccess (the role of a person; VisibleIdsAsync limits EVERY query of the library), StorageFolders, StorageErrors
   Services/Library/          THE business layer of the photos, static classes taking the AppDbContext and the person:
-                             LibraryService (grids by MediaScope in month buckets, details, favourites, Explore, search), AlbumService (folders: list, create, rename,
-                             trash; by path for the apps), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar,
+                             LibraryService (grids by MediaScope in month buckets, details, favourites, Explore, search), AlbumService (folders: the list – the albums
+                             at the top, a search of all –, the page of an album – its crumbs, the albums inside –, the folder suggestions, create, THE move – another
+                             name and/or another folder or album, the web's save and the apps' rename –, trash; by path for the apps), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar,
                              dismiss), MediaActions (trash, move), TrashService (recorded trash: list, restore, empty), MarkService (marks and development: sidecar first,
                              then the record; the scan's sync of sidecars), Marks (PhotoMarks, DevelopSettings with Merge, MarkFilter), XmpSidecar (FORMAT.md of
                              ThixPhoto; ReaderVersion), DevelopEngine (ThixPhoto's develop pipeline on Magick pixels, with its constants: geometry, noise reduction
                              with radii by the long edge of the whole picture before the crop and Lightroom's colour noise 25 as its zero, Verstärken, tone and colour
                              with sky/foliage/golden hour/split toning, texture, clarity, glow, sharpening, grain with cells by the long edge of the part shown),
                              DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads,
-                             Suggest, decisions), ActivityLog; the machinery: LibraryScanner (hosted: sync of the storages; from the start also every library with a
+                             Suggest, decisions), ActivityLog, LibraryChanges (a change of files and records of a library and its scan kept apart: the
+                             change holds the storage, the scan leaves out what a change touched while it listed – the places kept while a scan that watches them runs, however long it
+                             reads, and not longer; `Touch` a file or folder with everything in it, `TouchAlbum` only the record of the album of a folder); the machinery: LibraryScanner (hosted: sync of the storages; from the start also every library with a
                              sidecar an older reader read, until none is left: again 5, 15, 60 minutes after a failed or incomplete scan, then hourly, at most 5 scans), MediaIndexer (hash, metadata, thumbnails;
                              large remote videos as head + tail), ImageRenderer (Magick.NET, dHash; a RAW is read by its format: the embedded camera JPEG turned by the EXIF orientation, LibRaw develops only when there is none), VideoTools (ffprobe/ffmpeg), MetadataReader (MetadataExtractor,
                              dates from names), GeoPlaces (offline towns), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),
@@ -119,9 +157,14 @@ src/MatPhoto
   Controls/                  ONE code base per control: <md-field>, <md-buttons>, <md-table>, <md-tabs>/<md-tab>
   Pages/                     Photos (timeline), Explore (+View?scope=), People (Index, View/{id} with "who is this?", Edit/{id}), Albums (Index, View/{id}, Edit), Lists (Index, View/{id}, Edit), Shares (Index, Edit: the links of the person), Link (`/s/{token}`, anonymous, `_LayoutShare`), Favorites, Search,
                              Duplicates, Import (Index, Review/{token}, History), Account (+ Apps: "Verbundene Apps", Apps/Link: the code of a device), Admin (Users, Storages: Edit/Access, Scans, System with tabs, Connections,
-                             Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _GridZoom
-  wwwroot/js/                photos.js (grid: buckets, justified rows, virtualisation, selection, the filter by marks, viewer with preload/swipe/zoom/slideshow and the marks), import.js (uploads, the viewer of the review page,
-                             folders, progress), scans.js, util.js, offline.js, pwa.js; sw.js (shell cache, thumbnails cache-first – never a `no-store` answer –, grids network-first)
+                             Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _AlbumCards (the album list, the albums inside an album) and _AlbumCard (one card, also of the search), _GridZoom
+  wwwroot/js/                photos.js (grid: buckets, justified rows, virtualisation, selection, the filter by marks, viewer with preload/swipe/zoom/slideshow and the marks;
+                             where the year bar and a closed viewer scroll to is measured on the screen against the scroller and its sticky bar – never `offsetTop`, which
+                             counts from the grid and leaves out what lies above it), import.js (uploads, the viewer of the review page,
+                             folders, progress), scans.js, util.js, offline.js, pwa.js, album-folders.js (the folder field of an album: the suggestions of the
+                             storage chosen, the hint "Der Ordner heißt 2023.11.09 Hochzeit und liegt in NAS / 2023" following the date and the title – in the pattern
+                             of the installation, its own name while they stay, as `AlbumNames.NameFor` – and the storage and the folder typed; the form says whether the folder sent is
+                             one of the suggestions, `ParentFolderOffered`); sw.js (shell cache, thumbnails cache-first – never a `no-store` answer –, grids network-first)
   wwwroot/css/app.css        accent + the styles of the app (prefix md-)
   Resources/Geo/             cities.tsv.gz + countries.tsv (GeoNames, CC BY 4.0: towns of 15,000 people or more)
 tools/SampleData             the sample photos of the local stack
@@ -176,10 +219,117 @@ from the sidecars read again; a restore from the trash makes the key again too. 
 comes to the apps, and the `version` of a photo with a development changes with it; `SidecarFailures` becoming more than 0 or 0 again too: `developRead`);
 never write it from code.
 **Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API is the only delete
-for good, of recorded items only.
+for good, of recorded items only. Where an item goes back follows a move of its album meanwhile (`MovePathsAsync` rewrites `OriginalPath` below the folder that
+moved, and the paths of the records of the albums trashed in it): it comes back into its album where that is now, not into a new album at the old place. Only
+what the trash took from the album that moves and the albums in it: an item by the album of its photo (the record of the photo keeps it), a deleted record
+below by the album it lay in when its trash took it (`Album.TrashedInId`: the nearest album above the album trashed, not the top, the same for every record
+that trash deleted; null for one a scan deleted) – it goes along when that album is the one that moves or one that goes along with it. Dates cannot tell this:
+an album trashed in the one that moves while it lay elsewhere goes along (also from the place of an album trashed later and on from there), but what lay
+at a place before an album came to it stays (an album trashed, a new one made at its path – or an older one moved there – and moved on: the old one's photos
+go back to the old place and bring back the old record, its description and its albums – also an album trashed on its own in the old one before). The
+trash of an album records only its photos (`<stamp> <name>` in the trash folder: `TrashService.TrashedAlbumOf` reads the album back from the paths); a photo
+of it brings back the album trashed and every album between it and the photo – their records, with descriptions, covers and links; a folder between that was
+no album stays none – and once the album trashed is back, the albums in it that hold no photo of the trash (an empty one has no item of its own, compared
+without the case: SMB and Windows ignore it) come back with their folders out of the trash folder, only a folder spelt exactly as the record
+(`ReviveAlbumsAsync`). Only the records that trash took: the trash of an album takes its moment once it holds the storage, to the second – the stamp of its
+folder in the trash folder and the `UpdateDate` of every record it deletes (`TrashService.Moment`) –, and a photo put back brings back the deleted records of
+exactly that time, never one deleted before or after (an album trashed on its own earlier, now a plain folder; the record a scan deleted when the NAS renamed
+`kai` to `Kai`, whose place in the trash folder IS the folder `Kai` on SMB and Windows, with photos of the trash in it). Whether an album in it still has a
+photo in the trash folder is read once per restore and counted down as the photos come back (`TrashService.InTrash`: read anew for each photo, a tree of
+10,000 photos would read its paths 10,000 times). The trash, `media/move`, the restore, the trash of an album and the move of an album read their records once
+they hold the storage (a move of their album – or of an album it lies in – before it changed their paths and the places the items go back to; an album moves
+from where it is now, looked at again, and one trashed meanwhile is not found; the folder it lay in when the request read it stays the folder it lies in, and
+another folder follows the nearest album it lies in or is – `Urlaube/Sommer` becomes `Reisen/Urlaube/Sommer` when Urlaube went into Reisen meanwhile –,
+that album trashed meanwhile, the move is refused, 409 `Albums.Error.ParentGone`: nothing is made at the old place of a folder a move or a trash took away;
+the request reads the album with the albums it lies in, in one look – `AlbumService.LookAsync`, repeatable read –, and the move looks at the records of the
+folder named in one query with them: a move that committed in between took the album along, and a folder in an album both lie in – `Urlaube/Tag 4` beside
+`Urlaube/Tag 3` – goes where that album went, never made again at the top or in an album above that stayed; the folder named is the folder `FolderAsync`
+takes, whatever the case and the Unicode form it was typed in, also when it is gone – `urlaube/Tag 4` follows as `Urlaube/Tag 4` does: a part not on the
+storage is compared by `SameName` (`AlbumService.Below`) and spelt as the records spell a folder of that name, `RecordSpellingAsync` –, and a folder the look
+found one level above and that is gone when it looks into it – on a remote storage every level is a round trip – is followed where an album took it, else
+refused, `Albums.Error.FolderGone` – web, apps (409) and a new album of the web –, never an error of the storage and never made again).
+
+**Albums in albums**: there is no parent column – an album lies in the albums whose paths are folders above its path (`Urlaube/2023 Italien` in `Urlaube`), of the
+same storage, not deleted; the top of a storage (Path "") is nobody's parent. The album list without a search shows only the albums in no other album (a card says
+"3 Alben"), a search every album that matches (a card says which album it lies in); an album is hidden only when it has no photos and no album below it has;
+the dates and the number of photos of a card (and the order by them) are those of everything in it, a year finds an album when it or an album below it has
+a photo of that year (an `EXISTS` over the photos, the first and last day of an album only narrow down where to look), and the years offered are those of the
+photos – the first and the last year of each album with photos, the years between only where it has photos (an album of scans from 1962 to 2024 offers
+neither 1975 nor 1999). A card (`_AlbumCard`: the list, the albums inside an album, the
+search page) says the number of photos before the dates (`AlbumText.Meta`: "2.345 Elemente · 12 Mai 2005 – 3 Aug. 2024") and puts "3 Alben" and "in
+Urlaube" on lines of their own – a phone's card cuts a long line at its end, so what is cut is the end of the dates; the suggestions of the search say "in
+Urlaube" too (`AlbumText.Line`). The page of an album shows its crumbs (the albums it lies in; on a phone, whose top bar hides the crumbs, a line "Liegt in Urlaube ›
+Gardasee" on the page, `.md-album-in`, its links 44 px on a touch screen as the crumbs are – MOBILE-04) and the albums directly inside it (no album between); its head counts everything in it as its card does, and with albums
+inside the heading of its photos counts its own; one without photos
+of its own shows no grid and no share button (a link shows an album's own photos only) – decided by its photos, not by its count, which a scan writes at its
+end (`AlbumPage.OwnPhotos`); with albums inside, its photos are one part of the page (`data-grid-part`): when the last of them goes into the trash, that part
+goes, never "Dieses Album ist leer" under its albums – but when the last photos a filter by marks shows go, the grid says that nothing matches and keeps the
+filter to change, on every grid page (the album has photos still); on a wide screen everything of a page beside the grid keeps clear of the year bar, as the
+grid does (the albums inside above the photos); one with albums inside says, on its share button and on the page of its link, that the link leaves them out. **Queries below an album** use the range of paths in byte order: every path
+below `a` lies between `a/` and `a0` (`EF.Functions.Collate(path, "C")` with `string.Compare`, the index `IX_Album_StorageId_PathBytes`); a correlated
+`StartsWith` over all albums takes seconds for a few thousand albums – measure a new query against ~3,000 albums (and with `ANALYZE`d tables: without
+statistics the list takes seconds anyway). **One move** (`AlbumService.MoveAsync`) for
+the web's save (field "Liegt in", free text with suggestions; a new name and a new place in one step) and the apps' `albums/rename` (its answers unchanged):
+the folder it lies in now – exactly as shown, compared before anything is cleaned – is no move, is not checked and the storage is not even asked (a scan takes
+names MatPhoto would not give: two spaces, a colon of a Linux share, a space at the end); the edit page sends the field only when it differs from the hidden
+`ParentFolderShown` (a form without the field keeps the place). The page is older than any request: another folder chosen on a page that showed the album
+elsewhere than it lies now (an album it lies in moved since; `AlbumInput.ParentShown`) is refused (`Albums.Error.MovedSince`) and the page shows where it lies
+now, the person chooses again – a folder of the old page may be one that move took along –; a folder chosen from the suggestions (album-folders.js says so in
+`ParentFolderOffered`, `AlbumInput.ParentOffered`) that is not there any more – a move or a trash took it away since – is refused (`Albums.Error.FolderGone`),
+the create page too, never made again at its old place; a folder typed that is not there is made, as always. A save keeps the folder's own name while the date and the title are those it has
+(`AlbumNames.NameFor`: a camera's `2023-11-09` moves as it is, it never becomes `2023.11.09`); the title is not required – a date alone names an album, the
+server says when both are empty. Another folder is looked up part by part on the storage (`FolderAsync`, the create page too): a folder that is there is taken
+as the storage spells it, whatever its name, whatever the case and the Unicode form it was typed in (`SameName`: SMB and Windows ignore the case, a Mac writes
+`ü` as `u` and its dots; the records must say what a scan lists), a new one needs a clean name (`AlbumNames.Clean`). Never the top, into itself or below
+itself, never a name or a folder a scan skips – also the storage's `ExcludeFolders`: the album and its photos would be gone after the next scan (the apps'
+create, rename, `media/move` and upload refuse them too, `CleanPath(path, excluded)`; a part of any length up to 255 bytes in UTF-8, what every file system
+takes, as a dated title of 110 characters makes it, or of up to 120 characters of any letters as always – longer is 400, never the storage's 500) –,
+never onto another album (also one whose path differs only in the case) or a folder that is there, never where the library still knows albums or photos below
+the target (a folder moved or deleted outside MatPhoto, not scanned since: two records of one path would stop every scan – `KnownBelowAsync`), never with a
+record the storage spells otherwise (`OtherSpellingAsync`: the record `fest` would move the folder `Fest` of another album; the trash refuses it too, and a
+new album – web and apps – is refused where a folder of its name is there in another spelling); errors on the field they are about (`ParentFolder` for the
+place, `Title` for the name; a folder of that name in another folder says where and which – „In „Urlaube“ gibt es schon einen Ordner „Fest“.“,
+`Albums.Error.ExistsIn`/`ExistsAtTop` –, as the place field holds a folder that is there and is no fault; under the name and for the apps' one path "a folder
+of this name"); the activity log says "move from <old path>" or "rename from <old name>". **A move is one change**: the storage move and the
+records hold the storage against the scan (`LibraryChanges`), and once the folder moved nothing stops before the records follow – one transaction with
+`CancellationToken.None` (the person leaving the page, an app giving up), the description of the same save in it; when the database cannot save it, the folder
+goes back and the save says so (`Albums.Error.NotSaved`); the trash of an album does the same. The folders made for a move that did not happen go again, the
+folders the album left that hold nothing now and are no album go, upwards, both only by `IStorageProvider.RemoveEmptyFolderAsync` (a folder alone, refused
+when it holds anything; WebDAV has none and keeps them) – nothing with anything in it is ever deleted, and never a folder where another storage of the same
+place may begin or one above it (a source of imports inside the library: `StorageFolders.RootsInside`, looked up before the move holds the storage and for
+10 s at most – the real path of a local storage on a dead network mount may not answer; then every folder stays –, a folder too many kept, never one too few: a local
+folder by its path and its real path – links resolved –, an SMB share by its name whatever name or address its server is given, an SFTP/FTP folder by its
+path on any server, compared without the case; an SFTP/FTP storage without a folder is the home of its account, wherever that lies: in such a library one at
+`/home/max/Eingang` keeps `Eingang`, `max/Eingang` and `home/max/Eingang`, and one at the home of another account keeps every folder – `StoragesInside.Anywhere`;
+two mounts of one NAS folder cannot be told). A new album – web and apps (409 on `path`) – looks for a record
+of its path again once it holds the storage (a move or a scan may have put one there meanwhile). PostgreSQL cuts the paths of a moved folder by code
+points (`MovePathsAsync` counts runes: an emoji is two UTF-16 units). The apps learn of a move through the change feed (the new path only: ThixPhoto keeps the
+old album until its next full read of the albums).
 
 **Library**: a scan lists, adds new files at once (`ThumbState.Pending`, resumable), then indexes new/changed/pending files newest first (3 at a time); a new path with
-the hash and size of a vanished record takes that record (favourites and lists survive moves). Live Photos: photo + video ≤ 5 s of the same name. Folders a NAS keeps
+the hash and size of a vanished record takes that record (favourites and lists survive moves). **A scan and MatPhoto's own changes** (`LibraryChanges`): an
+album made, moved or trashed, photos moved, trashed, put back or uploaded hold the storage while they change files and records, and name what they touched
+– the files and folders they moved, wrote, trashed or put back (`Touch`: with everything below), and apart from them the folder of an album whose record they
+made or brought back (`TouchAlbum`: a new album, an upload, a photo moved or put back into an album – only that record is kept from looking gone, the photos
+copied there on the NAS stay the scan's, so one upload during a first scan of days leaves out none of them);
+a scan notes the changes before it lists, holds the storage only while it compares its listing with the records (steps 2 and 3, seconds; then it writes the
+records of the new files 500 at a time, each part while it holds the storage and none of a place a change touched since – `LibraryScanner.AddAsync`: a first
+scan of a large NAS writes hundreds of thousands, and an upload of an app would give up waiting for all) and leaves out every
+place a change touched meanwhile – the listing may show it before the change, and the moved album would look gone with every photo in it; the next scan sees
+it as it is. A photo moved outside MatPhoto since the last scan whose old or new place a change touched meanwhile then waits for that scan too: a listed file
+left out keeps every record that looks gone and has its size from being deleted, and a file of the size of a record left out is read first and not made a
+second record of it when its content is that record's – the next scan matches the two by their content. Then it reads the new and changed files without holding the storage and writes each record while it holds it, not at all for a file a change
+touched since the comparison (`LibraryScanner.SaveAsync`: a photo read at the old place of an album moved meanwhile would be a second record of a file that is
+not there; the next scan reads it where it is) – and a file that may have moved there outside MatPhoto leaves the record it may be to that scan too (kept
+out of what the scan deletes at its end: deleted, the photo would come back as a new record without its favourites, lists and people). The places a change
+touched are kept for every scan that watches them (`LibraryChanges.Watch`, before it lists) until it ends, however long it reads – days for a first scan of a
+large NAS –, and dropped once no running scan needs them. A change never waits for a listing or a reading, only for the comparison, one part of the new
+records or one record written. The sidecars are read only of the photos listed where their records say. Every new such change takes the
+storage with `LibraryChanges.BeginAsync` and touches what it moves (never a lock inside another); a change of many photos (trash, restore, `media/move`) takes it
+for one photo at a time, reads that photo's records anew once it holds it and saves them before it lets go (and then lets go of what it tracked: every save
+looks at everything tracked, thousands of photos would take minutes), and what reads the whole library (the Live Photo
+pairs and the numbers of the albums, of an upload too) runs after it let go – another change or a scan waits for one photo, never for a batch; once begun it
+is finished, the numbers too, whoever stops waiting (`CancellationToken.None`: a trash the person left would leave emptied albums with their old counts). Live Photos: photo + video ≤ 5 s of the same name. Folders a NAS keeps
 (`@eaDir`, `#recycle` …), hidden folders, `.matphoto-trash` and the cache folder are never scanned. **People**: `Media.FaceState` (Pending / Done / Failed; a changed file is looked at again), `Face` (box relative 0..1, `Embedding` real[128], `Clustered`,
 `IsIgnored` = forgotten, `IsConfirmed`), `Person` (soft delete, `Name` null = "who is this?", `IsHidden`, `CoverFaceId`), `FaceRejection` ("not this person").
 `SystemSetting.FacesEnabled` (off by default: biometric data). Scope `person:<id>`; the search finds names; the viewer info lists the people and the largest faces of

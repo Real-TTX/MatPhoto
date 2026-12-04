@@ -1,0 +1,8 @@
+@model IReadOnlyList<AlbumCard>
+@* The cards of albums (the album list, the albums inside an album): each one is _AlbumCard. *@
+<div class="md-cards md-cards--albums">
+    @foreach (var a in Model)
+    {
+        <partial name="_AlbumCard" model="a" />
+    }
+</div>

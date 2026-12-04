@@ -60,6 +60,32 @@ public sealed class StorageProviderTests
     }
 
     [Fact]
+    public async Task A_local_folder_removes_an_empty_folder_and_nothing_else()
+    {
+        using var bed = new TempFolder();
+        var root = bed.Make("storage");
+        var provider = new LocalProvider(root, null);
+        Directory.CreateDirectory(Path.Combine(root, "2024", "empty"));
+        Directory.CreateDirectory(Path.Combine(root, "hidden-only"));
+        await File.WriteAllTextAsync(Path.Combine(root, "hidden-only", ".DS_Store"), "x");
+        await File.WriteAllTextAsync(Path.Combine(root, "file.txt"), "x");
+
+        Assert.True(await provider.RemoveEmptyFolderAsync("2024/empty", None));
+        Assert.False(Directory.Exists(Path.Combine(root, "2024", "empty")));
+        Assert.True(await provider.RemoveEmptyFolderAsync("2024", None));
+
+        // anything inside – a hidden file too – and it stays, with what is in it
+        Assert.Equal(StorageError.Conflict, (await Assert.ThrowsAsync<StorageException>(() => provider.RemoveEmptyFolderAsync("hidden-only", None))).Code);
+        Assert.True(File.Exists(Path.Combine(root, "hidden-only", ".DS_Store")));
+
+        // a file is no folder, a missing one is not there, the top is never removed
+        Assert.Equal(StorageError.InvalidPath, (await Assert.ThrowsAsync<StorageException>(() => provider.RemoveEmptyFolderAsync("file.txt", None))).Code);
+        Assert.True(File.Exists(Path.Combine(root, "file.txt")));
+        Assert.Equal(StorageError.NotFound, (await Assert.ThrowsAsync<StorageException>(() => provider.RemoveEmptyFolderAsync("missing", None))).Code);
+        Assert.Equal(StorageError.InvalidPath, (await Assert.ThrowsAsync<StorageException>(() => provider.RemoveEmptyFolderAsync("", None))).Code);
+    }
+
+    [Fact]
     public async Task A_missing_folder_of_a_location_is_unreachable()
     {
         using var bed = new TempFolder();

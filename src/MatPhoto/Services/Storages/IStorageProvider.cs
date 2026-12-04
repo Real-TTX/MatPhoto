@@ -117,6 +117,13 @@ public interface IStorageProvider
     /// <summary>Deletes a file, or a folder with everything in it (for good).</summary>
     Task DeleteAsync(string path, CancellationToken ct);
 
+    /// <summary>
+    /// Removes a folder only when it is empty, in one step the server refuses for a folder with anything in it (rmdir, SFTP RMDIR, FTP RMD, SMB delete of a
+    /// folder): nothing inside is ever looked at or removed. False when the protocol has no such step (WebDAV deletes a folder with everything in it); throws
+    /// when the folder is not empty, missing or not a folder.
+    /// </summary>
+    Task<bool> RemoveEmptyFolderAsync(string path, CancellationToken ct) => Task.FromResult(false);
+
     Task<StorageSpace?> SpaceAsync(CancellationToken ct);
 
     /// <summary>The file as a path of this server when the storage is a local folder (ffmpeg reads a video there directly); null for the other protocols.</summary>

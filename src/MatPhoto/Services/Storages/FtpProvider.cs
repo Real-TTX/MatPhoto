@@ -233,6 +233,30 @@ public sealed class FtpProvider(StorageSettings settings, ConnectionPool<AsyncFt
         await c.DeleteFile(remote, ct);
     }, ct);
 
+    /// <summary>RMD on its own (FluentFTP's DeleteDirectory empties the folder first): the server refuses a folder with anything in it.</summary>
+    public Task<bool> RemoveEmptyFolderAsync(string path, CancellationToken ct) => Run(async (c, home) =>
+    {
+        var normalized = PathGuard.Check(path);
+        if (normalized.Length == 0)
+        {
+            throw new StorageException(StorageError.InvalidPath);
+        }
+
+        var remote = Remote(home, normalized);
+        if (!await c.DirectoryExists(remote, ct))
+        {
+            throw new StorageException(StorageError.NotFound);
+        }
+
+        var reply = await c.Execute("RMD " + remote, ct);
+        if (!reply.Success)
+        {
+            throw new StorageException(StorageError.Conflict, reply.Message);
+        }
+
+        return true;
+    }, ct);
+
     /// <summary>FTP has no way to ask for the space.</summary>
     public Task<StorageSpace?> SpaceAsync(CancellationToken ct) => Task.FromResult<StorageSpace?>(null);
 

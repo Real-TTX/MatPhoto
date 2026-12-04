@@ -166,6 +166,26 @@ public sealed class SftpProvider(StorageSettings settings, ConnectionPool<SftpCl
         await RemoveAsync(c, file, ct);
     }, ct);
 
+    /// <summary>RMDIR: the server refuses a folder with anything in it.</summary>
+    public Task<bool> RemoveEmptyFolderAsync(string path, CancellationToken ct) => Run(async c =>
+    {
+        var normalized = PathGuard.Check(path);
+        if (normalized.Length == 0)
+        {
+            throw new StorageException(StorageError.InvalidPath);
+        }
+
+        var remote = Remote(c, normalized);
+        var file = await c.GetAsync(remote, ct);
+        if (!file.IsDirectory || file.IsSymbolicLink)
+        {
+            throw new StorageException(StorageError.InvalidPath);
+        }
+
+        await c.DeleteDirectoryAsync(remote, ct);
+        return true;
+    }, ct);
+
     public Task<StorageSpace?> SpaceAsync(CancellationToken ct) => Run(async c =>
     {
         try

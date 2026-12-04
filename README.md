@@ -11,7 +11,7 @@ PostgreSQL, part of the Mat family.
 | | |
 |---|---|
 | **Storages as the library** | Folders of the server and shares of a NAS are scanned and kept in step (new, changed, moved and removed files). Folders a NAS keeps for itself (`@eaDir`, `#recycle` …) are left out. |
-| **Albums are folders** | Every folder with photos is an album. A new album makes a folder, renaming it renames the folder, "delete" moves it into `.matphoto-trash` of the storage. |
+| **Albums are folders** | Every folder with photos is an album. A new album makes a folder, renaming it renames the folder, "delete" moves it into `.matphoto-trash` of the storage. Albums lie in albums: an album moves into another one (or another folder) in one step, the album list shows the albums at the top, an album shows the albums inside it and the way it lies in. |
 | **Lists** | Photos of any album put together for a project ("Girlande Max Geburtstag") – links only, shared with everybody if you like. |
 | **Shared links** | An album or a list for people without an account: a secret link with a title and a few words, a last day if you like, downloads (one by one and all as a ZIP) only when you allow them; withdrawn with one click. The visitors see the grid and the viewer without the place, the folder or the people (an original they download keeps what is in the file). An administrator can switch sharing off (*System → General*). |
 | **The grid** | Every photo and video month by month and day by day in justified rows, endless scrolling (only what is near the screen is in the page), a year bar, selection of ranges and whole days. |
