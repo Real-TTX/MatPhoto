@@ -399,6 +399,18 @@ public sealed class Media : SoftEntity
 
     public string? Copyright { get; set; }
 
+    /// <summary>The face regions the sidecar names (MWG, <see cref="Services.Library.FaceRegion"/>) as JSON; null = none.</summary>
+    public string? FaceRegions { get; set; }
+
+    /// <summary>
+    /// The face regions the faces of the photo were brought in line with (<see cref="Services.Faces.PeopleSidecars"/>): another value than <see cref="FaceRegions"/>
+    /// means the sidecar changed (another app, a scan) and the faces follow it.
+    /// </summary>
+    public string? FaceRegionsApplied { get; set; }
+
+    /// <summary>A name of the faces of the photo changed in MatPhoto: its sidecar is written (<see cref="Services.Faces.PeopleSidecars"/>, in the background).</summary>
+    public bool FaceRegionsWanted { get; set; }
+
     /// <summary>The non-destructive development as JSON (<see cref="Services.Library.DevelopSettings"/>); null = none.</summary>
     public string? Develop { get; set; }
 

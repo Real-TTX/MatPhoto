@@ -88,6 +88,37 @@ public sealed class MarksTests
     }
 
     [Fact]
+    public void Face_regions_are_read_as_lightroom_writes_them_and_written_as_thixphoto_does()
+    {
+        // Lightroom: elements, the centre of the region; a pet region beside the face
+        const string lightroom = """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+             <rdf:Description rdf:about="" xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/" xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">
+              <mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag>
+               <rdf:li rdf:parseType="Resource"><mwg-rs:Type>Face</mwg-rs:Type><mwg-rs:Name>Oma Hilde</mwg-rs:Name>
+                <mwg-rs:Area rdf:parseType="Resource"><stArea:x>0.5</stArea:x><stArea:y>0.4</stArea:y><stArea:w>0.1</stArea:w><stArea:h>0.2</stArea:h><stArea:unit>normalized</stArea:unit></mwg-rs:Area></rdf:li>
+               <rdf:li><rdf:Description mwg-rs:Type="Pet" mwg-rs:Name="Bello"><mwg-rs:Area stArea:x="0.8" stArea:y="0.8" stArea:w="0.1" stArea:h="0.1" stArea:unit="normalized"/></rdf:Description></rdf:li>
+              </rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>
+             </rdf:Description></rdf:RDF></x:xmpmeta>
+            """;
+        var read = XmpSidecar.Read(lightroom)!;
+        var face = Assert.Single(read.Marks.Faces);
+        Assert.Equal(("Oma Hilde", 0.45, 0.3, 0.1, 0.2), (face.Name, face.X, face.Y, face.Width, face.Height));
+
+        // a star leaves the regions as they are; a name rewrites the faces with the centre, keeps the pet and says who a face is not
+        Assert.Contains("<mwg-rs:Name>Oma Hilde</mwg-rs:Name>", XmpSidecar.Write(lightroom, read.Marks with { Rating = 4 }, read.Develop));
+        var text = XmpSidecar.Write(lightroom, read.Marks with { Faces = [face with { Name = "Hilde" }, new FaceRegion { X = 0.1, Y = 0.1, Width = 0.2, Height = 0.2, NotNames = ["Hilde"] }] },
+            read.Develop, (4000, 3000));
+        Assert.Contains("mwg-rs:Name=\"Bello\"", text);
+        Assert.Contains("stArea:x=\"0.5\"", text);
+        Assert.Contains("stDim:w=\"4000\"", text);
+        var again = XmpSidecar.Read(text)!.Marks.Faces;
+        Assert.Equal(["Hilde", ""], again.Select(f => f.Name));
+        Assert.Equal(["Hilde"], again[1].NotNames);
+        Assert.True(XmpSidecar.ReaderVersion >= 3, "the reader learnt the faces: every sidecar is read again once");
+    }
+
+    [Fact]
     public void A_broken_or_hostile_sidecar_is_not_read()
     {
         Assert.Null(XmpSidecar.Read("<x:xmpmeta"));
@@ -452,9 +483,10 @@ public sealed class MarksTests
     public void A_reader_that_reads_more_has_another_version()
     {
         // The sidecar owns these properties. Another one: raise XmpSidecar.ReaderVersion (the next scan reads every sidecar again, else the records of unchanged
-        // sidecars never get it, and a write drops it from the file) and write the new list here.
+        // sidecars never get it, and a write drops it from the file) and write the new list here. 3: mwg-rs:Regions (the faces) – read with the marks, written
+        // only when the faces change (PeopleSidecars), so it is no owned property.
         var owned = string.Join(' ', XmpSidecar.OwnedProperties.Select(name => $"{(name.Namespace == XmpSidecar.Thix ? "thixphoto" : name.Namespace == XmpSidecar.Crs ? "crs" : "other")}:{name.LocalName}"));
-        Assert.Equal((2, "other:Rating other:Label other:subject other:hierarchicalSubject other:title other:description other:creator other:rights crs:ConvertToGrayscale "
+        Assert.Equal((3, "other:Rating other:Label other:subject other:hierarchicalSubject other:title other:description other:creator other:rights crs:ConvertToGrayscale "
             + "thixphoto:Flag thixphoto:Rotation thixphoto:FlipHorizontal crs:Exposure2012 crs:Contrast2012 crs:Highlights2012 crs:Shadows2012 crs:Whites2012 "
             + "crs:Blacks2012 crs:IncrementalTemperature crs:IncrementalTint crs:Vibrance crs:Saturation crs:Clarity2012 crs:Dehaze crs:Sharpness "
             + "crs:PostCropVignetteAmount crs:Texture crs:GrainAmount crs:LuminanceSmoothing crs:ColorNoiseReduction crs:SplitToningShadowHue "

@@ -120,19 +120,27 @@ public static class MarkService
         return (changed, refused, errors);
     }
 
-    /// <summary>Writes the sidecar of a photo and copies what it says into the record (not saved yet).</summary>
-    private static async Task WriteAsync(IStorageProvider provider, Media media, PhotoMarks? marks, Func<DevelopSettings, DevelopSettings>? changeDevelop, CancellationToken ct)
+    /// <summary>Writes the face regions of a photo into its sidecar (<see cref="Faces.PeopleSidecars"/>) and copies what it says into the record (not saved yet).</summary>
+    internal static Task WriteFacesAsync(IStorageProvider provider, Media media, IReadOnlyList<FaceRegion> faces, CancellationToken ct) =>
+        WriteAsync(provider, media, null, null, ct, faces);
+
+    /// <summary>
+    /// Writes the sidecar of a photo and copies what it says into the record (not saved yet). The face regions stay as the sidecar has them – marks a person or an
+    /// app sends never take them away – unless <paramref name="faces"/> are given.
+    /// </summary>
+    private static async Task WriteAsync(IStorageProvider provider, Media media, PhotoMarks? marks, Func<DevelopSettings, DevelopSettings>? changeDevelop, CancellationToken ct,
+        IReadOnlyList<FaceRegion>? faces = null)
     {
         var own = XmpSidecar.SidecarOf(media.Path);
         var existing = await ReadTextAsync(provider, own, ct) ?? await ReadTextAsync(provider, XmpSidecar.AdobeSidecarOf(media.Path), ct);
         var current = existing is null ? null : XmpSidecar.Read(existing);
-        var newMarks = (marks ?? current?.Marks ?? PhotoMarks.Of(media)).Normalized();
+        var newMarks = (marks ?? current?.Marks ?? PhotoMarks.Of(media)).Normalized() with { Faces = faces ?? current?.Marks.Faces ?? PhotoMarks.Of(media).Faces };
         var currentDevelop = current?.Develop ?? DevelopSettings.FromJson(media.Develop);
         var newDevelop = Stored(changeDevelop is null ? currentDevelop : changeDevelop(currentDevelop));
         var unchanged = current is not null && current.Marks == newMarks && Stored(current.Develop) == newDevelop;
         if (!unchanged)
         {
-            await WriteTextAsync(provider, own, XmpSidecar.Write(existing, newMarks, newDevelop), ct);
+            await WriteTextAsync(provider, own, XmpSidecar.Write(existing, newMarks, newDevelop, media.Width > 0 && media.Height > 0 ? (media.Width, media.Height) : null), ct);
         }
 
         var entry = await provider.GetAsync(own, ct) ?? await provider.GetAsync(XmpSidecar.AdobeSidecarOf(media.Path), ct);

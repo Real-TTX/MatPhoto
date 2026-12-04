@@ -69,6 +69,25 @@ in it – `GET media/{id}` answers how it is now. An older MatPhoto sends no `de
 Setting marks writes into the storage, so it needs the role Editor; everybody who sees a photo sees its marks. `PUT …/marks` changes only the marks: the
 development stays as the sidecar has it, and the answer shows it (ThixPhoto sends `develop` only when its development differs from that one).
 
+## People are shared through the sidecars (decided 2026-12-04)
+
+ThixPhoto finds and names faces itself in a folder library; MatPhoto finds them on the server. Both keep the **names in the sidecar** as MWG face regions
+(`mwg-rs:Regions`, ThixPhoto's FORMAT.md "Gesichter und Personen": the centre and size of the box, 0 … 1 of the photo upright and undeveloped, `mwg-rs:Name`,
+ThixPhoto's `thixphoto:NotNames` for "not this person") – so a library on a NAS that MatPhoto scans and ThixPhoto opens as a folder shows the same people
+in both, and Lightroom and digiKam read them too. The features of the faces and the people without a name stay in each app (biometric data, never in a file).
+
+- **Reading**: the scan reads the regions with the marks (`XmpSidecar.ReaderVersion` 3: every sidecar is read once more after the update) into
+  `Media.FaceRegions`; `PeopleSidecars.ApplyAsync` (in `FaceWorker`, also while the recognition is off) puts each region on the face found there
+  (overlapping by 30 %), else makes a face without features; a name is a person (made when nobody has it – a name joins people), confirmed; a region that
+  left the file takes the name from its face.
+- **Writing**: naming, joining, moving a face, "not this person", forgetting, and the grouping putting a face to a named person mark the photos
+  (`Media.FaceRegionsWanted`); `PeopleSidecars.WriteAsync` writes the regions of their named faces (and the names they are not) into their sidecars – by
+  the server, like a scan reads them (a read-only storage keeps the names in the database). Any person who sees a face may still name it, as before.
+- **The API** carries the regions in `marks.faces` (x, y from the top left, width, height, name, notNames), read only: `PUT …/marks` and the web's marks keep
+  the faces the sidecar has (`MarkService.WriteAsync` writes faces only for `PeopleSidecars`); a change of them raises the revision (the trigger counts
+  `FaceRegions`) and the `version`. There are **no people endpoints**: ThixPhoto shows the names of a MatPhoto library (page Personen, the person filter)
+  and leaves naming to MatPhoto – a second recognition on the client and a second way to name would only give two truths.
+
 ## The development is rendered by the server
 
 `PUT …/develop` stores the settings in the sidecar; the thumbnail, the preview and a developed download are made from the original with ThixPhoto's pipeline

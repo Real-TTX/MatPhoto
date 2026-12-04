@@ -187,6 +187,7 @@ public static class PeopleService
         ActivityLog.Add(db, userId, "person", clean, Text.T("People.Activity.Assigned", faces.Count));
         await db.SaveChangesAsync(ct);
         await TidyAsync(db, left, ids, ct);
+        await PeopleSidecars.MarkAsync(db, faces.Select(f => f.MediaId).Distinct().ToList(), ct);
         return Outcome<long>.Success(person.Id);
     }
 
@@ -207,6 +208,7 @@ public static class PeopleService
         face.Clustered = true;
         await db.SaveChangesAsync(ct);
         await TidyAsync(db, from is { } id ? [id] : [], [faceId], ct);
+        await PeopleSidecars.MarkAsync(db, [face.MediaId], ct);
         return true;
     }
 
@@ -266,6 +268,7 @@ public static class PeopleService
         person.UpdateState = SoftEntity.Updated;
         ActivityLog.Add(db, userId, "person", clean ?? before, before is null ? null : Text.T("People.Activity.Renamed", before));
         await db.SaveChangesAsync(ct);
+        await PeopleSidecars.MarkAsync(db, await PeopleSidecars.MediaOfPersonAsync(db, person.Id, ct), ct);
         return Outcome<long>.Success(person.Id);
     }
 
@@ -307,6 +310,7 @@ public static class PeopleService
         from.UpdateState = SoftEntity.Deleted;
         ActivityLog.Add(db, userId, "person", into.Name ?? Text.T("People.Unnamed"), Text.T("People.Activity.Merged", from.Name ?? Text.T("People.Unnamed")));
         await db.SaveChangesAsync(ct);
+        await PeopleSidecars.MarkAsync(db, await PeopleSidecars.MediaOfPersonAsync(db, intoId, ct), ct);
         return Outcome<long>.Success(intoId);
     }
 
@@ -329,6 +333,7 @@ public static class PeopleService
         }
 
         await db.SaveChangesAsync(ct);
+        await PeopleSidecars.MarkAsync(db, faces.Select(f => f.MediaId).Distinct().ToList(), ct);
         return faces.Count;
     }
 
@@ -341,6 +346,7 @@ public static class PeopleService
             return false;
         }
 
+        await PeopleSidecars.MarkAsync(db, await PeopleSidecars.MediaOfPersonAsync(db, personId, ct), ct);
         await db.Faces.Where(f => f.PersonId == personId).ExecuteUpdateAsync(u => u.SetProperty(f => f.PersonId, (long?)null).SetProperty(f => f.IsIgnored, true), ct);
         person.UpdateState = SoftEntity.Deleted;
         ActivityLog.Add(db, userId, "person", person.Name ?? Text.T("People.Unnamed"), Text.T("People.Activity.Forgotten"));
@@ -383,6 +389,10 @@ public static class PeopleService
         await db.Faces.ExecuteDeleteAsync(ct);
         await db.People.IgnoreQueryFilters().ExecuteDeleteAsync(ct);
         await db.Media.IgnoreQueryFilters().Where(m => m.FaceState != FaceState.Pending).ExecuteUpdateAsync(u => u.SetProperty(m => m.FaceState, FaceState.Pending), ct);
+
+        // the names in the sidecars stay: they come back as people at once (PeopleSidecars)
+        await db.Media.IgnoreQueryFilters().Where(m => m.FaceRegionsApplied != null || m.FaceRegionsWanted)
+            .ExecuteUpdateAsync(u => u.SetProperty(m => m.FaceRegionsApplied, (string?)null).SetProperty(m => m.FaceRegionsWanted, false), ct);
         ActivityLog.Add(db, userId, "person", Text.T("People.Title"), Text.T("People.Activity.DeletedAll"));
         await db.SaveChangesAsync(ct);
     }

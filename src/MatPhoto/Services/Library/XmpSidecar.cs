@@ -21,6 +21,9 @@ public sealed record SidecarContent(PhotoMarks Marks, DevelopSettings Develop);
 /// <c>crs:ColorNoiseReduction</c>, <c>crs:SplitToningShadowHue|ShadowSaturation|HighlightHue|HighlightSaturation|Balance</c></item>
 /// <item><c>thixphoto:Enhance</c>, <c>thixphoto:Sky</c>, <c>thixphoto:GoldenHour</c>, <c>thixphoto:Foliage</c>, <c>thixphoto:Glow</c> (ThixPhoto's own tools)</item>
 /// <item><c>thixphoto:Rotation</c>, <c>thixphoto:FlipHorizontal</c>, <c>thixphoto:Angle</c>, <c>thixphoto:CropLeft|Top|Right|Bottom</c></item>
+/// <item><c>mwg-rs:Regions</c>: the face regions (MWG, as ThixPhoto, Lightroom and digiKam write them) with <c>mwg-rs:Name</c> and ThixPhoto's
+/// <c>thixphoto:NotNames</c>; only the regions of type <c>Face</c> are MatPhoto's – other regions stay, and the element is only written again when the faces
+/// changed</item>
 /// </list>
 /// A sidecar of Adobe (<c>IMG_0001.xmp</c>) is read when there is no own one; MatPhoto always writes its own name.
 /// </summary>
@@ -33,9 +36,10 @@ public static class XmpSidecar
     /// The version of what <see cref="Read"/> understands. Raise it whenever the sidecar owns more properties (<see cref="OwnedProperties"/>): a record keeps the
     /// version that read its sidecar (<see cref="Media.SidecarReader"/>) and the next scan reads every sidecar an older version read again – else the record of an
     /// unchanged sidecar keeps a development without the new properties (rendered without them, sent to the apps without them, written back without them).
-    /// 1: marks, Lightroom's basic panel, ThixPhoto's geometry; 2: texture, grain, noise reduction, split toning and ThixPhoto's own tools.
+    /// 1: marks, Lightroom's basic panel, ThixPhoto's geometry; 2: texture, grain, noise reduction, split toning and ThixPhoto's own tools; 3: the face regions
+    /// (<c>mwg-rs:Regions</c>).
     /// </summary>
-    public const int ReaderVersion = 2;
+    public const int ReaderVersion = 3;
 
     public static readonly XNamespace X = "adobe:ns:meta/";
     public static readonly XNamespace Rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -44,6 +48,9 @@ public static class XmpSidecar
     public static readonly XNamespace Lr = "http://ns.adobe.com/lightroom/1.0/";
     public static readonly XNamespace Crs = "http://ns.adobe.com/camera-raw-settings/1.0/";
     public static readonly XNamespace Thix = "https://thixphoto.de/ns/1.0/";
+    public static readonly XNamespace MwgRs = "http://www.metadataworkinggroup.com/schemas/regions/";
+    public static readonly XNamespace StArea = "http://ns.adobe.com/xmp/sType/Area#";
+    public static readonly XNamespace StDim = "http://ns.adobe.com/xap/1.0/sType/Dimensions#";
     private static readonly XNamespace XmlNs = XNamespace.Xml;
 
     private static readonly (string Name, Func<DevelopSettings, double> Get, Func<DevelopSettings, double, DevelopSettings> Set, double Min, double Max)[] ToneProperties =
@@ -138,7 +145,7 @@ public static class XmpSidecar
     }
 
     /// <summary>The text of a sidecar with these marks and this development: the properties of FORMAT.md are replaced, every other one of <paramref name="existing"/> stays.</summary>
-    public static string Write(string? existing, PhotoMarks marks, DevelopSettings develop)
+    public static string Write(string? existing, PhotoMarks marks, DevelopSettings develop, (int Width, int Height)? size = null)
     {
         XDocument? document = null;
         if (!string.IsNullOrWhiteSpace(existing))
@@ -153,7 +160,7 @@ public static class XmpSidecar
             }
         }
 
-        return Serialize(Update(document, marks, develop));
+        return Serialize(Update(document, marks, develop, size));
     }
 
     /// <summary>Reads XMP text (a sidecar or the packet of a file). A DTD is refused (no entities from outside).</summary>
@@ -201,6 +208,7 @@ public static class XmpSidecar
             Caption = Array(descriptions, Dc + "description").FirstOrDefault() ?? string.Empty,
             Creator = Array(descriptions, Dc + "creator").FirstOrDefault() ?? string.Empty,
             Copyright = Array(descriptions, Dc + "rights").FirstOrDefault() ?? string.Empty,
+            Faces = ReadFaces(descriptions),
         }.Normalized();
     }
 
@@ -241,7 +249,7 @@ public static class XmpSidecar
     }
 
     /// <summary>The sidecar with these marks and this development: the properties of FORMAT.md are replaced, every other one stays.</summary>
-    public static XDocument Update(XDocument? existing, PhotoMarks marks, DevelopSettings develop)
+    public static XDocument Update(XDocument? existing, PhotoMarks marks, DevelopSettings develop, (int Width, int Height)? size = null)
     {
         var document = existing ?? NewDocument();
         var descriptions = Descriptions(document).ToList();
@@ -352,8 +360,128 @@ public static class XmpSidecar
         }
 
         AddAlternative(target, Dc + "rights", marks.Copyright);
+        if (!ReadFaces(descriptions).SequenceEqual(marks.Faces))
+        {
+            WriteFaces(descriptions, target, marks.Faces, size);
+        }
+
         return document;
     }
+
+    // ---- Face regions (MWG) ----------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The face regions of a sidecar: <c>mwg-rs:Regions/mwg-rs:RegionList/rdf:Bag/rdf:li</c> of <c>mwg-rs:Type</c> Face whose <c>mwg-rs:Area</c> is normalized –
+    /// its x and y are the centre of the region – turned into boxes from the top left. Properties may be attributes or elements (Lightroom writes both forms).
+    /// The regions are taken relative to the photo upright (its EXIF orientation applied), as Lightroom and digiKam show them.
+    /// </summary>
+    public static IReadOnlyList<FaceRegion> ReadFaces(IEnumerable<XElement> descriptions)
+    {
+        var faces = new List<FaceRegion>();
+        foreach (var item in RegionItems(descriptions))
+        {
+            if (!IsFace(item) || item.Element(MwgRs + "Area") is not { } area)
+            {
+                continue;
+            }
+
+            var unit = Value(area, StArea + "unit");
+            if (unit is not null && !unit.Equals("normalized", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            double? Number(XName name) => double.TryParse(Value(area, name), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ? value : null;
+            if (Number(StArea + "x") is not { } cx || Number(StArea + "y") is not { } cy || Number(StArea + "w") is not { } w || Number(StArea + "h") is not { } h
+                || w <= 0 || h <= 0)
+            {
+                continue;
+            }
+
+            w = Math.Min(w, 1);
+            h = Math.Min(h, 1);
+            var notNames = item.Element(Thix + "NotNames")?.Descendants(Rdf + "li").Select(li => li.Value.Trim()).Where(name => name.Length > 0).ToList() ?? [];
+            faces.Add(new FaceRegion
+            {
+                X = Math.Round(Math.Clamp(cx - w / 2, 0, 1 - w), 4),
+                Y = Math.Round(Math.Clamp(cy - h / 2, 0, 1 - h), 4),
+                Width = Math.Round(w, 4),
+                Height = Math.Round(h, 4),
+                Name = (Value(item, MwgRs + "Name") ?? "").Trim(),
+                NotNames = notNames,
+            });
+        }
+
+        return faces;
+    }
+
+    /// <summary>The regions of the sidecar: each <c>rdf:li</c>, as the element that holds its properties.</summary>
+    private static IEnumerable<XElement> RegionItems(IEnumerable<XElement> descriptions) =>
+        descriptions.Select(description => description.Element(MwgRs + "Regions")).OfType<XElement>()
+            .SelectMany(regions => (regions.Element(Rdf + "Description") ?? regions).Elements(MwgRs + "RegionList"))
+            .SelectMany(list => list.Elements().Elements(Rdf + "li"))
+            .Select(li => li.Element(Rdf + "Description") ?? li);
+
+    private static bool IsFace(XElement item) => string.Equals(Value(item, MwgRs + "Type"), "Face", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A property of a struct: an attribute or an element.</summary>
+    private static string? Value(XElement element, XName name) => element.Attribute(name)?.Value ?? element.Element(name)?.Value;
+
+    /// <summary>The face regions written anew: the regions of other types and the dimensions they were made for stay, the faces are these.</summary>
+    private static void WriteFaces(List<XElement> descriptions, XElement target, IReadOnlyList<FaceRegion> faces, (int Width, int Height)? size)
+    {
+        var others = new List<XElement>();
+        XElement? dimensions = null;
+        foreach (var regions in descriptions.Select(description => description.Element(MwgRs + "Regions")).OfType<XElement>().ToList())
+        {
+            var holder = regions.Element(Rdf + "Description") ?? regions;
+            dimensions ??= holder.Element(MwgRs + "AppliedToDimensions");
+            others.AddRange(holder.Elements(MwgRs + "RegionList").SelectMany(list => list.Elements().Elements(Rdf + "li"))
+                .Where(li => !IsFace(li.Element(Rdf + "Description") ?? li)));
+            regions.Remove();
+        }
+
+        if (faces.Count == 0 && others.Count == 0)
+        {
+            return;
+        }
+
+        EnsureNamespace(target, "mwg-rs", MwgRs);
+        EnsureNamespace(target, "stArea", StArea);
+        EnsureNamespace(target, "stDim", StDim);
+        if (size is { Width: > 0, Height: > 0 } known)
+        {
+            dimensions = new XElement(MwgRs + "AppliedToDimensions", new XAttribute(StDim + "w", known.Width), new XAttribute(StDim + "h", known.Height),
+                new XAttribute(StDim + "unit", "pixel"));
+        }
+
+        static string Format(double value) => Math.Round(value, 4).ToString("0.####", CultureInfo.InvariantCulture);
+        var items = others.Select(li => new XElement(li)).ToList();
+        foreach (var face in faces)
+        {
+            var description = new XElement(Rdf + "Description");
+            if (face.Name.Length > 0)
+            {
+                description.Add(new XAttribute(MwgRs + "Name", face.Name));
+            }
+
+            description.Add(new XAttribute(MwgRs + "Type", "Face"));
+            description.Add(new XElement(MwgRs + "Area",
+                new XAttribute(StArea + "x", Format(face.X + face.Width / 2)), new XAttribute(StArea + "y", Format(face.Y + face.Height / 2)),
+                new XAttribute(StArea + "w", Format(face.Width)), new XAttribute(StArea + "h", Format(face.Height)), new XAttribute(StArea + "unit", "normalized")));
+            if (face.NotNames.Count > 0)
+            {
+                description.Add(ArrayElement(Thix + "NotNames", "Bag", face.NotNames));
+            }
+
+            items.Add(new XElement(Rdf + "li", description));
+        }
+
+        target.Add(new XElement(MwgRs + "Regions", new XAttribute(Rdf + "parseType", "Resource"),
+            dimensions is null ? null : new XElement(dimensions),
+            new XElement(MwgRs + "RegionList", new XElement(Rdf + "Bag", items))));
+    }
+
 
     /// <summary>The text of a sidecar, as Adobe writes it (an xpacket, indented).</summary>
     public static string Serialize(XDocument document)

@@ -869,6 +869,15 @@ namespace MatPhoto.Data.Migrations
                     b.Property<double?>("FNumber")
                         .HasColumnType("double precision");
 
+                    b.Property<string>("FaceRegions")
+                        .HasColumnType("text");
+
+                    b.Property<string>("FaceRegionsApplied")
+                        .HasColumnType("text");
+
+                    b.Property<bool>("FaceRegionsWanted")
+                        .HasColumnType("boolean");
+
                     b.Property<short>("FaceState")
                         .HasColumnType("smallint");
 

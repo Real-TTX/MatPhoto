@@ -34,7 +34,10 @@ public sealed class AppApiTests : IAsyncLifetime
 
     private sealed record LibraryDto(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat);
 
-    private sealed record MarksDto(int Rating, string Flag, string Label, IReadOnlyList<string> Keywords, string Title, string Caption, string Creator, string Copyright);
+    private sealed record MarksDto(int Rating, string Flag, string Label, IReadOnlyList<string> Keywords, string Title, string Caption, string Creator, string Copyright,
+        IReadOnlyList<FaceDto>? Faces = null);
+
+    private sealed record FaceDto(double X, double Y, double Width, double Height, string Name, IReadOnlyList<string> NotNames);
 
     private sealed record Develop
     {
@@ -777,6 +780,41 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal("exposure", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/develop",
             JsonBody("""{"exposure":"\uDC00"}""")), HttpStatusCode.BadRequest)).Field);
         Assert.Equal(develop with { Exposure = 0.6, Glow = 0 }, (await MediaAsync(api, "IMG_2041.JPG")).Develop);
+    }
+
+    [DbFact]
+    public async Task The_faces_a_sidecar_names_come_with_the_marks_and_a_change_of_marks_keeps_them()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photo = await MediaAsync(api, "IMG_2041.JPG");
+        Assert.Empty(photo.Marks!.Faces ?? []);
+        var revision = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+
+        // ThixPhoto named a face on the NAS (MWG: the centre of the region)
+        var file = Path.Combine(Photos, Summer, "IMG_2041.JPG");
+        await File.WriteAllTextAsync(file + ".xmp", """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+             <rdf:Description rdf:about="" xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/" xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#"
+               xmlns:thixphoto="https://thixphoto.de/ns/1.0/">
+              <mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag>
+               <rdf:li><rdf:Description mwg-rs:Name="Lena" mwg-rs:Type="Face"><mwg-rs:Area stArea:x="0.25" stArea:y="0.36" stArea:w="0.1" stArea:h="0.12" stArea:unit="normalized"/></rdf:Description></rdf:li>
+               <rdf:li><rdf:Description mwg-rs:Type="Face"><mwg-rs:Area stArea:x="0.65" stArea:y="0.36" stArea:w="0.1" stArea:h="0.12" stArea:unit="normalized"/>
+                <thixphoto:NotNames><rdf:Bag><rdf:li>Lena</rdf:li></rdf:Bag></thixphoto:NotNames></rdf:Description></rdf:li>
+              </rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>
+             </rdf:Description></rdf:RDF></x:xmpmeta>
+            """);
+        await ScanAsync();
+        var named = await MediaAsync(api, "IMG_2041.JPG");
+        Assert.Equal(2, named.Marks!.Faces!.Count);
+        Assert.Equal(("Lena", 0.2, 0.3, 0.1, 0.12), (named.Marks.Faces[0].Name, named.Marks.Faces[0].X, named.Marks.Faces[0].Y, named.Marks.Faces[0].Width, named.Marks.Faces[0].Height));
+        Assert.Equal(["Lena"], named.Marks.Faces[1].NotNames);
+        Assert.NotEqual(photo.Version, named.Version);
+        Assert.Contains((await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"))).Items, item => item.Id == photo.Id);
+
+        // a star of an app (which sends no faces) keeps them in the sidecar
+        var starred = await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photo.Id}/marks", JsonBody(Marks(5))));
+        Assert.Equal(2, starred.Marks!.Faces!.Count);
+        Assert.Contains("mwg-rs:Name=\"Lena\"", await File.ReadAllTextAsync(file + ".xmp"), StringComparison.Ordinal);
     }
 
     [DbFact]

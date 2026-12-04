@@ -42,12 +42,18 @@ public sealed record PhotoMarks
 
     public string Copyright { get; init; } = string.Empty;
 
+    /// <summary>
+    /// The faces the sidecar names (MWG regions, <see cref="FaceRegion"/>): written by <see cref="Faces.PeopleSidecars"/> only – a change of marks by a person or an
+    /// app keeps the faces the sidecar has.
+    /// </summary>
+    public IReadOnlyList<FaceRegion> Faces { get; init; } = [];
+
     public bool IsEmpty => Rating == 0 && Flag == PhotoFlag.None && Label == ColorLabel.None && Keywords.Count == 0 && Title.Length == 0 && Caption.Length == 0
-        && Creator.Length == 0 && Copyright.Length == 0;
+        && Creator.Length == 0 && Copyright.Length == 0 && Faces.Count == 0;
 
     public bool Equals(PhotoMarks? other) =>
         other is not null && Rating == other.Rating && Flag == other.Flag && Label == other.Label && Title == other.Title && Caption == other.Caption
-        && Creator == other.Creator && Copyright == other.Copyright && Keywords.SequenceEqual(other.Keywords, StringComparer.Ordinal);
+        && Creator == other.Creator && Copyright == other.Copyright && Keywords.SequenceEqual(other.Keywords, StringComparer.Ordinal) && Faces.SequenceEqual(other.Faces);
 
     public override int GetHashCode() => HashCode.Combine(Rating, Flag, Label, Title, Caption, Keywords.Count);
 
@@ -62,6 +68,7 @@ public sealed record PhotoMarks
         Caption = m.Caption ?? string.Empty,
         Creator = m.Creator ?? string.Empty,
         Copyright = m.Copyright ?? string.Empty,
+        Faces = FaceRegion.Parse(m.FaceRegions),
     };
 
     /// <summary>Copies the marks into the record of a photo.</summary>
@@ -75,6 +82,7 @@ public sealed record PhotoMarks
         m.Caption = Caption.Length == 0 ? null : Caption;
         m.Creator = Creator.Length == 0 ? null : Creator;
         m.Copyright = Copyright.Length == 0 ? null : Copyright;
+        m.FaceRegions = FaceRegion.Json(Faces);
     }
 
     /// <summary>
@@ -538,4 +546,70 @@ public sealed record MarkFilter
     }
 
     public static JsonSerializerOptions JsonOptions => Json;
+}
+
+/// <summary>
+/// A face on a photo as its sidecar keeps it (an MWG region, <c>mwg-rs:Regions</c>, which ThixPhoto, Lightroom and digiKam read and write): where it is – relative to
+/// the photo upright (its EXIF orientation applied) and before any development, 0 to 1 from the top left (the sidecar keeps the centre) – who it is
+/// (<see cref="Name"/>, empty: nobody named) and who it is not (<see cref="NotNames"/>, ThixPhoto's <c>thixphoto:NotNames</c>: "not this person" on every app).
+/// The same record as ThixPhoto's <c>Models/People.cs</c>.
+/// </summary>
+public sealed record FaceRegion
+{
+    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+
+    public double X { get; init; }
+
+    public double Y { get; init; }
+
+    public double Width { get; init; }
+
+    public double Height { get; init; }
+
+    public string Name { get; init; } = string.Empty;
+
+    public IReadOnlyList<string> NotNames { get; init; } = [];
+
+    public bool Equals(FaceRegion? other) =>
+        other is not null && Same(X, other.X) && Same(Y, other.Y) && Same(Width, other.Width) && Same(Height, other.Height)
+        && string.Equals(Name, other.Name, StringComparison.Ordinal) && NotNames.SequenceEqual(other.NotNames, StringComparer.Ordinal);
+
+    public override int GetHashCode() => HashCode.Combine(Math.Round(X, 3), Math.Round(Y, 3), Name);
+
+    /// <summary>How much two boxes overlap: their intersection over their union (0 to 1).</summary>
+    public static double Overlap(double x1, double y1, double w1, double h1, double x2, double y2, double w2, double h2)
+    {
+        var w = Math.Min(x1 + w1, x2 + w2) - Math.Max(x1, x2);
+        var h = Math.Min(y1 + h1, y2 + h2) - Math.Max(y1, y2);
+        if (w <= 0 || h <= 0)
+        {
+            return 0;
+        }
+
+        var inter = w * h;
+        return inter / (w1 * h1 + w2 * h2 - inter);
+    }
+
+    /// <summary>The regions as the record of a photo keeps them (null: none).</summary>
+    public static string? Json(IReadOnlyList<FaceRegion> faces) => faces.Count == 0 ? null : JsonSerializer.Serialize(faces, Options);
+
+    public static IReadOnlyList<FaceRegion> Parse(string? json)
+    {
+        if (string.IsNullOrEmpty(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<FaceRegion>>(json, Options) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    // the sidecar keeps four decimals: a region read back is the same region
+    private static bool Same(double a, double b) => Math.Abs(a - b) < 0.0002;
 }

@@ -13,7 +13,12 @@ namespace MatPhoto.Services.Apps;
 
 public sealed record ApiLibrary(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat);
 
-public sealed record ApiMarks(int Rating, string Flag, string Label, IReadOnlyList<string> Keywords, string Title, string Caption, string Creator, string Copyright);
+/// <summary>
+/// The marks of a photo. <paramref name="Faces"/>: the face regions its sidecar names (MWG; <see cref="FaceRegion"/>: x, y, width, height from the top left of the
+/// photo upright and undeveloped, name, notNames) – read only: <c>PUT …/marks</c> keeps them, the names are given in MatPhoto (or in ThixPhoto in a folder library).
+/// </summary>
+public sealed record ApiMarks(int Rating, string Flag, string Label, IReadOnlyList<string> Keywords, string Title, string Caption, string Creator, string Copyright,
+    IReadOnlyList<FaceRegion>? Faces = null);
 
 public sealed record ApiMedia(
     string Id,
@@ -422,7 +427,7 @@ public static class AppLibrary
             m.Latitude,
             m.Longitude,
             new ApiMarks(m.Rating, PhotoMarks.FlagName(m.Flag), PhotoMarks.LabelName(m.Label), m.Keywords ?? [], m.Title ?? string.Empty, m.Caption ?? string.Empty,
-                m.Creator ?? string.Empty, m.Copyright ?? string.Empty),
+                m.Creator ?? string.Empty, m.Copyright ?? string.Empty, FaceRegion.Parse(m.FaceRegions)),
             develop.IsDefault ? null : develop,
             VersionOf(m),
             PictureVersionOf(m),
@@ -451,6 +456,12 @@ public static class AppLibrary
         if (m.DevelopHash is { } developed)
         {
             text += "\n" + developed;
+        }
+
+        // the names of the faces (a photo without any keeps the fingerprint it had before they were part of it)
+        if (m.FaceRegions is { } faces)
+        {
+            text += "\nfaces " + faces;
         }
 
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];

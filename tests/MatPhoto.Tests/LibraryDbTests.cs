@@ -2812,6 +2812,71 @@ public sealed class LibraryDbTests : IAsyncLifetime
     }
 
     [DbFact]
+    public async Task Names_go_through_the_sidecars_both_ways_like_thixphoto_writes_them()
+    {
+        var (storage, anna, _) = await SetUpAsync();
+
+        // ThixPhoto (or Lightroom) named a face in the sidecar of a photo on the NAS
+        var wedding = Path.Combine(Photos, "2023.11.09 Hochzeit Julius", "IMG_1.jpg");
+        File.WriteAllText(wedding + ".xmp", XmpSidecar.Write(null, new PhotoMarks
+        {
+            Rating = 3,
+            Faces = [new FaceRegion { Name = "Julius", X = 0.2, Y = 0.3, Width = 0.1, Height = 0.12 }, new FaceRegion { X = 0.6, Y = 0.3, Width = 0.1, Height = 0.12, NotNames = ["Julius"] }],
+        }, DevelopSettings.Default));
+        await ScanAsync(storage.Id);
+        var db = _database!.Db;
+        var worker = ActivatorUtilities.CreateInstance<Services.Faces.FaceWorker>(_services!, new Services.Faces.FaceEngine(Path.Combine(_folder!.Root, "no-models")));
+        await worker.SyncSidecarsAsync(CancellationToken.None);
+        db.ChangeTracker.Clear();
+
+        // the scan read the regions; the faces follow them: Julius is a person on one photo, the face beside him is nobody
+        var media = await db.Media.SingleAsync(m => m.FileName == "IMG_1.jpg");
+        Assert.Equal(2, PhotoMarks.Of(media).Faces.Count);
+        var people = await Services.Faces.PeopleService.ListAsync(db, anna.Id, new Services.Faces.PeopleCriteria(null, null, "count", true, 1, 50));
+        var julius = Assert.Single(people.Items);
+        Assert.Equal(("Julius", 1), (julius.Name, julius.Photos));
+        Assert.Equal(2, await db.Faces.CountAsync(f => f.MediaId == media.Id));
+
+        // the recognition finds the face on the second photo; the grouping puts it to Julius and his name goes into that sidecar
+        var other = await db.Media.SingleAsync(m => m.FileName == "IMG_2.jpg");
+        var random = new Random(5);
+        var features = Services.Faces.FaceEngine.Normalize(Enumerable.Range(0, 128).Select(_ => (float)(random.NextDouble() - 0.5)).ToArray());
+        await db.Faces.Where(f => f.PersonId == julius.Id).ExecuteUpdateAsync(u => u.SetProperty(f => f.Embedding, features));
+        db.Faces.Add(new Face { MediaId = other.Id, X = 0.4f, Y = 0.2f, Width = 0.15f, Height = 0.2f, Score = 0.9f, Embedding = features });
+        await db.SaveChangesAsync();
+        await worker.GroupAsync(CancellationToken.None);
+        await worker.SyncSidecarsAsync(CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var written = XmpSidecar.Read(File.ReadAllText(Path.Combine(Photos, "2023.11.09 Hochzeit Julius", "IMG_2.jpg.xmp")))!;
+        Assert.Equal("Julius", Assert.Single(written.Marks.Faces).Name);
+        Assert.Equal(0.4, written.Marks.Faces[0].X, 3);
+
+        // a name given in MatPhoto goes into every sidecar of the person, and the regions others wrote stay
+        await Services.Faces.PeopleService.RenameAsync(db, anna.Id, julius.Id, "Julius Berg");
+        await worker.SyncSidecarsAsync(CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var first = XmpSidecar.Read(File.ReadAllText(wedding + ".xmp"))!;
+        Assert.Equal(3, first.Marks.Rating);
+        Assert.Equal(["Julius Berg", ""], first.Marks.Faces.Select(f => f.Name));
+        Assert.Equal(["Julius Berg"], first.Marks.Faces[1].NotNames);
+
+        // a star from the web keeps the regions of the sidecar
+        await MarkService.ChangeManyAsync(db, _services!.GetRequiredService<StorageConnections>(), anna.Id, [media.Id], marks => marks with { Rating = 5 });
+        db.ChangeTracker.Clear();
+        Assert.Equal(2, XmpSidecar.Read(File.ReadAllText(wedding + ".xmp"))!.Marks.Faces.Count);
+
+        // another app takes the name away: the face keeps its features but not the name
+        File.WriteAllText(Path.Combine(Photos, "2023.11.09 Hochzeit Julius", "IMG_2.jpg.xmp"), XmpSidecar.Write(null, PhotoMarks.Empty, DevelopSettings.Default));
+        File.SetLastWriteTimeUtc(Path.Combine(Photos, "2023.11.09 Hochzeit Julius", "IMG_2.jpg.xmp"), DateTime.UtcNow.AddMinutes(1));
+        await ScanAsync(storage.Id);
+        await worker.SyncSidecarsAsync(CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var face = await db.Faces.SingleAsync(f => f.MediaId == other.Id);
+        Assert.Null(face.PersonId);
+        Assert.Equal(128, face.Embedding.Length);
+    }
+
+    [DbFact]
     public async Task Faces_become_people_a_person_names_joins_and_forgets()
     {
         var (storage, anna, ben) = await SetUpAsync();
