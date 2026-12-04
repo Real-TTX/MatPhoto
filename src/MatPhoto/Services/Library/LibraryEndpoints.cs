@@ -405,8 +405,10 @@ public static class LibraryEndpoints
         {
             var name = Uri.UnescapeDataString(http.Request.Headers["X-File-Name"].ToString());
             var relative = Uri.UnescapeDataString(http.Request.Headers["X-Relative-Path"].ToString());
+            DateTimeOffset? modified = long.TryParse(http.Request.Headers["X-File-Modified"].ToString(), out var ms) && ms > 0 && ms < 253402300799999
+                ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null; // the time of the file on the device (lastModified)
             var error = await ImportService.AddUploadAsync(db, me.RequiredId, token, configuration["DataDirectory"] ?? "/data", name, relative, http.Request.Body, http.Request.ContentLength,
-                settings.Current, http.RequestAborted);
+                settings.Current, modified, http.RequestAborted);
             return error is null ? Results.Json(new { ok = true }, Json) : Problem(error);
         }).WithMetadata(new Microsoft.AspNetCore.Mvc.DisableRequestSizeLimitAttribute());
 

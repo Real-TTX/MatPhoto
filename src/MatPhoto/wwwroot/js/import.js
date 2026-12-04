@@ -6,6 +6,7 @@ import { t, el, icon, request, token, toast, debounce } from './util.js';
 
 const PARALLEL = 3;
 const media = /\.(jpe?g|jpe|png|gif|webp|avif|bmp|heic|heif|tiff?|jxl|dng|cr2|cr3|nef|arw|orf|rw2|raf|pef|srw|mp4|m4v|mov|webm|mkv|avi|mts|m2ts|3gp|wmv)$/i;
+const sidecar = /\.xmp$/i;
 
 // ---- upload --------------------------------------------------------------------------------------------------------------------
 
@@ -35,9 +36,11 @@ if (upload) {
 
   async function start(all) {
     if (busy) return;
-    const files = all.filter(f => media.test(f.file.name) && !f.file.name.startsWith('.'));
+    // the photos and videos, and their XMP sidecars (first: they wait in the import until the run puts them beside their files)
+    const files = all.filter(f => (media.test(f.file.name) || sidecar.test(f.file.name)) && !f.file.name.startsWith('.'))
+      .sort((a, b) => sidecar.test(b.file.name) - sidecar.test(a.file.name));
     const skipped = all.length - files.length;
-    if (!files.length) { toast(t('Import.NoMedia'), 'warning'); return; }
+    if (!files.some(f => media.test(f.file.name))) { toast(t('Import.NoMedia'), 'warning'); return; }
     busy = true;
     drop.hidden = true;
     progress.hidden = false;
@@ -94,6 +97,7 @@ if (upload) {
       xhr.setRequestHeader('RequestVerificationToken', token());
       xhr.setRequestHeader('X-File-Name', encodeURIComponent(item.file.name));
       xhr.setRequestHeader('X-Relative-Path', encodeURIComponent(item.path));
+      xhr.setRequestHeader('X-File-Modified', String(item.file.lastModified || 0));
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       xhr.upload.onprogress = e => { onProgress(e.loaded - last); last = e.loaded; };
       xhr.onload = () => {

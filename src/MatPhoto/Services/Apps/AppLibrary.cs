@@ -44,7 +44,11 @@ public sealed record ApiMedia(
     DevelopSettings? Develop,
     string Version,
     string PictureVersion,
-    bool DevelopRead);
+    bool DevelopRead,
+    string ContentHash);
+
+/// <summary>What an upload of an app made: the new photo, or the photo of the library with the same content (<paramref name="Duplicate"/>: nothing was written).</summary>
+public sealed record AppUpload(Media Media, bool Duplicate);
 
 public sealed record ApiMediaPage(IReadOnlyList<ApiMedia> Items, string? Next, long Revision);
 
@@ -316,34 +320,46 @@ public static class AppLibrary
 
     // ---- upload --------------------------------------------------------------------------------------------------------------------------
 
+    /// <summary>The largest XMP sidecar an upload may carry (field <c>sidecar</c>).</summary>
+    public const long MaxSidecarBytes = 2L * 1024 * 1024;
+
     /// <summary>
     /// Imports one file into an album of a library (made when it is missing; never a folder a scan skips, the storage's excluded ones too): read and indexed like a
     /// scan does, written into the folder (a name that is taken gets
-    /// " (2)"), recorded. <paramref name="localFile"/> holds the bytes the app sent. A local storage keeps the time of the file the app had.
+    /// " (2)"), recorded. <paramref name="localFile"/> holds the bytes the app sent. A local storage keeps the time of the file the app had. A photo of the same
+    /// content (SHA-256 and size) in the library – not in the trash – is answered instead and nothing is written (<see cref="AppUpload.Duplicate"/>), unless
+    /// <paramref name="keepDuplicate"/>. <paramref name="sidecar"/> (the text of an XMP sidecar the app sent, read by <see cref="XmpSidecar.Read"/> already) is
+    /// written beside the new file under MatPhoto's name (<see cref="XmpSidecar.SidecarOf"/>) and its marks and development go into the record, as a scan reads them.
     /// </summary>
-    public static async Task<LibraryChange<Media>> ImportAsync(AppDbContext db, StorageConnections connections, MediaIndexer indexer, long userId, long storageId,
-        string? albumPath, string? fileName, DateTimeOffset? modified, string localFile, CancellationToken ct = default)
+    public static async Task<LibraryChange<AppUpload>> ImportAsync(AppDbContext db, StorageConnections connections, MediaIndexer indexer, long userId, long storageId,
+        string? albumPath, string? fileName, DateTimeOffset? modified, string localFile, string? sidecar = null, bool keepDuplicate = false, CancellationToken ct = default)
     {
         var found = await StorageAccess.FindAsync(db, userId, storageId, ct: ct);
         if (found is not { Storage.IsLibrary: true })
         {
-            return LibraryChange<Media>.Fail(ChangeStatus.NotFound);
+            return LibraryChange<AppUpload>.Fail(ChangeStatus.NotFound);
         }
 
         if (found.Value.Role < AccessRole.Editor)
         {
-            return LibraryChange<Media>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
+            return LibraryChange<AppUpload>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
         }
 
         if (AlbumService.CleanPath(albumPath, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { } folder)
         {
-            return LibraryChange<Media>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "albumPath");
+            return LibraryChange<AppUpload>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "albumPath");
         }
 
         var name = AlbumNames.Clean(Path.GetFileName((fileName ?? string.Empty).Replace('\\', '/')));
         if (name.Length == 0 || !MediaFormats.IsMedia(name))
         {
-            return LibraryChange<Media>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.FileType"), "file");
+            return LibraryChange<AppUpload>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.FileType"), "file");
+        }
+
+        var reading = sidecar is null ? null : XmpSidecar.Read(sidecar);
+        if (sidecar is not null && reading is null)
+        {
+            return LibraryChange<AppUpload>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.Sidecar", Ui.Bytes(MaxSidecarBytes)), "sidecar");
         }
 
         var provider = connections.Create(found.Value.Storage);
@@ -356,6 +372,14 @@ public static class AppLibrary
             var media = new Media { StorageId = storageId };
             using (var change = await LibraryChanges.BeginAsync(db, storageId, ct))
             {
+                // the same content in the library already (looked for while the storage is held: two uploads of one file make one photo): nothing is written
+                if (!keepDuplicate && facts.ContentHash.Length > 0
+                    && await db.Media.Where(m => m.StorageId == storageId && m.ContentHash == facts.ContentHash && m.Size == facts.Size
+                        && (m.Traits & MediaTraits.LiveVideo) == 0).OrderBy(m => m.Id).FirstOrDefaultAsync(ct) is { } known)
+                {
+                    return LibraryChange<AppUpload>.Success(new AppUpload(known, Duplicate: true));
+                }
+
                 if (folder.Length > 0)
                 {
                     change.TouchAlbum(folder); // its album may be new: only its record, the files in it are not moved
@@ -385,6 +409,21 @@ public static class AppLibrary
                     media.SortDate = DateTime.SpecifyKind(MetadataReader.ToLocal(modified?.UtcDateTime ?? entry.Modified), DateTimeKind.Unspecified);
                 }
 
+                // the sidecar the app sent beside it, then its marks into the record – as a scan reads them, so the next scan finds it read
+                if (sidecar is not null)
+                {
+                    var path = XmpSidecar.SidecarOf(target);
+                    try
+                    {
+                        await MarkService.WriteTextAsync(provider, path, sidecar, CancellationToken.None);
+                        MarkService.ApplySidecar(media, await provider.GetAsync(path, CancellationToken.None), reading);
+                    }
+                    catch (StorageException ex)
+                    {
+                        StorageErrors.Log?.LogInformation("The sidecar of {Path} could not be written: {Message}", target, ex.Message);
+                    }
+                }
+
                 db.Media.Add(media);
                 ActivityLog.Add(db, userId, "import", media.FileName, "app", storageId: storageId, albumId: album.Id);
                 await db.SaveChangesAsync(CancellationToken.None);
@@ -393,11 +432,11 @@ public static class AppLibrary
             // the pairs and the numbers once the storage is free again: they read every photo of the library
             await LibraryScanner.PairLivePhotosAsync(db, storageId, CancellationToken.None);
             await LibraryScanner.RecountAlbumsAsync(db, storageId, CancellationToken.None);
-            return LibraryChange<Media>.Success(media);
+            return LibraryChange<AppUpload>.Success(new AppUpload(media, Duplicate: false));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return LibraryChange<Media>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex), "file");
+            return LibraryChange<AppUpload>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex), "file");
         }
     }
 
@@ -431,7 +470,8 @@ public static class AppLibrary
             develop.IsDefault ? null : develop,
             VersionOf(m),
             PictureVersionOf(m),
-            MarkService.IsRead(m));
+            MarkService.IsRead(m),
+            m.ContentHash);
     }
 
     /// <summary>

@@ -193,6 +193,24 @@ into Reisen, also while the request looks the folder up one level after the othe
 with a folder named in another case than the storage spells it, `urlaube/Tag 4/Tag 3` –, and one into an album trashed meanwhile answers 409 (`newPath`); a folder a move or a trash took away is never made again at its old place). **`trash/empty` deletes the files for good** – the one place MatPhoto deletes, only what it moved there itself and only when an Editor
 asks for it (files trashed before this version are not recorded and stay).
 
+## Uploads: duplicates and sidecars
+
+Every Media carries **`contentHash`**: the SHA-256 of the file as MatPhoto's indexer makes it (`Media.ContentHash`, 64 lowercase hex digits; a video up to
+64 MB of the whole file, a larger one of its 8-byte size, the first 4 MB and the last 4 MB; empty when unknown). ThixPhoto's import makes the same hash.
+
+`POST libraries/{lib}/media` (multipart: `albumPath`, `modified`, `file`, optional `duplicates` and `sidecar`; text fields anywhere, `sidecar` after `file`;
+`AppApiEndpoints.UploadAsync`, `AppLibrary.ImportAsync`):
+
+- **Duplicates.** After the file is indexed, a photo of the same library with the same `ContentHash` and `Size` (not in the trash, not the video of a Live
+  Photo) is looked for while the library is held (two uploads of one file make one photo). Found, nothing is written (no folder, no `IMG (2).jpg`, no sidecar):
+  the answer is that photo, **200** with the usual Media, and the header **`X-MatPhoto-Duplicate: true`**. The text field **`duplicates`** = `skip` (the
+  default, also for any other value) or `keep`: `keep` writes the file as before (the person chose to import the duplicate).
+- **Sidecar.** The file part **`sidecar`** (sent after `file`; its file name does not matter – `IMG_1.JPG.xmp` or Adobe's `IMG_1.xmp`) is the XMP sidecar of
+  the file: at most 2 MB (`AppLibrary.MaxSidecarBytes`) and XML the safe reader takes (`XmpSidecar.Read`: no DTD), else **400** with field `sidecar`. It
+  is written beside the new file under MatPhoto's name (`<file name>.xmp`, `XmpSidecar.SidecarOf`) and its marks and development go into the record as a
+  scan reads them (`MarkService.ApplySidecar`, with the size and time of the sidecar): the answer carries them and the next scan finds the sidecar read. A
+  duplicate without `keep` ignores it. An older MatPhoto skips a second file part, so a client may always send it.
+
 A collection of ThixPhoto is a MatPhoto list that belongs to the library (`Collection.StorageId`, its id is the GUID of the device, `Collection.Uid`): it shows
 under Lists in the web too; a smart one (`smartFilter`) shows every photo of its library that matches.
 

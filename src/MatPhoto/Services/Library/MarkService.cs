@@ -395,7 +395,7 @@ public static class MarkService
     /// Copies what the sidecar of a photo says into its record (not saved yet): <paramref name="entry"/> null – the sidecar was removed, so were the marks;
     /// <paramref name="content"/> null – broken: the marks stay, it is not read again until it changes (or the reader does), the key follows the engine of now.
     /// </summary>
-    private static void ApplySidecar(Media media, StorageEntry? entry, SidecarContent? content)
+    internal static void ApplySidecar(Media media, StorageEntry? entry, SidecarContent? content)
     {
         if (entry is null)
         {

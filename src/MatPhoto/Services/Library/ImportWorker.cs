@@ -275,6 +275,8 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         var groups = await db.ImportGroups.Where(g => g.ImportSessionId == session.Id && g.Include).OrderBy(g => g.Position).ToListAsync(ct);
         var targets = new HashSet<long>();
         var left = new HashSet<string>(StringComparer.Ordinal);
+        var listings = new Dictionary<string, IReadOnlyList<StorageEntry>>(StringComparer.Ordinal);
+        var adobe = new HashSet<string>(StringComparer.Ordinal);
         var options = settings.Current;
         foreach (var group in groups)
         {
@@ -327,6 +329,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                         await source.MoveAsync(item.SourcePath, path, overwrite: false, ct);
                         item.TargetPath = path;
                         left.Add(AlbumNames.ParentOf(item.SourcePath));
+                        await CarrySidecarAsync(source, item.SourcePath, target, path, move: true, sameStorage: true, listings, adobe, ct);
                     }
                     else
                     {
@@ -339,6 +342,22 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                         }
 
                         item.TargetPath = path;
+
+                        // the time of the file as the source had it (a provider without local paths keeps the time of the copy)
+                        if (target.LocalPathOf(path) is { } local)
+                        {
+                            File.SetLastWriteTimeUtc(local, DateTime.SpecifyKind(item.FileModified, DateTimeKind.Utc));
+                        }
+
+                        if (source is null)
+                        {
+                            await CarryUploadedSidecarAsync(staging, item, target, path, ct);
+                        }
+                        else
+                        {
+                            await CarrySidecarAsync(source, item.SourcePath, target, path, session.MoveFiles, sameStorage: false, listings, adobe, ct);
+                        }
+
                         if (session.MoveFiles && source is not null)
                         {
                             await source.DeleteAsync(item.SourcePath, ct);
@@ -366,6 +385,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         // the folders the files left and nothing else is in go into the trash (DCIM/100CANON after sorting a storage)
         if (source is not null && sourceStorage is not null && left.Count > 0)
         {
+            await RemoveAdobeSidecarsAsync(source, adobe, ct);
             var trashed = await TrashEmptyFoldersAsync(source, left, session.SourcePath ?? string.Empty, ct);
             if (trashed.Count > 0)
             {
@@ -445,6 +465,111 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         }
 
         return trashed;
+    }
+
+    /// <summary>
+    /// The XMP sidecar of a file of the source goes along to the file imported (<paramref name="to"/>) under MatPhoto's name (<see cref="XmpSidecar.SidecarOf"/>),
+    /// never over a sidecar there: its own one (<c>IMG.JPG.xmp</c>) – moved when the import moves the files – else Lightroom's (<c>IMG.xmp</c>, any case of
+    /// <c>.xmp</c>), copied, and when the import moves taken out of the source once nothing of its name is left there (<see cref="RemoveAdobeSidecarsAsync"/>:
+    /// a RAW and its JPEG share it). A sidecar that cannot go along stays where it is; the file is imported all the same. The scan after the import reads it.
+    /// </summary>
+    private async Task CarrySidecarAsync(IStorageProvider source, string from, IStorageProvider target, string to, bool move, bool sameStorage,
+        Dictionary<string, IReadOnlyList<StorageEntry>> listings, HashSet<string> adobe, CancellationToken ct)
+    {
+        try
+        {
+            var folder = AlbumNames.ParentOf(from);
+            if (!listings.TryGetValue(folder, out var entries))
+            {
+                listings[folder] = entries = await source.ListAsync(folder, ct);
+            }
+
+            var name = AlbumNames.FolderName(from);
+            var stem = Path.GetFileNameWithoutExtension(name);
+            var sidecar = SidecarIn(entries, name) ?? (stem.Length < name.Length ? SidecarIn(entries, stem) : null);
+            var path = XmpSidecar.SidecarOf(to);
+            if (sidecar is null || sidecar.Size > XmpSidecar.MaxBytes || await target.GetAsync(path, ct) is not null)
+            {
+                return;
+            }
+
+            var own = sidecar.Name.Length == name.Length + 4;
+            if (own && move && sameStorage)
+            {
+                await source.MoveAsync(sidecar.Path, path, overwrite: false, ct);
+                return;
+            }
+
+            await using (var input = await source.OpenReadAsync(sidecar.Path, 0, ct))
+            {
+                await target.WriteAsync(path, input, sidecar.Size, overwrite: false, ct);
+            }
+
+            if (move && own)
+            {
+                await source.DeleteAsync(sidecar.Path, ct);
+            }
+            else if (move)
+            {
+                adobe.Add(sidecar.Path);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogInformation("The sidecar of {Path} could not go along: {Message}", from, StorageErrors.Message(ex));
+        }
+    }
+
+    /// <summary>The sidecar <c>&lt;name&gt;.xmp</c> (any case of <c>.xmp</c>) among the entries of a folder.</summary>
+    private static StorageEntry? SidecarIn(IReadOnlyList<StorageEntry> entries, string name) =>
+        entries.FirstOrDefault(e => !e.IsFolder && e.Name.Length == name.Length + 4 && e.Name.StartsWith(name, StringComparison.Ordinal)
+            && e.Name.EndsWith(".xmp", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The sidecar uploaded with a file of an upload (same folder, <c>IMG.JPG.xmp</c> or <c>IMG.xmp</c>) goes beside the file imported, never over one there.</summary>
+    private async Task CarryUploadedSidecarAsync(string staging, ImportItem item, IStorageProvider target, string to, CancellationToken ct)
+    {
+        try
+        {
+            var file = new[] { item.FileName, Path.GetFileNameWithoutExtension(item.FileName) }
+                .Select(name => ImportService.UploadedSidecarFile(staging, item.SourceFolder, name)).FirstOrDefault(File.Exists);
+            var path = XmpSidecar.SidecarOf(to);
+            if (file is null || await target.GetAsync(path, ct) is not null)
+            {
+                return;
+            }
+
+            await using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+            await target.WriteAsync(path, input, input.Length, overwrite: false, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogInformation("The sidecar of {Name} could not go along: {Message}", item.FileName, StorageErrors.Message(ex));
+        }
+    }
+
+    /// <summary>
+    /// Lightroom's sidecars copied along by an import that moves: each is taken out of the source once no file of its name is left beside it (a RAW that stayed
+    /// keeps it).
+    /// </summary>
+    private async Task RemoveAdobeSidecarsAsync(IStorageProvider source, IEnumerable<string> sidecars, CancellationToken ct)
+    {
+        foreach (var path in sidecars)
+        {
+            try
+            {
+                var name = AlbumNames.FolderName(path);
+                var stem = name[..^4];
+                var entries = await source.ListAsync(AlbumNames.ParentOf(path), ct);
+                if (!entries.Any(e => !e.IsFolder && MediaFormats.IsMedia(e.Name) && string.Equals(Path.GetFileNameWithoutExtension(e.Name), stem, StringComparison.Ordinal)))
+                {
+                    await source.DeleteAsync(path, ct);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogInformation("The sidecar {Path} stays: {Message}", path, StorageErrors.Message(ex));
+            }
+        }
     }
 
     /// <summary>A name that is free in the folder: <c>IMG_0001.jpg</c>, else <c>IMG_0001 (2).jpg</c> …</summary>

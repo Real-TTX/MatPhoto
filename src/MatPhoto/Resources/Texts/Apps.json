@@ -38,6 +38,7 @@
   "Api.Error.CollectionTaken": { "en": "This id belongs to another collection.", "de": "Diese Kennung gehört zu einer anderen Sammlung." },
   "Api.Error.NotOwner": { "en": "Only the person who made a shared collection deletes it.", "de": "Nur wer eine geteilte Sammlung angelegt hat, kann sie löschen." },
   "Api.Error.FileType": { "en": "MatPhoto does not take this type of file.", "de": "Diese Art von Datei nimmt MatPhoto nicht an." },
+  "Api.Error.Sidecar": { "en": "The sidecar is no XMP MatPhoto can read (at most {0}).", "de": "Die Begleitdatei ist kein XMP, das MatPhoto lesen kann (höchstens {0})." },
   "Api.Error.Multipart": { "en": "An upload needs albumPath and file (multipart/form-data).", "de": "Ein Hochladen braucht albumPath und file (multipart/form-data)." },
   "Api.Error.TooLarge": { "en": "The file is larger than {0}.", "de": "Die Datei ist größer als {0}." },
   "Api.Error.Conflict": { "en": "That was changed meanwhile.", "de": "Das wurde inzwischen geändert." },

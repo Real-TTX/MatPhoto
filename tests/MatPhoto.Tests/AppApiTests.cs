@@ -130,6 +130,9 @@ public sealed class AppApiTests : IAsyncLifetime
 
         /// <summary>False: MatPhoto could not read the development as its sidecar has it (an older MatPhoto sends none: read).</summary>
         public bool DevelopRead { get; init; } = true;
+
+        /// <summary>SHA-256 of the file as MatPhoto's indexer makes it (64 lowercase hex; empty when unknown, an older MatPhoto sends none).</summary>
+        public string ContentHash { get; init; } = "";
     }
 
     private sealed record MediaPage(IReadOnlyList<MediaDto> Items, string? Next, long Revision);
@@ -1819,6 +1822,8 @@ public sealed class AppApiTests : IAsyncLifetime
         var target = Path.Combine(Photos, "2026", "2026.12.24 Weihnachten", "DSC_0001.JPG");
         Assert.Equal(await File.ReadAllBytesAsync(source), await File.ReadAllBytesAsync(target));
         Assert.Equal(modified.UtcDateTime, File.GetLastWriteTimeUtc(target));
+        Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(source))), media.ContentHash);
+        Assert.Equal(media.ContentHash, (await MediaAsync(api, "DSC_0001.JPG")).ContentHash);
         Assert.Contains(media.Id, (await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"))).Items.Select(m => m.Id));
         Assert.Equal(200, (int)(await api.GetAsync($"libraries/{Library}/media/{media.Id}/thumb")).StatusCode);
 
@@ -1838,6 +1843,96 @@ public sealed class AppApiTests : IAsyncLifetime
         };
         Assert.Equal("albumPath", (await ErrorAsync(await api.PostAsync($"libraries/{Library}/media", tooLong), HttpStatusCode.BadRequest)).Field);
         Assert.False(Directory.Exists(Path.Combine(Photos, "2027")));
+    }
+
+    /// <summary>The request of ThixPhoto's import: the text fields, the file, then its sidecar (optional).</summary>
+    private static MultipartFormDataContent Upload(string album, byte[] file, string fileName, string? sidecar = null, string? sidecarName = null, string? duplicates = null)
+    {
+        var content = new MultipartFormDataContent { { new StringContent(album), "albumPath" } };
+        if (duplicates is not null)
+        {
+            content.Add(new StringContent(duplicates), "duplicates");
+        }
+
+        content.Add(new ByteArrayContent(file), "file", fileName);
+        if (sidecar is not null)
+        {
+            content.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(sidecar)), "sidecar", sidecarName ?? fileName + ".xmp");
+        }
+
+        return content;
+    }
+
+    [DbFact]
+    public async Task An_upload_carries_its_sidecar_and_a_duplicate_is_answered_with_the_photo_there()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var source = Path.Combine(_root, "card", "IMG_1.JPG");
+        Picture(source, "#ff0000-#00ff00", new DateTime(2026, 8, 1, 12, 0, 0));
+        var bytes = await File.ReadAllBytesAsync(source);
+        var sidecar = XmpSidecar.Write(null, new PhotoMarks { Rating = 4, Keywords = ["Strand"] }, new DevelopSettings { Exposure = 0.5 });
+
+        // with Adobe's name of the sidecar: written beside the file under MatPhoto's name, its marks in the answer
+        using (var content = Upload("2026/2026.08.01 Meer", bytes, "IMG_1.JPG", sidecar, "IMG_1.xmp"))
+        {
+            var response = await api.PostAsync($"libraries/{Library}/media", content);
+            Assert.False(response.Headers.Contains(AppApiEndpoints.DuplicateHeader));
+            var media = await ReadAsync<MediaDto>(response);
+            Assert.Equal((4, "Strand", 0.5), (media.Marks!.Rating, media.Marks.Keywords.Single(), media.Develop!.Exposure));
+            Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)), media.ContentHash);
+        }
+
+        var folder = Path.Combine(Photos, "2026", "2026.08.01 Meer");
+        Assert.True(File.Exists(Path.Combine(folder, "IMG_1.JPG.xmp")));
+        var first = await MediaAsync(api, "IMG_1.JPG");
+
+        // a scan agrees: the sidecar counts as read, nothing changes
+        var revision = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+        await ScanAsync();
+        Assert.Empty((await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"))).Items);
+        Assert.Equal((4, first.Version), ((await MediaAsync(api, "IMG_1.JPG")).Marks!.Rating, (await MediaAsync(api, "IMG_1.JPG")).Version));
+
+        // the same file again, into another album and with another sidecar: the photo there, nothing written
+        using (var again = Upload("2026/2026.08.02 Anders", bytes, "IMG_1.JPG", XmpSidecar.Write(null, new PhotoMarks { Rating = 1 }, DevelopSettings.Default)))
+        {
+            var response = await api.PostAsync($"libraries/{Library}/media", again);
+            Assert.Equal("true", Assert.Single(response.Headers.GetValues(AppApiEndpoints.DuplicateHeader)));
+            var duplicate = await ReadAsync<MediaDto>(response);
+            Assert.Equal((first.Id, "2026/2026.08.01 Meer", 4), (duplicate.Id, duplicate.AlbumPath, duplicate.Marks!.Rating));
+        }
+
+        Assert.False(Directory.Exists(Path.Combine(Photos, "2026", "2026.08.02 Anders")));
+        Assert.False(File.Exists(Path.Combine(folder, "IMG_1 (2).JPG")));
+        Assert.Equal(4, (await MediaAsync(api, "IMG_1.JPG")).Marks!.Rating);
+
+        // duplicates=keep: the person chose to import it again
+        using (var keep = Upload("2026/2026.08.01 Meer", bytes, "IMG_1.JPG", duplicates: "keep"))
+        {
+            var response = await api.PostAsync($"libraries/{Library}/media", keep);
+            Assert.False(response.Headers.Contains(AppApiEndpoints.DuplicateHeader));
+            var kept = await ReadAsync<MediaDto>(response);
+            Assert.NotEqual(first.Id, kept.Id);
+            Assert.Equal("IMG_1 (2).JPG", kept.FileName);
+        }
+
+        Assert.True(File.Exists(Path.Combine(folder, "IMG_1 (2).JPG")));
+
+        // a sidecar that is no XMP, or one with a DTD: 400 on the sidecar, nothing written
+        var other = Path.Combine(_root, "card", "IMG_2.JPG");
+        Picture(other, "#0000ff-#ffff00", new DateTime(2026, 8, 1, 13, 0, 0));
+        var otherBytes = await File.ReadAllBytesAsync(other);
+        foreach (var broken in new[] { "no xml at all <", "<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY a \"b\">]><x>&a;</x>" })
+        {
+            using var bad = Upload("2026/2026.08.01 Meer", otherBytes, "IMG_2.JPG", broken);
+            Assert.Equal("sidecar", (await ErrorAsync(await api.PostAsync($"libraries/{Library}/media", bad), HttpStatusCode.BadRequest)).Field);
+        }
+
+        using (var large = Upload("2026/2026.08.01 Meer", otherBytes, "IMG_2.JPG", sidecar + new string(' ', 2 * 1024 * 1024)))
+        {
+            Assert.Equal("sidecar", (await ErrorAsync(await api.PostAsync($"libraries/{Library}/media", large), HttpStatusCode.BadRequest)).Field);
+        }
+
+        Assert.False(File.Exists(Path.Combine(folder, "IMG_2.JPG")));
     }
 
     // ---- collections -------------------------------------------------------------------------------------------------------------------

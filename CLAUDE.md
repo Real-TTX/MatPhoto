@@ -63,13 +63,16 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   upload, a restore or a photo moved into an album while a scan writes or reads leaves none of the photos of the NAS in it out, a
   trash lets go of each photo once saved, and one the person leaves is finished with the numbers of its albums, a
   folder where another storage begins by another name of the NAS or through a link stays, and so does one where it may begin in the home of an SFTP/FTP account),
-  duplicates, lists, shared links (what a link shows, expiry, withdrawal), people (grouping, naming, joining, "not this person", forgetting; names through the
+  duplicates, lists, shared links (what a link shows, expiry, withdrawal), an import with the sidecars – own, Lightroom's in another case – and the times of
+  the files (copied; moved: the sidecars leave the source; an upload with a sidecar of its folder and the time of the device), people (grouping, naming, joining, "not this person", forgetting; names through the
   sidecars both ways: regions ThixPhoto wrote read by the scan, a face the grouping puts to a named person named in its sidecar, a name given in MatPhoto in
   every sidecar of the person with the regions of others kept, a star of the web keeping them, a name another app took away leaving the face without it). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: the edit page moves an album only when "Liegt in" was changed, a save keeps the name of the folder while its date and title stay, a path of the apps of any length a dated title makes and no part too long for a file system (more than 255 characters, or more than 120 and 255 bytes in UTF-8: 400, not the storage's 500), the line of an album in the suggestions of the search ("in Urlaube"), the card of an album says the number before the dates, a scan keeps the places changes touched while it runs however long it reads (`LibraryChanges`; a folder whose album record a change made covers only that record), names, dates, places, scopes, the import suggestion, dHash,
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German.
   `StorageRemoteTests` run against real SFTP/SMB/FTP/WebDAV servers when `MATPHOTO_TEST_STORAGES` is set (see the class).
   `AppApiTests`: every endpoint of the API for apps against its contract (MatPhoto in memory, answers read with the shapes and JSON options of ThixPhoto's
-  client), the sign-in of a device, 401/403/404, sidecars written and read by the scan, the trash, uploads, collections, the filter of the web, the new develop
+  client), the sign-in of a device, 401/403/404, sidecars written and read by the scan, the trash, uploads (`contentHash` = SHA-256 of the
+  file; a sidecar sent with it – Adobe's name – written as `<file>.xmp` with its marks and development in the answer and a scan agreeing; a duplicate answers
+  the photo there with `X-MatPhoto-Duplicate: true` and writes nothing, `duplicates=keep` writes `(2)`; a sidecar that is no XMP, has a DTD or is over 2 MB: 400), collections, the filter of the web, the new develop
   tools (stored, another key; an older client without them keeps its key and erases none of them; a star keeps the development; a field named twice, far
   too many names or JSON that is no text: 400), every sidecar read again once after the reader learnt more (`XmpSidecar.ReaderVersion`; at the start such a
   library is scanned whatever its interval and stays due until none is left – after a failed or incomplete scan 5, 15, 60 minutes later, then hourly, at
@@ -347,6 +350,14 @@ place. Files of the import's source that are in the library are no duplicates of
 imported into the same library, e.g. a NAS connected anew): the files are always moved, never copied; the target folder is the top, not `ImportFolder`; a folder that
 is an album already is the group's album and a file in its album stays (no `name (2).jpg` beside itself). After every import that moved files the folders the files left that hold only what a
 system leaves (`MediaFormats.IsLeftover`: `@eaDir`, `.DS_Store`, `Thumbs.db`) go into `.matphoto-trash/<date>/` (the source folder itself stays).
+**Sidecars and times of an import** (`ImportWorker`): the XMP sidecar beside a file of a storage source (`IMG.JPG.xmp`, else Lightroom's `IMG.xmp`, any case
+of `.xmp`) goes along under MatPhoto's name (`XmpSidecar.SidecarOf`), never over a sidecar there – its own one moved when the import moves, Lightroom's copied
+and taken out of the source only when no file of its name is left beside it (a RAW and its JPEG share it); a file that stays in its album keeps its sidecar; a
+sidecar that cannot go along stays, the file is imported all the same; the scan after the import reads the marks. A copy gets the time the source file had
+(`item.FileModified`) where the target has a local path (`LocalPathOf`; other providers keep the time of the copy). An upload takes `.xmp` files too (the
+picker's `accept`, `import.js`): they are kept in the staging folder by their folder and name (`ImportService.UploadedSidecarFile`, hashed; no item) and the run
+puts the one of the same folder and name (`IMG.JPG.xmp` or `IMG.xmp`) beside the imported file; an uploaded file carries the time of the device
+(`X-File-Modified`, `lastModified` in ms).
 
 **UI (MatDesign rules)**: CRUD = list page (toolbar above, table/cards, pager under it, actions left below) + separate edit page (Save, Back, space, Delete); a
 storage has **tabs** (General, Access), System has tabs (General, Thumbnails, Import). The grid and the viewer are the special UI of the app (the viewer on black),

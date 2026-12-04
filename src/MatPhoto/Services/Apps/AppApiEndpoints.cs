@@ -33,6 +33,9 @@ public static class AppApiEndpoints
 {
     public const string Prefix = "/api/apps/v1";
 
+    /// <summary>The header of an upload answered with the photo of the library that has its content (nothing was written).</summary>
+    public const string DuplicateHeader = "X-MatPhoto-Duplicate";
+
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
@@ -379,13 +382,14 @@ public static class AppApiEndpoints
         }
 
         var max = settings.Current.MaxUploadBytes;
-        if (max > 0 && http.Request.ContentLength > max + 64 * 1024)
+        if (max > 0 && http.Request.ContentLength > max + AppLibrary.MaxSidecarBytes + 64 * 1024)
         {
             return Error(StatusCodes.Status413PayloadTooLarge, Text.T("Api.Error.TooLarge", Ui.Bytes(max)), "file");
         }
 
-        string? albumPath = null, fileName = null, temp = null;
+        string? albumPath = null, fileName = null, temp = null, sidecar = null;
         DateTimeOffset? modified = null;
+        var keep = false;
         try
         {
             var reader = new MultipartReader(boundary, http.Request.Body) { HeadersLengthLimit = 16 * 1024 };
@@ -397,7 +401,19 @@ public static class AppApiEndpoints
                 }
 
                 var name = HeaderUtilities.RemoveQuotes(disposition.Name).Value;
-                if (disposition.IsFileDisposition() || name == "file")
+                if (name == "sidecar")
+                {
+                    // the XMP sidecar of the file (after it): a text of at most 2 MB, read by the safe reader of the sidecars (AppLibrary.ImportAsync)
+                    if (sidecar is null)
+                    {
+                        sidecar = await ReadLimitedTextAsync(section.Body, AppLibrary.MaxSidecarBytes, ct);
+                        if (sidecar is null)
+                        {
+                            return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Sidecar", Ui.Bytes(AppLibrary.MaxSidecarBytes)), "sidecar");
+                        }
+                    }
+                }
+                else if (disposition.IsFileDisposition() || name == "file")
                 {
                     if (temp is not null)
                     {
@@ -427,6 +443,10 @@ public static class AppApiEndpoints
                     {
                         modified = time;
                     }
+                    else if (name == "duplicates")
+                    {
+                        keep = value.Equals("keep", StringComparison.OrdinalIgnoreCase); // skip (the default) or keep
+                    }
                 }
             }
 
@@ -435,8 +455,16 @@ public static class AppApiEndpoints
                 return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Multipart"), temp is null ? "file" : "albumPath");
             }
 
-            var change = await AppLibrary.ImportAsync(db, connections, indexer, me.RequiredId, found.Storage.Id, albumPath, fileName, modified, temp, ct);
-            return Result(change, media => Results.Json(AppLibrary.ToApi(media), Json));
+            var change = await AppLibrary.ImportAsync(db, connections, indexer, me.RequiredId, found.Storage.Id, albumPath, fileName, modified, temp, sidecar, keep, ct);
+            return Result(change, upload =>
+            {
+                if (upload.Duplicate)
+                {
+                    http.Response.Headers[DuplicateHeader] = "true"; // the photo of the library with this content: nothing was written
+                }
+
+                return Results.Json(AppLibrary.ToApi(upload.Media), Json);
+            });
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException && !ct.IsCancellationRequested)
         {
@@ -470,6 +498,27 @@ public static class AppApiEndpoints
         }
 
         return true;
+    }
+
+    /// <summary>The text of a part of an upload (UTF-8, a byte order mark honoured); null when it is more than <paramref name="max"/> bytes.</summary>
+    private static async Task<string?> ReadLimitedTextAsync(Stream source, long max, CancellationToken ct)
+    {
+        using var bytes = new MemoryStream();
+        var buffer = new byte[81920];
+        int read;
+        while ((read = await source.ReadAsync(buffer, ct)) > 0)
+        {
+            if (bytes.Length + read > max)
+            {
+                return null;
+            }
+
+            bytes.Write(buffer, 0, read);
+        }
+
+        bytes.Position = 0;
+        using var reader = new StreamReader(bytes, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return await reader.ReadToEndAsync(ct);
     }
 
     /// <summary>Runs a change of a library the person may see (404 otherwise).</summary>

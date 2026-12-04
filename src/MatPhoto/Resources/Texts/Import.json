@@ -7,7 +7,7 @@
   "Import.Many": { "en": "imports", "de": "Importe" },
   "Import.FromDevice": { "en": "From this device", "de": "Von diesem Gerät" },
   "Import.Drop": { "en": "Drop photos, videos or whole folders here", "de": "Fotos, Videos oder ganze Ordner hier ablegen" },
-  "Import.DropHint": { "en": "The name of a folder becomes the title of its album.", "de": "Der Name eines Ordners wird zum Titel seines Albums." },
+  "Import.DropHint": { "en": "The name of a folder becomes the title of its album. XMP sidecars (stars, keywords, development) go along with their photos.", "de": "Der Name eines Ordners wird zum Titel seines Albums. XMP-Begleitdateien (Sterne, Stichwörter, Entwicklung) kommen mit ihren Fotos mit." },
   "Import.ChooseFiles": { "en": "Choose photos", "de": "Fotos wählen" },
   "Import.ChooseFolder": { "en": "Choose a folder", "de": "Ordner wählen" },
   "Import.FromStorage": { "en": "From a storage", "de": "Aus einem Speicher" },

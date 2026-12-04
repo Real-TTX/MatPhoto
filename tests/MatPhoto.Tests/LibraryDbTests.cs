@@ -1585,7 +1585,7 @@ public sealed class LibraryDbTests : IAsyncLifetime
                 Assert.Empty(scoped.ChangeTracker.Entries());
                 return result;
             },
-            async scoped => Assert.True((await AppLibrary.ImportAsync(scoped, connections, indexer, anna.Id, storage.Id, "2025/2025.01.01 Neujahr", "UP.jpg", null, upload)).Ok));
+            async scoped => Assert.True((await AppLibrary.ImportAsync(scoped, connections, indexer, anna.Id, storage.Id, "2025/2025.01.01 Neujahr", "UP.jpg", null, upload, keepDuplicate: true)).Ok));
         Assert.Equal((2, 0, 0), (trashed.Moved, trashed.Refused, trashed.Errors.Count));
 
         // back out of the trash while a new album is made in the web
@@ -1602,7 +1602,7 @@ public sealed class LibraryDbTests : IAsyncLifetime
         var back = await db.Media.AsNoTracking().Where(m => ids.Contains(m.Id)).Select(m => m.Path).ToArrayAsync();
         var moved = await AnotherChangeBetweenAsync(connections, back,
             scoped => MediaActions.MoveAsync(scoped, connections, anna.Id, storage.Id, ids, "2025/2025.01.01 Neujahr"),
-            async scoped => Assert.True((await AppLibrary.ImportAsync(scoped, connections, indexer, anna.Id, storage.Id, "2025/2025.01.01 Neujahr", "UP.jpg", null, upload)).Ok));
+            async scoped => Assert.True((await AppLibrary.ImportAsync(scoped, connections, indexer, anna.Id, storage.Id, "2025/2025.01.01 Neujahr", "UP.jpg", null, upload, keepDuplicate: true)).Ok));
         Assert.True(moved.Ok, moved.Message);
 
         // every photo where the changes put it, with its record, and the next scan keeps them all
@@ -2452,7 +2452,7 @@ public sealed class LibraryDbTests : IAsyncLifetime
             var scan = ScanAsync(storage.Id);
             await writing.Task.WaitAsync(TimeSpan.FromSeconds(60));
             using var scope = _services!.CreateScope();
-            var uploading = AppLibrary.ImportAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), connections, indexer, anna.Id, storage.Id, gardasee, "UP.jpg", null, upload);
+            var uploading = AppLibrary.ImportAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), connections, indexer, anna.Id, storage.Id, gardasee, "UP.jpg", null, upload, keepDuplicate: true);
             await Task.Delay(1000);
             Assert.False(uploading.IsCompleted); // it waits for the part being written
             asked.SetResult();
@@ -2642,6 +2642,99 @@ public sealed class LibraryDbTests : IAsyncLifetime
         }
 
         Assert.Equal(["Eingang"], StorageFolders.RootsInside(storage, [new Storage { Id = 100, Kind = StorageKind.Local, RootPath = link }]).Roots);
+    }
+
+    /// <summary>Analyses an import, takes every group it suggests into the library (its top) and runs it.</summary>
+    private async Task<ImportView> RunImportAsync(Guid token, long userId, long targetStorageId)
+    {
+        var db = _database!.Db;
+        var worker = _services!.GetRequiredService<ImportWorker>();
+        var session = await db.ImportSessions.SingleAsync(s => s.Token == token);
+        await worker.RunAsync(session.Id, CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var view = (await ImportService.GetAsync(db, userId, token))!;
+        var decision = new ImportDecision(targetStorageId, string.Empty, view.Groups.Select(g => new ImportGroupDecision(g.Id, g.Name, true, null)).ToList());
+        Assert.True((await ImportService.DecideAsync(db, userId, token, decision, start: true)).Found);
+        await worker.RunAsync(session.Id, CancellationToken.None);
+        db.ChangeTracker.Clear();
+        view = (await ImportService.GetAsync(db, userId, token))!;
+        Assert.Equal((ImportState.Done, 0), (view.State, view.FailedCount));
+        return view;
+    }
+
+    [DbFact]
+    public async Task An_import_takes_the_sidecars_and_the_times_of_the_files_along()
+    {
+        var (storage, anna, _) = await SetUpAsync();
+        var card = Path.Combine(_folder!.Root, "card");
+        var time = new DateTime(2021, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+        Picture(Path.Combine(card, "Urlaub", "IMG.JPG"), "#e0e020-#202080", new DateTime(2021, 3, 4, 12, 0, 0));
+        Picture(Path.Combine(card, "Urlaub", "DSC.JPG"), "#20e0e0-#802020", new DateTime(2021, 3, 4, 13, 0, 0));
+        Picture(Path.Combine(card, "Urlaub", "PLAIN.JPG"), "#2020e0-#80e020", new DateTime(2021, 3, 4, 14, 0, 0));
+        File.WriteAllText(Path.Combine(card, "Urlaub", "IMG.JPG.xmp"), XmpSidecar.Write(null, new PhotoMarks { Rating = 3 }, DevelopSettings.Default));
+        File.WriteAllText(Path.Combine(card, "Urlaub", "DSC.XMP"), XmpSidecar.Write(null, new PhotoMarks { Rating = 2, Keywords = ["Lightroom"] }, DevelopSettings.Default));
+        foreach (var file in Directory.GetFiles(Path.Combine(card, "Urlaub")))
+        {
+            File.SetLastWriteTimeUtc(file, time);
+        }
+
+        var db = _database!.Db;
+        var source = new Storage { Name = "Karte", Kind = StorageKind.Local, RootPath = card, ForEveryone = false };
+        db.Storages.Add(source);
+        await db.SaveChangesAsync();
+        db.StorageAccess.Add(new StorageAccessEntry { StorageId = source.Id, UserId = anna.Id, Role = AccessRole.Editor });
+        await db.SaveChangesAsync();
+        _services!.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+
+        // copied: the files with their sidecars under MatPhoto's names (Lightroom's too) and with the times they had; the source keeps everything
+        var copied = await ImportService.CreateFromStorageAsync(db, anna.Id, source.Id, string.Empty, move: false);
+        Assert.True(copied.Ok);
+        Assert.Equal(3, (await RunImportAsync(copied.Value, anna.Id, storage.Id)).ImportedCount);
+        await ScanAsync(storage.Id);
+        db.ChangeTracker.Clear();
+        var img = await db.Media.SingleAsync(m => m.FileName == "IMG.JPG");
+        var dsc = await db.Media.SingleAsync(m => m.FileName == "DSC.JPG");
+        var plain = await db.Media.SingleAsync(m => m.FileName == "PLAIN.JPG");
+        Assert.Equal((3, 2, 0), (img.Rating, dsc.Rating, plain.Rating));
+        Assert.Equal(["Lightroom"], dsc.Keywords);
+        var album = Path.Combine(Photos, AlbumNames.ParentOf(img.Path));
+        Assert.Equal(["DSC.JPG", "DSC.JPG.xmp", "IMG.JPG", "IMG.JPG.xmp", "PLAIN.JPG"], Directory.GetFiles(album).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.All(new[] { "IMG.JPG", "DSC.JPG", "PLAIN.JPG" }, name => Assert.Equal(time, File.GetLastWriteTimeUtc(Path.Combine(album, name))));
+        Assert.Equal(time, img.FileModified);
+        Assert.Equal(5, Directory.GetFiles(Path.Combine(card, "Urlaub")).Length);
+
+        // moved: the sidecars leave the source with their files (the files of before are duplicates now and stay)
+        Picture(Path.Combine(card, "Neu", "NEW.JPG"), "#e08020-#2080e0", new DateTime(2021, 5, 6, 12, 0, 0));
+        Picture(Path.Combine(card, "Neu", "NEW2.JPG"), "#80e020-#e02080", new DateTime(2021, 5, 6, 13, 0, 0));
+        File.WriteAllText(Path.Combine(card, "Neu", "NEW.JPG.xmp"), XmpSidecar.Write(null, new PhotoMarks { Rating = 5 }, DevelopSettings.Default));
+        File.WriteAllText(Path.Combine(card, "Neu", "NEW2.xmp"), XmpSidecar.Write(null, new PhotoMarks { Rating = 1 }, DevelopSettings.Default));
+        var moved = await ImportService.CreateFromStorageAsync(db, anna.Id, source.Id, string.Empty, move: true);
+        Assert.True(moved.Ok);
+        Assert.Equal(2, (await RunImportAsync(moved.Value, anna.Id, storage.Id)).ImportedCount);
+        Assert.False(Directory.Exists(Path.Combine(card, "Neu")) && Directory.EnumerateFileSystemEntries(Path.Combine(card, "Neu")).Any());
+        Assert.Equal(5, Directory.GetFiles(Path.Combine(card, "Urlaub")).Length);
+        await ScanAsync(storage.Id);
+        db.ChangeTracker.Clear();
+        Assert.Equal((5, 1), (await db.Media.Where(m => m.FileName == "NEW.JPG").Select(m => m.Rating).SingleAsync(),
+            await db.Media.Where(m => m.FileName == "NEW2.JPG").Select(m => m.Rating).SingleAsync()));
+
+        // an upload: the sidecars sent with the files of a folder go beside them, the time the device had goes with the file
+        var token = await ImportService.CreateUploadAsync(db, anna.Id);
+        var data = Path.Combine(_folder.Root, "data");
+        var options = _services!.GetRequiredService<LibrarySettings>().Current;
+        Picture(Path.Combine(_folder.Root, "device", "UP.JPG"), "#e02020-#20e080", new DateTime(2022, 6, 1, 8, 0, 0));
+        var up = await File.ReadAllBytesAsync(Path.Combine(_folder.Root, "device", "UP.JPG"));
+        var sidecar = System.Text.Encoding.UTF8.GetBytes(XmpSidecar.Write(null, new PhotoMarks { Rating = 4 }, DevelopSettings.Default));
+        Assert.Null(await ImportService.AddUploadAsync(db, anna.Id, token, data, "UP.xmp", "Sommer/UP.xmp", new MemoryStream(sidecar), sidecar.Length, options));
+        Assert.Null(await ImportService.AddUploadAsync(db, anna.Id, token, data, "UP.JPG", "Sommer/UP.JPG", new MemoryStream(up), up.Length, options, time));
+        Assert.Equal(1, await db.ImportItems.CountAsync(i => i.ImportSession!.Token == token));
+        Assert.True(await ImportService.StartAnalysisAsync(db, anna.Id, token));
+        await RunImportAsync(token, anna.Id, storage.Id);
+        await ScanAsync(storage.Id);
+        db.ChangeTracker.Clear();
+        var uploaded = await db.Media.SingleAsync(m => m.FileName == "UP.JPG");
+        Assert.Equal((4, time), (uploaded.Rating, uploaded.FileModified));
+        Assert.True(File.Exists(Path.Combine(Photos, XmpSidecar.SidecarOf(uploaded.Path))));
     }
 
     [DbFact]

@@ -25,7 +25,8 @@ public sealed class IndexModel(AppDbContext db, LibrarySettings settings) : AppP
     /// <summary>The storages a source may be moved out of (the person is Editor there).</summary>
     public string MovableSources { get; private set; } = string.Empty;
 
-    public string Accept => MediaFormats.AcceptList;
+    /// <summary>The files the picker offers: photos, videos and their XMP sidecars (they go beside their files).</summary>
+    public string Accept => MediaFormats.AcceptList + ",.xmp";
 
     public long MaxUploadBytes => settings.Current.MaxUploadBytes;
 

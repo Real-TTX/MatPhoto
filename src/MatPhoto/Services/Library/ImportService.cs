@@ -41,6 +41,13 @@ public static class ImportService
     /// <summary>The folder of the uploads of an import in the data volume.</summary>
     public static string StagingFolder(string dataDirectory, Guid token) => Path.Combine(dataDirectory, "import", token.ToString("n"));
 
+    /// <summary>
+    /// Where an uploaded sidecar is kept in the staging folder: by the folder it came from and the name before <c>.xmp</c> (<c>IMG.JPG</c> or <c>IMG</c>),
+    /// hashed – no name of the person's device becomes a path of the server.
+    /// </summary>
+    public static string UploadedSidecarFile(string staging, string? folder, string name) =>
+        Path.Combine(staging, "sidecars", Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{folder}\n{name}"))) + ".xmp");
+
     public static async Task<Guid> CreateUploadAsync(AppDbContext db, long userId, CancellationToken ct = default)
     {
         var settings = await SettingsStore.LoadAsync(db, ct);
@@ -85,7 +92,7 @@ public static class ImportService
 
     /// <summary>Takes one uploaded file into the import (only while it collects files). Answers an error in words, or null.</summary>
     public static async Task<string?> AddUploadAsync(AppDbContext db, long userId, Guid token, string dataDirectory, string? fileName, string? relativePath, Stream content, long? length,
-        LibraryOptions options, CancellationToken ct = default)
+        LibraryOptions options, DateTimeOffset? modified = null, CancellationToken ct = default)
     {
         var session = await db.ImportSessions.FirstOrDefaultAsync(s => s.Token == token && s.UserId == userId && s.State == ImportState.Collecting, ct);
         if (session is null)
@@ -94,6 +101,30 @@ public static class ImportService
         }
 
         var name = Path.GetFileName((fileName ?? string.Empty).Replace('\\', '/'));
+        var relative = (relativePath ?? string.Empty).Replace('\\', '/').Trim('/');
+        var from = AlbumNames.ParentOf(relative);
+        if (name.Length > 4 && XmpSidecar.IsSidecar(name))
+        {
+            // a sidecar: kept by its folder and name, no item; the run puts it beside the file of that name (ImportWorker)
+            var sidecar = UploadedSidecarFile(StagingFolder(dataDirectory, token), from.Length == 0 ? null : from, name[..^4]);
+            Directory.CreateDirectory(Path.GetDirectoryName(sidecar)!);
+            using var bytes = new MemoryStream();
+            var buffer = new byte[81920];
+            int read;
+            while ((read = await content.ReadAsync(buffer, ct)) > 0)
+            {
+                if (bytes.Length + read > XmpSidecar.MaxBytes)
+                {
+                    return Text.T("Import.Error.TooLarge", name, Ui.Bytes(XmpSidecar.MaxBytes));
+                }
+
+                bytes.Write(buffer, 0, read);
+            }
+
+            await File.WriteAllBytesAsync(sidecar, bytes.ToArray(), ct);
+            return null;
+        }
+
         if (name.Length == 0 || !MediaFormats.IsMedia(name))
         {
             return Text.T("Import.Error.Type", name);
@@ -122,11 +153,10 @@ public static class ImportService
         }
 
         // the folder the file came from (an upload of a folder) helps to name its album
-        var relative = (relativePath ?? string.Empty).Replace('\\', '/').Trim('/');
-        var from = AlbumNames.ParentOf(relative);
         db.ImportItems.Add(new ImportItem
         {
-            ImportSessionId = session.Id, SourcePath = stored, FileName = name.Length > 255 ? name[..255] : name, Size = written, FileModified = DateTime.UtcNow,
+            ImportSessionId = session.Id, SourcePath = stored, FileName = name.Length > 255 ? name[..255] : name, Size = written,
+            FileModified = modified is { } time && time.Year > 1970 && time < DateTimeOffset.UtcNow.AddDays(1) ? time.UtcDateTime : DateTime.UtcNow,
             SourceFolder = from.Length == 0 ? null : (from.Length > 2000 ? from[..2000] : from),
         });
         session.TotalCount++;
