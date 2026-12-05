@@ -12,16 +12,18 @@ using Microsoft.EntityFrameworkCore;
 namespace MatPhoto.Pages.Admin;
 
 /// <summary>
-/// The settings of the installation in four tabs: General (registration, public address, the largest upload), Thumbnails (where the cache lies – the data volume or a
-/// folder of a storage, e.g. the NAS – and the sizes and quality), Import (the date in album names, when a new album starts, the target, similar photos), People (the
+/// The settings of the installation in five tabs: General (registration, public address, the largest upload), Thumbnails (where the cache lies – the data volume or a
+/// folder of a storage, e.g. the NAS – and the sizes and quality), Import (the date in album names, when a new album starts, the target, similar photos), Videos
+/// (which videos are converted for the browser in advance, the space of their conversions, how far they are, the failed ones again), People (the
 /// recognition of faces on this server: on or off, how far it is, delete what it learnt). Beside it what
 /// is in the installation. The same values as the platform API; an address <c>MAT_PUBLIC_URL</c> sets is shown read-only.
 /// </summary>
-public sealed class SystemModel(InstanceService instance, MailService mail, AppDbContext db, FaceEngine engine, LibrarySettings library) : AppPageModel
+public sealed class SystemModel(InstanceService instance, MailService mail, AppDbContext db, FaceEngine engine, LibrarySettings library, VideoWorker videos, VideoTools tools)
+    : AppPageModel
 {
     private const long Mb = 1024L * 1024;
 
-    public static readonly string[] Tabs = ["general", "thumbnails", "import", "people"];
+    public static readonly string[] Tabs = ["general", "thumbnails", "import", "videos", "people"];
 
     [BindProperty(SupportsGet = true)] public string Tab { get; set; } = "general";
 
@@ -56,6 +58,19 @@ public sealed class SystemModel(InstanceService instance, MailService mail, AppD
     [BindProperty] public int SimilarThreshold { get; set; } = 6;
 
     [BindProperty] public bool FacesEnabled { get; set; }
+
+    [BindProperty] public string VideoPrepare { get; set; } = nameof(Data.VideoPrepare.Unplayable);
+
+    [BindProperty] public int VideoCacheGb { get; set; } = 20;
+
+    /// <summary>How far the conversions of the videos are (tab Videos).</summary>
+    public VideoStatus? Videos { get; private set; }
+
+    /// <summary>ffmpeg is there (else the videos play as they are).</summary>
+    public bool VideoTools => tools.IsAvailable;
+
+    public List<Choice> VideoPrepareChoices { get; } = [.. new[] { Data.VideoPrepare.Unplayable, Data.VideoPrepare.All, Data.VideoPrepare.None }
+        .Select(p => new Choice(p.ToString(), Text.T("System.VideoPrepare." + p), Text.T("System.VideoPrepare." + p + ".Hint")))];
 
     /// <summary>How far the recognition of faces is (tab People).</summary>
     public PeopleStats? People { get; private set; }
@@ -99,6 +114,8 @@ public sealed class SystemModel(InstanceService instance, MailService mail, AppD
         ImportFolder = s.ImportFolder;
         SimilarThreshold = s.SimilarThreshold;
         FacesEnabled = s.FacesEnabled;
+        VideoPrepare = s.VideoPrepare.ToString();
+        VideoCacheGb = s.VideoCacheGb;
         await LoadAsync();
     }
 
@@ -114,6 +131,7 @@ public sealed class SystemModel(InstanceService instance, MailService mail, AppD
             "import" => new SettingsChange(AlbumDateFormat: AlbumDateFormat.Trim(), ImportGapHours: ImportGapHours, ImportDistanceKm: ImportDistanceKm,
                 ImportStorageId: long.TryParse(ImportStorageId, out var i) ? i : 0, ImportFolder: ImportFolder, SimilarThreshold: SimilarThreshold),
             "people" => new SettingsChange(FacesEnabled: FacesEnabled),
+            "videos" => new SettingsChange(VideoPrepare: Enum.TryParse<Data.VideoPrepare>(VideoPrepare, out var prepare) ? prepare : (Data.VideoPrepare)(-1), VideoCacheGb: VideoCacheGb),
             _ => new SettingsChange(RegistrationOpen: RegistrationOpen, SharingEnabled: SharingEnabled, PublicUrl: PublicUrl, MaxUploadBytes: Math.Max(0, MaxUploadMb) * Mb),
         };
         if (await instance.SaveSettingsAsync(change) is { } problem)
@@ -125,6 +143,11 @@ public sealed class SystemModel(InstanceService instance, MailService mail, AppD
 
         Services.Library.ActivityLog.Add(db, UserId, "setting", Text.T("System.Tab." + Tab));
         await db.SaveChangesAsync();
+        if (Tab == "videos")
+        {
+            videos.Wake();
+        }
+
         Flash(Text.T("Common.Saved"));
         return LocalRedirect("/Admin/System?tab=" + Tab);
     }
@@ -137,6 +160,15 @@ public sealed class SystemModel(InstanceService instance, MailService mail, AppD
         return LocalRedirect("/Admin/System?tab=people");
     }
 
+    /// <summary>The failed conversions of the videos are made again (tab Videos).</summary>
+    public async Task<IActionResult> OnPostRetryVideosAsync()
+    {
+        var count = await VideoService.RetryFailedAsync(db, HttpContext.RequestAborted);
+        videos.Wake();
+        Flash(Text.T("System.VideoRetried", count));
+        return LocalRedirect("/Admin/System?tab=videos");
+    }
+
     public async Task<IActionResult> OnPostCleanUpAsync()
     {
         var result = await instance.CleanUpAsync(HttpContext.RequestAborted);
@@ -147,6 +179,11 @@ public sealed class SystemModel(InstanceService instance, MailService mail, AppD
     private async Task LoadAsync()
     {
         Counts = await instance.SnapshotAsync();
+        if (Tab == "videos")
+        {
+            Videos = await VideoService.StatusAsync(db, HttpContext.RequestAborted);
+        }
+
         if (Tab == "people")
         {
             People = await PeopleService.StatsAsync(db, library.Current.FacesEnabled, engine.IsAvailable, HttpContext.RequestAborted);

@@ -64,6 +64,29 @@
                     </div>
                 </div>
             }
+            else if (Model.Tab == "videos" && Model.Videos is { } v)
+            {
+                <div class="mat-card">
+                    <div class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("video")@L["System.Videos"]</h2></div>
+                    <div class="mat-card__body mat-form">
+                        <p class="mat-hint">@L["System.Videos.Hint"]</p>
+                        <md-field name="VideoPrepare" kind="radios" label="@L["System.VideoPrepare"]" value="@Model.VideoPrepare" options="Model.VideoPrepareChoices" />
+                        <md-field name="VideoCacheGb" kind="number" label="@L["System.VideoCacheGb"]" value="@Model.VideoCacheGb" min="1" max="100000" inputmode="numeric" hint="@L["System.VideoCacheGb.Hint"]" />
+                        @if (!Model.VideoTools)
+                        {
+                            <div class="mat-alert mat-alert--warning" role="note">@Ui.Icon("alert")<div class="mat-alert__body">@L["System.VideoNoTools"]</div></div>
+                        }
+                    </div>
+                </div>
+                <div class="mat-card">
+                    <div class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("sparkles")@L["System.VideoState"]</h2></div>
+                    <div class="mat-card__body">
+                        @{ var limit = Math.Max(1, Model.VideoCacheGb) * 1024d * 1024 * 1024; var share = Math.Min(100, (int)Math.Round(100 * v.Bytes / limit)); }
+                        <div class="mat-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@share"><span class="mat-meter__fill" data-value="@share"></span></div>
+                        <p class="md-mt">@L["System.VideoStatus", v.Ready.ToString("N0"), v.Waiting.ToString("N0"), v.Failed.ToString("N0"), (v.Bytes / 1024d / 1024 / 1024).ToString("0.##", System.Globalization.CultureInfo.CurrentUICulture), Model.VideoCacheGb.ToString("N0", System.Globalization.CultureInfo.CurrentUICulture)]</p>
+                    </div>
+                </div>
+            }
             else if (Model.Tab == "people" && Model.People is { } p)
             {
                 <div class="mat-card">
@@ -81,7 +104,7 @@
                     <div class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("sparkles")@L["System.People.State"]</h2></div>
                     <div class="mat-card__body">
                         @{ var percent = p.Photos == 0 ? 100 : (int)Math.Round(100.0 * (p.Looked + p.Failed) / p.Photos); }
-                        <div class="mat-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@percent"><span class="mat-meter__fill" style="--mat-meter: @(percent)%"></span></div>
+                        <div class="mat-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@percent"><span class="mat-meter__fill" data-value="@percent"></span></div>
                         <dl class="mat-kv md-mt">
                             <dt>@L["System.People.Looked"]</dt><dd>@L["System.People.LookedOf", (p.Looked + p.Failed).ToString("N0"), p.Photos.ToString("N0")]</dd>
                             <dt>@L["System.People.Faces"]</dt><dd>@p.Faces.ToString("N0")</dd>
@@ -116,6 +139,12 @@
         {
             <form method="post" asp-page-handler="DeleteFaces" class="md-mt">
                 <button type="submit" class="mat-btn mat-btn--danger" data-confirm="@L["System.People.DeleteConfirm"]" data-confirm-ok="@L["System.People.Delete"]" data-confirm-danger>@Ui.Icon("trash")<span>@L["System.People.Delete"]</span></button>
+            </form>
+        }
+        @if (Model.Tab == "videos" && Model.Videos is { Failed: > 0 })
+        {
+            <form method="post" asp-page-handler="RetryVideos" class="md-mt">
+                <button type="submit" class="mat-btn mat-btn--secondary">@Ui.Icon("refresh")<span>@L["System.VideoRetry"]</span></button>
             </form>
         }
         @if (Model.Tab == "general")
