@@ -164,7 +164,7 @@ public sealed class SystemModel(InstanceService instance, MailService mail, AppD
     public async Task<IActionResult> OnPostRetryVideosAsync()
     {
         var count = await VideoService.RetryFailedAsync(db, HttpContext.RequestAborted);
-        videos.Wake();
+        videos.ForgetWaits();
         Flash(Text.T("System.VideoRetried", count));
         return LocalRedirect("/Admin/System?tab=videos");
     }

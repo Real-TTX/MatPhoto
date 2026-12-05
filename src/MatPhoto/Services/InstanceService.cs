@@ -278,10 +278,24 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
         {
             cache.Changed();
             await db.Media.Where(m => m.ThumbState != ThumbState.Pending).ExecuteUpdateAsync(u => u.SetProperty(m => m.ThumbState, ThumbState.Pending));
-            if ((cacheBefore.CacheStorageId, cacheBefore.CacheFolder) != (s.CacheStorageId, s.CacheFolder))
+
+            // the folder counts only on a storage (the data volume has one place)
+            if ((cacheBefore.CacheStorageId, cacheBefore.CacheStorageId is null ? null : cacheBefore.CacheFolder) != (s.CacheStorageId, s.CacheStorageId is null ? null : s.CacheFolder))
             {
-                // the renditions of the videos lie in the old place too
+                // the renditions of the videos are made again at the new place; those of the old place go (the thumbnails there stay, as always)
                 await VideoService.CacheMovedAsync(db);
+                var oldStorage = cacheBefore.CacheStorageId is { } oldId ? await db.Storages.AsNoTracking().FirstOrDefaultAsync(x => x.Id == oldId) : null;
+                if (cacheBefore.CacheStorageId is null || oldStorage is not null)
+                {
+                    try
+                    {
+                        await videos.DropAsync(oldStorage, cacheBefore.CacheFolder, CancellationToken.None);
+                    }
+                    catch (Exception ex) when (ex is Storages.StorageException or IOException or UnauthorizedAccessException)
+                    {
+                        // the old place cannot be reached: its renditions stay there
+                    }
+                }
             }
         }
 

@@ -32,9 +32,31 @@ public sealed class VideoCache(ThumbnailCache thumbnails, StorageConnections con
     {
         if (await thumbnails.StorageAsync(ct) is { } storage)
         {
+            // written under another name and then renamed: a rendition being played is never overwritten while it is read
+            var provider = connections.Create(storage);
+            var target = RelativePath(key);
+            var part = $"{target}.{Guid.NewGuid():n}.part";
             await using (var content = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
             {
-                await connections.Create(storage).WriteAsync(RelativePath(key), content, content.Length, overwrite: true, ct);
+                await provider.WriteAsync(part, content, content.Length, overwrite: true, ct);
+            }
+
+            try
+            {
+                await provider.MoveAsync(part, target, overwrite: true, ct);
+            }
+            catch
+            {
+                try
+                {
+                    await provider.DeleteAsync(part, CancellationToken.None);
+                }
+                catch (Exception ex) when (ex is StorageException or IOException)
+                {
+                    // the housekeeping cannot see it (no key), it stays – rare
+                }
+
+                throw;
             }
 
             File.Delete(file);
@@ -136,6 +158,30 @@ public sealed class VideoCache(ThumbnailCache thumbnails, StorageConnections con
         }
 
         return keys;
+    }
+
+    /// <summary>
+    /// Deletes every rendition of a place the cache had (the administration chose another one): the folder <c>v</c> of the data volume, or of the cache folder of
+    /// <paramref name="storage"/> – MatPhoto's own folder, nothing else is in it. The thumbnails stay there, as always.
+    /// </summary>
+    public async Task DropAsync(Storage? storage, string folder, CancellationToken ct)
+    {
+        if (storage is null)
+        {
+            if (Directory.Exists(LocalRoot))
+            {
+                Directory.Delete(LocalRoot, recursive: true);
+            }
+
+            return;
+        }
+
+        var provider = connections.Create(storage);
+        var root = $"{folder.Trim('/')}/v";
+        if (await provider.GetAsync(root, ct) is { IsFolder: true })
+        {
+            await provider.DeleteAsync(root, ct);
+        }
     }
 
     /// <summary>Deletes what a worker left in its folder (at the start: nothing runs yet).</summary>

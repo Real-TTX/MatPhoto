@@ -112,6 +112,7 @@ public sealed class VideoDbTests : IAsyncLifetime
     {
         var progress = await _factory!.Services.GetRequiredService<LibraryScanner>().ScanAsync(_storage.Id, CancellationToken.None);
         Assert.Equal("done", progress.Phase);
+        Assert.True(progress.Failed == 0 && progress.Indexed == progress.ToIndex, $"{progress.Result} indexed {progress.Indexed} of {progress.ToIndex}");
     }
 
     private VideoWorker Worker => _factory!.Services.GetRequiredService<VideoWorker>();
@@ -183,6 +184,23 @@ public sealed class VideoDbTests : IAsyncLifetime
         Assert.Equal(PlayState.None, (await RecordAsync(Urlaub, "MVI_0001.MOV")).PlayState);
         Assert.Equal(4, (await WithDbAsync(db => VideoService.StatusAsync(db))).Ready);
 
+        // made in the background, never played: no use noted
+        Assert.All(twice, m => Assert.Null(m.PlayUsedDate));
+
+        // a record of the file probed again (as after an older version) takes the rendition over: the ready one is neither reset nor made again over itself
+        var file = Path.Combine(CacheFolder, VideoCache.KeyOf(twice[0])[..2], VideoCache.KeyOf(twice[0]) + ".mp4");
+        var written = File.GetLastWriteTimeUtc(file);
+        var copy = twice.Single(m => m.Path.StartsWith(Urlaub, StringComparison.Ordinal));
+        await WithDbAsync(db => db.Media.Where(m => m.Id == copy.Id).ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayMode, PlayMode.Unknown).SetProperty(m => m.PlayState, PlayState.Pending)));
+        Assert.True(await Worker.BackgroundStepAsync(CancellationToken.None));
+        Assert.Equal(PlayState.Ready, (await RecordAsync(Handy, "CLIP0001.3GP")).PlayState);
+        Assert.Equal((PlayMode.Transcode, PlayState.Pending), ((await RecordAsync(Urlaub, "CLIP0001.3GP")).PlayMode, (await RecordAsync(Urlaub, "CLIP0001.3GP")).PlayState));
+        Assert.Equal(1, await PrepareAllAsync());
+        Assert.Equal(PlayState.Ready, (await RecordAsync(Urlaub, "CLIP0001.3GP")).PlayState);
+        Assert.Equal(written, File.GetLastWriteTimeUtc(file));
+        await Worker.MakeAsync(copy.Id, forced: false, CancellationToken.None);
+        Assert.Equal(written, File.GetLastWriteTimeUtc(file));
+
         // the file changes: made again
         Put("h263-amr-2s.3gp", Handy, "CLIP0002.3GP", new DateTime(2009, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         await ScanAsync();
@@ -224,6 +242,7 @@ public sealed class VideoDbTests : IAsyncLifetime
         range.Headers.Range = new RangeHeaderValue(0, 99);
         var part = await web.SendAsync(range);
         Assert.Equal(HttpStatusCode.PartialContent, part.StatusCode);
+        Assert.Equal("rendition", Assert.Single(part.Headers.GetValues(VideoEndpoints.PlayHeader)));
         Assert.Equal($"bytes 0-99/{bytes}", part.Content.Headers.ContentRange?.ToString());
         Assert.Equal("video/mp4", part.Content.Headers.ContentType?.MediaType);
         Assert.Equal(100, (await part.Content.ReadAsByteArrayAsync()).Length);
@@ -249,14 +268,69 @@ public sealed class VideoDbTests : IAsyncLifetime
         var other = await ShareAsync(Urlaub);
         var original = await web.GetAsync($"/s/{other}/media/{mov.Id}/play");
         Assert.Equal(HttpStatusCode.OK, original.StatusCode);
+        Assert.Equal("original", Assert.Single(original.Headers.GetValues(VideoEndpoints.PlayHeader)));
         Assert.Equal("video/mp4", original.Content.Headers.ContentType?.MediaType);
         Assert.Equal(new FileInfo(Path.Combine(Photos, Urlaub, "MVI_0001.MOV")).Length, (await original.Content.ReadAsByteArrayAsync()).Length);
 
-        // a browser that cannot play it after all asks for a rendition (?r=1)
+        // a video every browser plays is never converted on request: ?r=1 gets the original too
+        var forced = await web.GetAsync($"/s/{other}/media/{mov.Id}/play?r=1");
+        Assert.Equal((HttpStatusCode.OK, "original"), (forced.StatusCode, Assert.Single(forced.Headers.GetValues(VideoEndpoints.PlayHeader))));
+        Assert.Null(Worker.ProgressOf(mov));
+
+        // one a browser may not know (HEVC …): a browser that cannot play it after all asks for a rendition (?r=1); the others keep the original
+        await WithDbAsync(db => db.Media.Where(m => m.Id == mov.Id).ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayMode, PlayMode.Browser)));
         Assert.Equal(HttpStatusCode.Accepted, (await web.GetAsync($"/s/{other}/media/{mov.Id}/play?r=1")).StatusCode);
         await Worker.MakeAsync(mov.Id, forced: true, CancellationToken.None);
-        Assert.Equal(HttpStatusCode.OK, (await web.GetAsync($"/s/{other}/media/{mov.Id}/play?r=1")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await web.GetAsync($"/s/{other}/media/{mov.Id}/play")).StatusCode);
+        var made = await web.GetAsync($"/s/{other}/media/{mov.Id}/play?r=1");
+        Assert.Equal((HttpStatusCode.OK, "rendition"), (made.StatusCode, Assert.Single(made.Headers.GetValues(VideoEndpoints.PlayHeader))));
+        var still = await web.GetAsync($"/s/{other}/media/{mov.Id}/play");
+        Assert.Equal((HttpStatusCode.OK, "original"), (still.StatusCode, Assert.Single(still.Headers.GetValues(VideoEndpoints.PlayHeader))));
+
+        // a video of before on a local storage is probed in the request: one every browser plays plays at once, without waiting for the worker
+        await WithDbAsync(db => db.Media.Where(m => m.Id == mov.Id).ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayMode, PlayMode.Unknown)
+            .SetProperty(m => m.PlayState, PlayState.Pending).SetProperty(m => m.PlayCodecs, (string?)null)));
+        var probed = await web.GetAsync($"/s/{other}/media/{mov.Id}/play");
+        Assert.Equal((HttpStatusCode.OK, "original"), (probed.StatusCode, Assert.Single(probed.Headers.GetValues(VideoEndpoints.PlayHeader))));
+        Assert.Equal((PlayMode.Direct, PlayState.None), ((await RecordAsync(Urlaub, "MVI_0001.MOV")).PlayMode, (await RecordAsync(Urlaub, "MVI_0001.MOV")).PlayState));
+    }
+
+    [VideoDbFact]
+    public async Task A_rendition_somebody_plays_counts_as_played_and_the_background_never_fills_the_cache_nor_makes_what_it_took_out()
+    {
+        // made for somebody who plays it: played now (a full cache takes the never played first); made in the background: never played
+        var clip = await RecordAsync(Handy, "CLIP0001.3GP");
+        await Worker.MakeAsync(clip.Id, forced: false, CancellationToken.None, origin: "u1");
+        Assert.NotNull((await RecordAsync(Handy, "CLIP0001.3GP")).PlayUsedDate);
+
+        // the cache is full (2 GB of 1): the background converts nothing more – it makes no room for itself – but still probes
+        await WithDbAsync(db => db.Media.Where(m => m.FileName == "CLIP0001.3GP").ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayBytes, 2L * 1024 * 1024 * 1024)));
+        await SetAsync(new SettingsChange(VideoCacheGb: 1));
+        var mov = await RecordAsync(Urlaub, "MVI_0001.MOV");
+        await WithDbAsync(db => db.Media.Where(m => m.Id == mov.Id).ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayMode, PlayMode.Unknown).SetProperty(m => m.PlayState, PlayState.Pending)));
+        Assert.Equal(1, await PrepareAllAsync());
+        Assert.Equal(PlayMode.Direct, (await RecordAsync(Urlaub, "MVI_0001.MOV")).PlayMode);
+        Assert.Equal(PlayState.Pending, (await RecordAsync(Handy, "CLIP0002.3GP")).PlayState);
+        Assert.Equal(PlayState.Ready, (await RecordAsync(Handy, "CLIP0001.3GP")).PlayState);
+
+        // room again: the background makes the rest, as never played
+        await WithDbAsync(db => db.Media.Where(m => m.FileName == "CLIP0001.3GP").ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayBytes, 1000L)));
+        Assert.Equal(2, await PrepareAllAsync());
+        var sar = await RecordAsync(Handy, "CLIP0002.3GP");
+        Assert.Equal(PlayState.Ready, sar.PlayState);
+        Assert.Null(sar.PlayUsedDate);
+
+        // a full cache takes out the never played first, never the one just made for somebody, never one played within a day; what it took out the background
+        // leaves (it is made again when it is played)
+        var cache = _factory!.Services.GetRequiredService<VideoCache>();
+        await WithDbAsync(db => VideoService.EvictAsync(db, cache, 1, keep: VideoCache.KeyOf(sar)));
+        Assert.Equal(PlayState.Ready, (await RecordAsync(Handy, "CLIP0002.3GP")).PlayState);
+        Assert.Equal(PlayState.Ready, (await RecordAsync(Handy, "CLIP0001.3GP")).PlayState);
+        Assert.Equal(PlayState.Evicted, (await RecordAsync(Handy, "MOV0001.AVI")).PlayState);
+        Assert.Equal(0, await PrepareAllAsync());
+        var token = await ShareAsync(Handy);
+        using var web = Web();
+        var avi = await RecordAsync(Handy, "MOV0001.AVI");
+        Assert.Equal(HttpStatusCode.Accepted, (await web.GetAsync($"/s/{token}/media/{avi.Id}/play")).StatusCode);
     }
 
     [VideoDbFact]
@@ -285,8 +359,16 @@ public sealed class VideoDbTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.UnprocessableEntity, answer.StatusCode);
         using (var body = JsonDocument.Parse(await answer.Content.ReadAsStringAsync()))
         {
+            // a visitor of a link gets no words of ffmpeg
             Assert.Equal("failed", body.RootElement.GetProperty("state").GetString());
-            Assert.Equal(failed.PlayError, body.RootElement.GetProperty("error").GetString());
+            Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("error").ValueKind);
+        }
+
+        using (var detail = JsonDocument.Parse(await web.GetStringAsync($"/s/{token}/live/media/{avi.Id}")))
+        {
+            var play = detail.RootElement.GetProperty("video").GetProperty("play");
+            Assert.Equal("failed", play.GetProperty("state").GetString());
+            Assert.Equal(JsonValueKind.Null, play.GetProperty("error").ValueKind);
         }
 
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await web.GetAsync($"/s/{token}/media/{broken.Id}/play")).StatusCode);
@@ -316,10 +398,10 @@ public sealed class VideoDbTests : IAsyncLifetime
                 reads.Add(path);
             }
 
-            return failing && path.EndsWith("MOV0001.AVI", StringComparison.Ordinal) ? new StorageException(StorageError.Timeout) : null;
+            return failing && path.EndsWith("MOV0001.AVI", StringComparison.Ordinal) ? new StorageException(StorageError.Locked) : null;
         });
 
-        // nothing is prepared: the videos are only probed (the AVI's storage does not answer: it waits)
+        // nothing is prepared: the videos are only probed (the AVI is locked by another program: it waits)
         await SetAsync(new SettingsChange(VideoPrepare: VideoPrepare.None));
         await PrepareAllAsync();
         Assert.Equal((PlayMode.Transcode, PlayState.Pending, "amr_nb"), ((await RecordAsync(Handy, "CLIP0001.3GP")).PlayMode, (await RecordAsync(Handy, "CLIP0001.3GP")).PlayState,
@@ -337,11 +419,75 @@ public sealed class VideoDbTests : IAsyncLifetime
         Assert.Null((await RecordAsync(Handy, "MOV0001.AVI")).PlayError);
         Assert.Empty(Directory.EnumerateFiles(TempFolder));
 
-        // the storage answers again: after the wait it is made
+        // somebody who plays it meanwhile does not hurry it (a viewer asks every second): 503, ask again later
+        var token = await ShareAsync(Handy);
+        using (var web = Web())
+        {
+            var avi = await RecordAsync(Handy, "MOV0001.AVI");
+            var answer = await web.GetAsync($"/s/{token}/media/{avi.Id}/play");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, answer.StatusCode);
+            Assert.True(answer.Headers.RetryAfter?.Delta > TimeSpan.FromMinutes(4));
+            Assert.Null(Worker.ProgressOf(avi));
+        }
+
+        // the file can be read again: after the wait it is made
         failing = false;
         await Worker.MakeAsync((await RecordAsync(Handy, "MOV0001.AVI")).Id, forced: false, CancellationToken.None);
         Assert.Equal((PlayMode.Transcode, PlayState.Ready), ((await RecordAsync(Handy, "MOV0001.AVI")).PlayMode, (await RecordAsync(Handy, "MOV0001.AVI")).PlayState));
         Assert.Empty(Directory.EnumerateFiles(TempFolder));
+    }
+
+    [VideoDbFact]
+    public async Task Any_error_of_a_storage_leaves_the_video_waiting_and_a_storage_that_does_not_answer_holds_none_of_the_others_up()
+    {
+        // an error the provider does not word (a library's own, a cancelled request): the video waits, it is not taken again at once, the others go on
+        Exception? fault = new InvalidOperationException("The SSH channel was closed.");
+        using var remote = Remote(path => path.EndsWith("CLIP0002.3GP", StringComparison.Ordinal) ? fault : null);
+        Assert.Equal(3, await PrepareAllAsync());
+        Assert.Equal((PlayState.Pending, (string?)null), ((await RecordAsync(Handy, "CLIP0002.3GP")).PlayState, (await RecordAsync(Handy, "CLIP0002.3GP")).PlayError));
+        Assert.Equal(PlayState.Ready, (await RecordAsync(Handy, "MOV0001.AVI")).PlayState);
+        Assert.Equal(PlayState.Ready, (await RecordAsync(Handy, "CLIP0001.3GP")).PlayState);
+
+        // a storage that does not answer: every video of it waits (the background goes on with other storages), somebody who plays one hears so
+        Worker.ForgetWaits();
+        fault = new StorageException(StorageError.Unreachable);
+        Assert.Equal(1, await PrepareAllAsync());
+        await WithDbAsync(db => db.Media.Where(m => m.FileName == "MOV0001.AVI").ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayState, PlayState.Pending)));
+        Assert.False(await Worker.BackgroundStepAsync(CancellationToken.None));
+        var token = await ShareAsync(Handy);
+        using var web = Web();
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await web.GetAsync($"/s/{token}/media/{(await RecordAsync(Handy, "MOV0001.AVI")).Id}/play")).StatusCode);
+
+        // the administration retries: the storage is asked again
+        fault = null;
+        Worker.ForgetWaits();
+        Assert.Equal(2, await PrepareAllAsync());
+        Assert.Equal(PlayState.Ready, (await RecordAsync(Handy, "CLIP0002.3GP")).PlayState);
+    }
+
+    [VideoDbFact]
+    public async Task A_new_place_of_the_cache_drops_the_renditions_of_the_old_one_and_makes_them_again()
+    {
+        Assert.Equal(3, await PrepareAllAsync());
+        Assert.Equal(3, CacheFiles());
+        var place = Path.Combine(_root, "cache");
+        Directory.CreateDirectory(place);
+        var storage = await WithDbAsync(async db =>
+        {
+            var s = new Storage { Name = "Cache", Kind = StorageKind.Local, RootPath = place, IsLibrary = false };
+            db.Storages.Add(s);
+            await db.SaveChangesAsync();
+            return s;
+        });
+        await SetAsync(new SettingsChange(CacheStorageId: storage.Id, CacheFolder: ".matphoto-cache"));
+        Assert.False(Directory.Exists(CacheFolder));
+        Assert.Equal(PlayState.Pending, (await RecordAsync(Handy, "CLIP0001.3GP")).PlayState);
+        Assert.Equal(3, await PrepareAllAsync());
+        Assert.Equal(3, Directory.EnumerateFiles(Path.Combine(place, ".matphoto-cache", "v"), "*.mp4", SearchOption.AllDirectories).Count());
+
+        // and back: those of the storage go
+        await SetAsync(new SettingsChange(CacheStorageId: 0));
+        Assert.False(Directory.Exists(Path.Combine(place, ".matphoto-cache", "v")));
     }
 
     [VideoDbFact]
@@ -360,8 +506,8 @@ public sealed class VideoDbTests : IAsyncLifetime
         Assert.True(freed > 0);
         Assert.Equal(PlayState.Ready, (await RecordAsync(Handy, "CLIP0001.3GP")).PlayState);
         Assert.Equal(PlayState.Ready, (await RecordAsync(Urlaub, "CLIP0001.3GP")).PlayState);
-        Assert.Equal((PlayState.None, (long?)null), ((await RecordAsync(Handy, "CLIP0002.3GP")).PlayState, (await RecordAsync(Handy, "CLIP0002.3GP")).PlayBytes));
-        Assert.Equal(PlayState.None, (await RecordAsync(Handy, "MOV0001.AVI")).PlayState);
+        Assert.Equal((PlayState.Evicted, (long?)null), ((await RecordAsync(Handy, "CLIP0002.3GP")).PlayState, (await RecordAsync(Handy, "CLIP0002.3GP")).PlayBytes));
+        Assert.Equal(PlayState.Evicted, (await RecordAsync(Handy, "MOV0001.AVI")).PlayState);
         Assert.Equal(1, CacheFiles());
 
         // an evicted video is made again when it is played; the background leaves it

@@ -598,7 +598,7 @@ public enum PlayMode : short
 /// <summary>The state of the rendition of a video.</summary>
 public enum PlayState : short
 {
-    /// <summary>None is made, and none is wanted now (the original plays, or it was taken out of the full cache).</summary>
+    /// <summary>None is made, and none is wanted now (the original plays).</summary>
     None = 0,
 
     /// <summary>Wanted: the worker makes it (in the background, or at once when somebody plays it).</summary>
@@ -608,6 +608,9 @@ public enum PlayState : short
 
     /// <summary>ffmpeg failed (<see cref="Media.PlayError"/>); tried again when the file changes or an administrator asks.</summary>
     Failed = 3,
+
+    /// <summary>Taken out of the full cache: made again only when somebody plays it (the background never makes it again).</summary>
+    Evicted = 4,
 }
 
 /// <summary>Which videos the worker prepares before anybody plays them.</summary>

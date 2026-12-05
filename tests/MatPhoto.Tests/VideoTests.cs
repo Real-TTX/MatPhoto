@@ -178,6 +178,7 @@ public sealed class VideoTests
     [InlineData(PlayMode.Remux, PlayState.Ready, false, PlayChoice.Rendition)]
     [InlineData(PlayMode.Transcode, PlayState.Failed, false, PlayChoice.Failed)]
     [InlineData(PlayMode.Unknown, PlayState.Pending, false, PlayChoice.Prepare)]
+    [InlineData(PlayMode.Transcode, PlayState.Evicted, false, PlayChoice.Prepare)]
     [InlineData(PlayMode.None, PlayState.Failed, false, PlayChoice.Failed)]
     public void A_request_to_play_gets_the_original_the_rendition_a_wait_or_the_failure(PlayMode mode, PlayState state, bool rendition, PlayChoice expected)
     {

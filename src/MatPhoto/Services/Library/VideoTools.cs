@@ -246,6 +246,7 @@ public sealed class VideoTools(ILogger<VideoTools> log)
     /// <summary>
     /// Runs ffmpeg or ffprobe. <paramref name="timeout"/> (90 s unless given) kills it; <paramref name="background"/> runs it below normal priority (a conversion
     /// in the background must not slow the pages down); <paramref name="line"/> gets every line of its output as it comes (the progress of <c>-progress pipe:1</c>).
+    /// A run that takes longer than its time throws <see cref="FfmpegTimeoutException"/>.
     /// </summary>
     public async Task<Run> RunAsync(string tool, IEnumerable<string> arguments, CancellationToken ct, TimeSpan? timeout = null, bool background = false,
         Action<string>? line = null)
@@ -315,7 +316,7 @@ public sealed class VideoTools(ILogger<VideoTools> log)
 
             if (!ct.IsCancellationRequested)
             {
-                throw new TimeoutException($"{tool} took longer than {(timeout ?? Timeout).TotalMinutes:0.#} minutes.");
+                throw new FfmpegTimeoutException($"{tool} took longer than {(timeout ?? Timeout).TotalMinutes:0.#} minutes.");
             }
 
             throw;
@@ -407,3 +408,6 @@ public sealed class VideoTools(ILogger<VideoTools> log)
         }
     }
 }
+
+/// <summary>ffmpeg or ffprobe ran longer than it may (its own time ran out, not a storage's): the file is the cause, not the moment.</summary>
+public sealed class FfmpegTimeoutException(string message) : Exception(message);

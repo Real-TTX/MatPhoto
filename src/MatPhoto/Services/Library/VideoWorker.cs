@@ -6,17 +6,25 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MatPhoto.Services.Library;
 
-/// <summary>How far the rendition of a video is: <c>queued</c> (<see cref="Queue"/> videos before it), <c>copy</c> (fetched from the storage) or <c>convert</c>.</summary>
-public sealed record VideoProgress(string Phase, int Percent, int Queue);
+/// <summary>
+/// How far the rendition of a video is: <c>queued</c> (<see cref="Queue"/> videos before it; 0 = in the background lane, no place to tell), <c>copy</c> (fetched from
+/// the storage), <c>convert</c>, or <c>unavailable</c> (the storage or the data volume failed a moment ago: tried again in <see cref="RetryAfter"/> seconds).
+/// </summary>
+public sealed record VideoProgress(string Phase, int Percent, int Queue, int RetryAfter = 0);
+
+/// <summary>A moment that passes (no room in the data volume for a conversion): the video waits, it does not fail.</summary>
+public sealed class VideoWaitException(string message) : Exception(message);
 
 /// <summary>
 /// Makes the renditions of the videos (<see cref="VideoPlayback"/>) and probes the videos of before (<see cref="PlayMode.Unknown"/>), in two lanes with one ffmpeg
-/// each: the <b>interactive</b> lane for a video somebody plays now (all threads), the <b>background</b> lane for what a scan or an import found (two threads, below
-/// normal priority: newest first, those no browser plays – or all, <see cref="LibraryOptions.VideoPrepare"/> – and a video of more than ten minutes somebody plays,
-/// so it never holds the others up). A file is made once however many ask for it (by its key, <see cref="VideoCache.KeyOf(Media)"/>); a shared link or a person
-/// has at most two jobs waiting. A remote video is probed from a copy of its start and end and copied whole only to be converted (when the data volume has room
-/// for the copy, twice its size and a gigabyte more). A storage that fails is tried again 5, 15, 60 minutes later; ffmpeg failing marks the video failed until its
-/// file changes or an administrator retries it. Progress lives in memory.
+/// each: the <b>interactive</b> lane for a video somebody plays now (all threads), the <b>background</b> lane (two threads, below normal priority) for a video of
+/// more than ten minutes somebody plays – so it never holds the others up –, then the videos of before, probed only, until none is left, then the newest videos
+/// that wait for a rendition: those no browser plays, or all (<see cref="LibraryOptions.VideoPrepare"/>), never more than the cache holds (the background never
+/// takes a rendition out to make room for another, and never makes one again that was taken out: <see cref="PlayState.Evicted"/>). A file is made once however
+/// many ask for it (by its key, <see cref="VideoCache.KeyOf(Media)"/>); a person or a link has at most two jobs waiting. A remote video is probed from a copy of
+/// its start and end and copied whole only to be converted. What passes – a storage that does not answer (then every video of that storage waits), no room in the
+/// data volume, any other error that is not ffmpeg's – is tried again 5, 15, 60 minutes later, also when somebody plays it meanwhile; only ffmpeg failing (or
+/// running out of its time) marks the video failed, until its file changes or an administrator retries it. Progress lives in memory.
 /// </summary>
 public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, VideoCache cache, StorageConnections connections, LibrarySettings settings,
     ILogger<VideoWorker> log) : BackgroundService
@@ -27,7 +35,13 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
     /// <summary>The jobs a person or a shared link may have waiting at once.</summary>
     public const int PerOrigin = 2;
 
+    /// <summary>The origin of the jobs the background lane takes itself (everything else is somebody who plays the video).</summary>
+    public const string Background = "background";
+
     private const long Gb = 1024L * 1024 * 1024;
+
+    /// <summary>The candidates the background lane reads at once (it reads on past those that wait).</summary>
+    private const int Page = 200;
 
     private static readonly TimeSpan[] Backoff = [TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(60)];
 
@@ -36,24 +50,32 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
     private readonly LinkedList<Job> _long = new();
     private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (int Tries, DateTime Until)> _retry = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<long, (int Tries, DateTime Until)> _storageRetry = new();
     private readonly SemaphoreSlim _signal = new(0);
     private readonly SemaphoreSlim _wake = new(0);
     private Job? _running;
-    private long _reserved;
 
-    private sealed class Job(long mediaId, string key, bool forced, string origin)
+    /// <summary>The room of the data volume the running jobs may still take (their copies and renditions).</summary>
+    private long _tempReserved;
+
+    private sealed class Job(long mediaId, long storageId, string key, bool forced, string origin)
     {
         public long MediaId { get; } = mediaId;
 
+        public long StorageId { get; } = storageId;
+
         public string Key { get; } = key;
 
-        /// <summary>A rendition although the original should play (the browser could not play it).</summary>
+        /// <summary>A rendition although the original should play (a browser could not play a <see cref="PlayMode.Browser"/> video).</summary>
         public bool Forced { get; } = forced;
 
         public string Origin { get; } = origin;
 
-        /// <summary>False: only probed (the background while nothing is prepared, or the cache is full).</summary>
+        /// <summary>False: only probed (a video of before, by the background lane).</summary>
         public bool Convert { get; init; } = true;
+
+        /// <summary>Waits in the background lane (a long video somebody plays).</summary>
+        public bool Long { get; init; }
 
         public bool Running { get; set; }
 
@@ -71,9 +93,17 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
         }
     }
 
+    /// <summary>Forgets every wait after a failure (the administration retries the failed ones: the storage may be back).</summary>
+    public void ForgetWaits()
+    {
+        _retry.Clear();
+        _storageRetry.Clear();
+        Wake();
+    }
+
     /// <summary>
     /// A video somebody plays now: its rendition is made at once (a long one in the background lane). <paramref name="forced"/>: also for a video whose original
-    /// should play. Answers how far it is.
+    /// should play. Answers how far it is – <c>unavailable</c> while its storage or its file failed a moment ago (asking again does not hurry it).
     /// </summary>
     public VideoProgress Request(Media media, bool forced, string origin)
     {
@@ -85,15 +115,20 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
                 return ProgressOf(known);
             }
 
+            if (WaitsUntil(key, media.StorageId) is { } until)
+            {
+                return new VideoProgress("unavailable", 0, 0, Math.Max(1, (int)Math.Ceiling((until - DateTime.UtcNow).TotalSeconds)));
+            }
+
             if (_jobs.Values.Count(j => j.Origin == origin && !j.Running) >= PerOrigin)
             {
                 return new VideoProgress("queued", 0, _interactive.Count + (_running is null ? 0 : 1));
             }
 
-            var job = new Job(media.Id, key, forced, origin);
+            var isLong = media.DurationMs > LongMs;
+            var job = new Job(media.Id, media.StorageId, key, forced, origin) { Long = isLong };
             _jobs[key] = job;
-            _retry.TryRemove(key, out _);
-            if (media.DurationMs > LongMs)
+            if (isLong)
             {
                 _long.AddLast(job);
                 Wake();
@@ -124,6 +159,12 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
             return new VideoProgress(job.Phase, job.Percent, 0);
         }
 
+        if (job.Long)
+        {
+            // the background lane has no place to tell: it waits
+            return new VideoProgress("queued", 0, 0);
+        }
+
         var place = 0;
         for (var node = _interactive.First; node is not null && node.Value != job; node = node.Next)
         {
@@ -131,6 +172,44 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
         }
 
         return new VideoProgress("queued", 0, place + (_running is null ? 0 : 1));
+    }
+
+    /// <summary>The end of the wait of a file (or of its storage) after a failure; null when it may be tried now.</summary>
+    private DateTime? WaitsUntil(string key, long storageId)
+    {
+        var now = DateTime.UtcNow;
+        DateTime? until = null;
+        if (_retry.TryGetValue(key, out var file) && file.Until > now)
+        {
+            until = file.Until;
+        }
+
+        if (_storageRetry.TryGetValue(storageId, out var storage) && storage.Until > now && (until is null || storage.Until > until))
+        {
+            until = storage.Until;
+        }
+
+        return until;
+    }
+
+    /// <summary>
+    /// Probes a video of before at once, while somebody waits for it, when its file is local (ffprobe reads it in a moment): a video every browser plays then plays
+    /// at once instead of waiting behind the conversions. The record (and every record of its file) gets the facts; false when it was not probed.
+    /// </summary>
+    public async Task<bool> ProbeNowAsync(Media media, CancellationToken ct)
+    {
+        if (!tools.IsAvailable || media.PlayMode != PlayMode.Unknown || media.Storage is null || connections.Create(media.Storage).LocalPathOf(media.Path) is not { } local)
+        {
+            return false;
+        }
+
+        var info = await tools.InfoAsync(local, ct);
+        var decision = VideoPlayback.Decide(info, media.FileName);
+        using var scope = scopes.CreateScope();
+        var state = await SaveFactsAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), media, info, decision, ct);
+        (media.PlayMode, media.PlayCodecs, media.PlayState) = (decision.Mode, decision.Codecs, state);
+        media.PlayError = decision.Mode == PlayMode.None ? decision.Reason : null;
+        return true;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -208,7 +287,11 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
         }
     }
 
-    /// <summary>The next job of the background lane (marked running), or null: a long video somebody plays, else the newest video that waits for its rendition.</summary>
+    /// <summary>
+    /// The next job of the background lane (marked running), or null: a long video somebody plays; else a video of before to probe; else, unless nothing is
+    /// prepared, the newest video that waits for its rendition and still fits into the cache (its size counted: a rendition is about as large as its original or
+    /// smaller). Videos that wait after a failure, and every video of a storage that does not answer, are passed over – the next ones are read on.
+    /// </summary>
     private async Task<Job?> NextAsync(CancellationToken ct)
     {
         lock (_lock)
@@ -224,34 +307,56 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
         var options = settings.Current;
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var prepare = options.VideoPrepare;
-        var full = await VideoService.CacheBytesAsync(db, ct) + Interlocked.Read(ref _reserved) >= VideoService.LimitBytes(options)
-            && await VideoService.EvictAsync(db, cache, VideoService.LimitBytes(options), ct) == 0;
-        var convert = prepare != VideoPrepare.None && !full;
-        var candidates = await db.Media.Where(m => m.Type == MediaType.Video && (
-                (m.PlayState == PlayState.Pending && m.PlayMode == PlayMode.Unknown)
-                || (convert && m.PlayState == PlayState.Pending && (m.PlayMode == PlayMode.Remux || m.PlayMode == PlayMode.Transcode))
-                || (convert && prepare == VideoPrepare.All && m.PlayState == PlayState.None && m.PlayMode == PlayMode.Browser)))
-            .OrderBy(m => m.PlayMode == PlayMode.Unknown ? 1 : 0).ThenByDescending(m => m.SortDate).Take(100)
-            .Select(m => new { m.Id, m.ContentHash, m.Size, m.FileModified, m.PlayMode }).ToListAsync(ct);
         var now = DateTime.UtcNow;
-        lock (_lock)
-        {
-            foreach (var c in candidates)
-            {
-                var key = VideoCache.KeyOf(c.ContentHash, c.Size, c.FileModified);
-                if (_jobs.ContainsKey(key) || (_retry.TryGetValue(key, out var retry) && retry.Until > now))
-                {
-                    continue;
-                }
+        var offline = _storageRetry.Where(s => s.Value.Until > now).Select(s => s.Key).ToArray();
+        var videos = db.Media.Where(m => m.Type == MediaType.Video && !offline.Contains(m.StorageId));
 
-                var job = new Job(c.Id, key, c.PlayMode == PlayMode.Browser, "background") { Convert = convert, Running = true };
-                _jobs[key] = job;
-                return job;
-            }
+        // the videos of before first: probed only, until none is left
+        var unknown = await PickAsync(videos.Where(m => m.PlayState == PlayState.Pending && m.PlayMode == PlayMode.Unknown), _ => true, convert: false, ct);
+        if (unknown is not null || options.VideoPrepare == VideoPrepare.None)
+        {
+            return unknown;
         }
 
-        return null;
+        var all = options.VideoPrepare == VideoPrepare.All;
+        var room = VideoService.LimitBytes(options) - await VideoService.CacheBytesAsync(db, ct);
+        if (room <= 0)
+        {
+            return null;
+        }
+
+        return await PickAsync(videos.Where(m => (m.PlayState == PlayState.Pending && (m.PlayMode == PlayMode.Remux || m.PlayMode == PlayMode.Transcode))
+            || (all && m.PlayState == PlayState.None && m.PlayMode == PlayMode.Browser)), size => size <= room, convert: true, ct);
+    }
+
+    /// <summary>The newest record of <paramref name="query"/> that waits for nothing and whose size <paramref name="fits"/>, made a running job.</summary>
+    private async Task<Job?> PickAsync(IQueryable<Media> query, Func<long, bool> fits, bool convert, CancellationToken ct)
+    {
+        for (var offset = 0; ; offset += Page)
+        {
+            var rows = await query.OrderByDescending(m => m.SortDate).ThenBy(m => m.Id).Skip(offset).Take(Page)
+                .Select(m => new { m.Id, m.StorageId, m.ContentHash, m.Size, m.FileModified, m.PlayMode }).ToListAsync(ct);
+            if (rows.Count == 0)
+            {
+                return null;
+            }
+
+            lock (_lock)
+            {
+                foreach (var row in rows)
+                {
+                    var key = VideoCache.KeyOf(row.ContentHash, row.Size, row.FileModified);
+                    if (_jobs.ContainsKey(key) || WaitsUntil(key, row.StorageId) is not null || !fits(row.Size))
+                    {
+                        continue;
+                    }
+
+                    var job = new Job(row.Id, row.StorageId, key, row.PlayMode == PlayMode.Browser, Background) { Convert = convert, Running = true };
+                    _jobs[key] = job;
+                    return job;
+                }
+            }
+        }
     }
 
     private async Task RunAsync(Job job, bool background, CancellationToken ct)
@@ -266,7 +371,9 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
         }
         catch (Exception ex)
         {
-            log.LogWarning(ex, "The video {Id} could not be prepared.", job.MediaId);
+            // whatever it was (a protocol library's own error, a cancelled request of a WebDAV client …): the video waits, it is not taken again at once
+            Wait(job, ex);
+            log.LogWarning(ex, "The video {Id} could not be prepared; it is tried again later.", job.MediaId);
         }
         finally
         {
@@ -282,11 +389,11 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
     }
 
     /// <summary>Makes the rendition of one video now, outside the lanes (the tests; <paramref name="forced"/> also for a video whose original plays).</summary>
-    internal Task MakeAsync(long mediaId, bool forced, CancellationToken ct, bool background = false)
+    internal Task MakeAsync(long mediaId, bool forced, CancellationToken ct, bool background = false, string origin = "test")
     {
         using var scope = scopes.CreateScope();
         var media = scope.ServiceProvider.GetRequiredService<AppDbContext>().Media.AsNoTracking().First(m => m.Id == mediaId);
-        return ProcessAsync(new Job(mediaId, VideoCache.KeyOf(media), forced, "test") { Running = true }, background, ct);
+        return RunAsync(new Job(mediaId, media.StorageId, VideoCache.KeyOf(media), forced, origin) { Running = true }, background, ct);
     }
 
     /// <summary>Does one job of the background lane now (the tests); false when there is none.</summary>
@@ -312,11 +419,16 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
             return;
         }
 
+        // made meanwhile (another lane, an earlier job, another record of the file): never made again over a rendition somebody may be playing
+        if (media.PlayMode != PlayMode.Unknown && await ReadyAsync(db, media, job.Key, ct))
+        {
+            return;
+        }
+
         var provider = connections.Create(media.Storage);
         var local = provider.LocalPathOf(media.Path);
         string? copy = null;
         string? output = null;
-        var wholeCopy = false;
         var reserved = 0L;
         try
         {
@@ -325,17 +437,19 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
             {
                 // the facts of a video of before: of a remote one from its start and end, as the indexer reads it
                 job.Phase = "copy";
+                var wholeCopy = false;
                 if (local is null)
                 {
                     copy = await MediaIndexer.CopyAsync(provider, media.Path, media.Size, cache.TempFolder, whole: false, b => job.Percent = Percent(b, media.Size), ct);
-                    wholeCopy = new FileInfo(copy).Length == media.Size && media.Size <= 64L * 1024 * 1024;
+                    wholeCopy = media.Size <= 64L * 1024 * 1024 && new FileInfo(copy).Length == media.Size;
                 }
 
                 info = await tools.InfoAsync(local ?? copy!, ct);
                 var decision = VideoPlayback.Decide(info, media.FileName);
-                await SaveFactsAsync(db, media, info, decision, ct);
+                media.PlayState = await SaveFactsAsync(db, media, info, decision, ct);
+                _storageRetry.TryRemove(job.StorageId, out _);
                 media.PlayMode = decision.Mode;
-                if (decision.Mode == PlayMode.None)
+                if (decision.Mode == PlayMode.None || !job.Convert || await ReadyAsync(db, media, job.Key, ct))
                 {
                     return;
                 }
@@ -343,16 +457,13 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
                 if (!wholeCopy)
                 {
                     info = null;
-                    if (copy is not null)
-                    {
-                        File.Delete(copy);
-                        copy = null;
-                    }
+                    Delete(copy);
+                    copy = null;
                 }
             }
 
             var mode = media.PlayMode;
-            if (!job.Convert || (!job.Forced && !VideoPlayback.NeedsRendition(mode)) || mode == PlayMode.None)
+            if ((!job.Forced && !VideoPlayback.NeedsRendition(mode)) || mode == PlayMode.None)
             {
                 return;
             }
@@ -363,13 +474,18 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
                 return;
             }
 
-            reserved = 3 * media.Size;
-            Interlocked.Add(ref _reserved, reserved);
-            var free = cache.FreeTempBytes();
-            if (free >= 0 && free < (local is null && copy is null ? media.Size : 0) + 2 * media.Size + Gb)
+            // room in the data volume for the copy, the rendition (at most about twice the original) and a gigabyte more – the other lane's job counted
+            var need = (local is null && copy is null ? media.Size : 0) + 2 * media.Size;
+            lock (_lock)
             {
-                await FailAsync(db, media, "Not enough space to convert the video.", ct);
-                return;
+                var free = cache.FreeTempBytes();
+                if (free >= 0 && free - _tempReserved < need + Gb)
+                {
+                    throw new VideoWaitException("Not enough space in the data volume to convert the video now.");
+                }
+
+                _tempReserved += need;
+                reserved = need;
             }
 
             if (local is null && copy is null)
@@ -386,81 +502,137 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
                 return;
             }
 
-            job.Phase = "convert";
-            job.Percent = 0;
-            output = Path.Combine(cache.TempFolder, $"{Guid.NewGuid():n}.part");
-            Directory.CreateDirectory(cache.TempFolder);
-            var duration = info.DurationMs ?? media.DurationMs ?? 0;
-            var arguments = VideoPlayback.Arguments(info, mode == PlayMode.Remux ? PlayMode.Remux : PlayMode.Transcode, input, output, background ? 2 : 0, tools.Encoder ?? "libx264");
-            var timeout = TimeSpan.FromMilliseconds(Math.Max(15 * 60 * 1000.0, 4.0 * duration));
-            var run = await tools.RunAsync("ffmpeg", arguments, ct, timeout, background, line =>
+            // a copy into an MP4 that fails (a stream of a camera with broken times …) is converted once more
+            PlayMode[] attempts = mode == PlayMode.Remux && tools.Encoder is not null ? [PlayMode.Remux, PlayMode.Transcode]
+                : mode == PlayMode.Remux ? [PlayMode.Remux] : [PlayMode.Transcode];
+            string? problem = null;
+            foreach (var attempt in attempts)
             {
-                if (duration > 0 && (line.StartsWith("out_time_us=", StringComparison.Ordinal) || line.StartsWith("out_time_ms=", StringComparison.Ordinal))
-                    && long.TryParse(line.AsSpan(12), NumberStyles.None, CultureInfo.InvariantCulture, out var us))
+                job.Phase = "convert";
+                job.Percent = 0;
+                Delete(output);
+                output = Path.Combine(cache.TempFolder, $"{Guid.NewGuid():n}.part");
+                Directory.CreateDirectory(cache.TempFolder);
+                problem = await ConvertAsync(job, info, attempt, input, output, media.DurationMs, background, ct);
+                if (problem is null)
                 {
-                    job.Percent = Math.Clamp((int)(us / 10.0 / duration), 0, 99);
+                    break;
                 }
-            });
-            if (run.Code != 0)
-            {
-                await FailAsync(db, media, run.LastError ?? $"ffmpeg ended with {run.Code}.", ct);
-                return;
+
+                log.LogInformation("Video {Path}: the {Attempt} failed ({Problem}).", media.Path, attempt, problem);
             }
 
-            if (await CheckAsync(output, info, ct) is { } problem)
+            if (problem is not null)
             {
                 await FailAsync(db, media, problem, ct);
                 return;
             }
 
-            var bytes = new FileInfo(output).Length;
-            await cache.StoreAsync(job.Key, output, ct);
+            var bytes = new FileInfo(output!).Length;
+            await cache.StoreAsync(job.Key, output!, ct);
             output = null;
-            var now = DateTime.UtcNow;
+
+            // somebody plays it: it counts as played now (else a full cache would take it out first, as one made in the background and never played)
+            DateTime? used = job.Origin == Background ? null : DateTime.UtcNow;
             await VideoService.SameFile(db, media).ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayState, PlayState.Ready).SetProperty(m => m.PlayBytes, bytes)
-                .SetProperty(m => m.PlayError, (string?)null).SetProperty(m => m.PlayUsedDate, background ? null : now), ct);
+                .SetProperty(m => m.PlayError, (string?)null).SetProperty(m => m.PlayUsedDate, used), ct);
             _retry.TryRemove(job.Key, out _);
+            _storageRetry.TryRemove(job.StorageId, out _);
             log.LogInformation("Video {Path} prepared for the browser ({Mode}, {Bytes} bytes).", media.Path, mode, bytes);
+
+            // only for somebody who plays it the cache makes room (never the background for itself: it would make and take out in a circle)
             var limit = VideoService.LimitBytes(settings.Current);
-            if (await VideoService.CacheBytesAsync(db, ct) > limit)
+            if (job.Origin != Background && await VideoService.CacheBytesAsync(db, ct) > limit)
             {
-                await VideoService.EvictAsync(db, cache, limit, ct);
+                await VideoService.EvictAsync(db, cache, limit, ct, keep: job.Key);
             }
         }
-        catch (TimeoutException ex)
+        catch (FfmpegTimeoutException ex)
         {
             await FailAsync(db, media, ex.Message, CancellationToken.None);
         }
-        catch (Exception ex) when (ex is StorageException or IOException or UnauthorizedAccessException && !ct.IsCancellationRequested)
-        {
-            // the storage (or the data volume) failed for a moment: the video waits and is tried again later
-            var tries = _retry.TryGetValue(job.Key, out var before) ? before.Tries + 1 : 1;
-            _retry[job.Key] = (tries, DateTime.UtcNow + Backoff[Math.Min(tries, Backoff.Length) - 1]);
-            log.LogInformation("Video {Path} could not be read for now ({Message}); it is tried again later.", media.Path, StorageErrors.Message(ex));
-        }
         finally
         {
-            Interlocked.Add(ref _reserved, -reserved);
+            lock (_lock)
+            {
+                _tempReserved -= reserved;
+            }
+
             Delete(copy);
             Delete(output);
         }
     }
 
-    /// <summary>The facts ffprobe gave of a video of before, on every record of its file; the size as shown may change (pixels not square): its tile is made again.</summary>
-    private static async Task SaveFactsAsync(AppDbContext db, Media media, VideoInfo? info, PlayDecision decision, CancellationToken ct)
+    /// <summary>
+    /// Whether the rendition of the file is there already: a record of the file is ready and the cache has it. The records of the file that are not ready (one
+    /// probed since, a copy in another album) take it over.
+    /// </summary>
+    private async Task<bool> ReadyAsync(AppDbContext db, Media media, string key, CancellationToken ct)
+    {
+        var bytes = await VideoService.SameFile(db, media).Where(m => m.PlayState == PlayState.Ready).Select(m => m.PlayBytes).FirstOrDefaultAsync(ct);
+        if (bytes is null || !await cache.ExistsAsync(key, ct))
+        {
+            return false;
+        }
+
+        await VideoService.SameFile(db, media).Where(m => m.PlayState != PlayState.Ready && m.PlayMode != PlayMode.Unknown)
+            .ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayState, PlayState.Ready).SetProperty(m => m.PlayBytes, bytes).SetProperty(m => m.PlayError, (string?)null), ct);
+        return true;
+    }
+
+    /// <summary>Runs ffmpeg for one rendition and checks it; answers what is wrong, or null.</summary>
+    private async Task<string?> ConvertAsync(Job job, VideoInfo info, PlayMode mode, string input, string output, int? durationMs, bool background, CancellationToken ct)
+    {
+        var duration = info.DurationMs ?? durationMs ?? 0;
+        var arguments = VideoPlayback.Arguments(info, mode, input, output, background ? 2 : 0, tools.Encoder ?? "libx264");
+        var timeout = TimeSpan.FromMilliseconds(Math.Max(15 * 60 * 1000.0, 4.0 * duration));
+        var run = await tools.RunAsync("ffmpeg", arguments, ct, timeout, background, line =>
+        {
+            if (duration > 0 && (line.StartsWith("out_time_us=", StringComparison.Ordinal) || line.StartsWith("out_time_ms=", StringComparison.Ordinal))
+                && long.TryParse(line.AsSpan(12), NumberStyles.None, CultureInfo.InvariantCulture, out var us))
+            {
+                job.Percent = Math.Clamp((int)(us / 10.0 / duration), 0, 99);
+            }
+        });
+        return run.Code != 0 ? run.LastError ?? $"ffmpeg ended with {run.Code}." : await CheckAsync(output, info, ct);
+    }
+
+    /// <summary>
+    /// The wait after a failure that passes: the file 5, 15, 60 minutes; a storage that does not answer (unreachable, a timeout, a share gone) with every video in
+    /// it, so the background lane goes on with the other storages.
+    /// </summary>
+    private void Wait(Job job, Exception error)
+    {
+        var tries = _retry.TryGetValue(job.Key, out var before) ? before.Tries + 1 : 1;
+        var until = DateTime.UtcNow + Backoff[Math.Min(tries, Backoff.Length) - 1];
+        _retry[job.Key] = (tries, until);
+        if (error is StorageException { Code: StorageError.Unreachable or StorageError.Timeout or StorageError.ShareLevel } or TimeoutException)
+        {
+            var storageTries = _storageRetry.TryGetValue(job.StorageId, out var storage) ? storage.Tries + 1 : 1;
+            _storageRetry[job.StorageId] = (storageTries, DateTime.UtcNow + Backoff[Math.Min(storageTries, Backoff.Length) - 1]);
+        }
+    }
+
+    /// <summary>
+    /// The facts ffprobe gave of a video of before, on every record of its file that is still unknown (one probed or made meanwhile keeps its state); the size as
+    /// shown may change (pixels not square): its tile is made again. Answers the state it got.
+    /// </summary>
+    private static async Task<PlayState> SaveFactsAsync(AppDbContext db, Media media, VideoInfo? info, PlayDecision decision, CancellationToken ct)
     {
         var state = decision.Mode == PlayMode.None ? PlayState.Failed : VideoPlayback.NeedsRendition(decision.Mode) ? PlayState.Pending : PlayState.None;
         var error = decision.Mode == PlayMode.None ? decision.Reason : null;
         var audio = info?.AudioCodec;
         var rate = info?.FrameRate is { } r ? (float?)r : null;
-        await VideoService.SameFile(db, media).ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayMode, decision.Mode).SetProperty(m => m.PlayCodecs, decision.Codecs)
-            .SetProperty(m => m.PlayState, state).SetProperty(m => m.PlayError, error).SetProperty(m => m.AudioCodec, audio).SetProperty(m => m.FrameRate, rate), ct);
+        var unknown = VideoService.SameFile(db, media).Where(m => m.PlayMode == PlayMode.Unknown);
         if (info is { Width: > 0, Height: > 0 } && (info.Width != media.Width || info.Height != media.Height))
         {
             var (width, height) = (info.Width, info.Height);
-            await VideoService.SameFile(db, media).ExecuteUpdateAsync(u => u.SetProperty(m => m.Width, width).SetProperty(m => m.Height, height)
-                .SetProperty(m => m.ThumbState, ThumbState.Pending), ct);
+            await unknown.ExecuteUpdateAsync(u => u.SetProperty(m => m.Width, width).SetProperty(m => m.Height, height).SetProperty(m => m.ThumbState, ThumbState.Pending), ct);
         }
+
+        await unknown.ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayMode, decision.Mode).SetProperty(m => m.PlayCodecs, decision.Codecs)
+            .SetProperty(m => m.PlayState, state).SetProperty(m => m.PlayError, error).SetProperty(m => m.AudioCodec, audio).SetProperty(m => m.FrameRate, rate), ct);
+        return state;
     }
 
     private static async Task FailAsync(AppDbContext db, Media media, string error, CancellationToken ct)

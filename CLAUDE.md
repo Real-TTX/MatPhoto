@@ -112,7 +112,12 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   nothing, a GET 202 with `Retry-After`, `?r=1` the rendition of a video whose original plays, 404 outside the link, 422 with the reason; a file no video and a
   conversion that fails are failed until an administrator retries them, the background leaves them; a remote video is probed from its ends, copied whole only to
   be converted and the copies go, a storage that fails leaves it waiting (not failed); the cache kept to its size without a rendition played within a day, an
-  evicted video made again when played, a rendition no record has deleted (not one of the last hour). Locally the LGPL build of BtbN (no libx264) converts with
+  evicted video made again when played (the background leaves it), a rendition no record has deleted (not one of the last hour); a rendition made for somebody
+  counts as played, one of the background not, the background converts nothing past the size of the cache (and still probes), eviction never takes the one
+  just made; a record probed again takes the ready rendition over (none reset, none made again over itself); the header says original or rendition, `?r=1` of
+  a Direct video gets its original, of a Browser one a rendition, a video of before on a local storage is probed in the request and plays at once; a link
+  gets no words of ffmpeg; any error of a storage leaves the video waiting (503 to somebody who plays it), one that does not answer holds every video of it
+  and none of the others; a new place of the cache drops the renditions of the old one. Locally the LGPL build of BtbN (no libx264) converts with
   libopenh264; its folder on the PATH runs the real-ffmpeg tests.
 - **Run / test the app: always rebuild the container** (`./scripts/redeploy.ps1`, `-Clean` for empty volumes). CSS, JS and cshtml are baked into the image.
 - **Sample photos:** `dotnet run --project tools/SampleData -- sample-data` (48 files with EXIF dates, GPS, cameras, screenshots, a duplicate, a panorama, an inbox).
@@ -397,23 +402,36 @@ phone's frame times exact, the start of a WMV's video too; never `-enc_time_base
 the tile, the grid) is the size with the pixels made square, then turned as the file says. **ffmpeg reads only what it is given**: every input with
 `-protocol_whitelist file -format_whitelist <the demuxers of the known containers>` (`VideoTools.InputArguments`) – an HLS playlist or an ffconcat list under a
 video's name would read other files (another person's, another storage's) into a rendition –, temporary copies named by an id alone. `Media.PlayState`: None (no
-rendition, none wanted now), Pending, Ready, Failed (`PlayError`); a new file, another key or another way sets Pending for Remux/Transcode/Unknown and None
-for the others (`MediaFacts.ApplyTo`). **`VideoWorker`**: one ffmpeg per lane – the interactive lane for a video somebody plays (all threads), the background lane
-(two threads, below normal priority) for what a scan found (`LibraryScanner` wakes it; an import ends with a scan) and a video of more than 10 minutes somebody
-plays: the Unknown first (probed only, of a remote video from a copy of its ends), then the newest Pending of Remux/Transcode while `VideoPrepare` is not None,
-Browser too with All, nothing while the cache is full; a file is made once (by its key; two records of one file share it), a person or a link has at most two
-jobs waiting, a remote file is copied whole into `/data/tmp/video` only to be converted (when the data volume has the copy, twice its size and 1 GB more), the
-check of a rendition (ffprobe reads H.264, as long as the original within 2 s or 2 %, the index first), a storage that fails waits 5, 15, 60 minutes (not
-Failed), ffmpeg failing is Failed until the file changes or an administrator retries (System → Videos). **`VideoCache`**: `v/ab/<key>.mp4` beside the
-thumbnails (data volume or the storage of the cache), the key SHA-256 of `video-play-<EncoderRevision>|ContentHash|Size|FileModified` (the hash of a large video
-is only its ends; raise `VideoPlayback.EncoderRevision` when the renditions are made otherwise); `PlayUsedDate` at most hourly; the cache kept to `VideoCacheGb`
-after every job and every 6 h (`InstanceService.CleanUpAsync` → `VideoService.CleanUpAsync`): the least played first, never one played within 24 h (the limit is
-soft then), an evicted record back to None and made again when played; renditions no ready record has go (not one of the last hour); a new place of the cache
-makes them again. **Play** (`GET|HEAD /media/{id}/play`, `/s/{token}/media/{id}/play` without the right to download): the original (Direct, Browser) or the
-rendition with ranges; while it is made 202 `{ state, phase: queued|copy|convert, progress, queue }` with `Retry-After: 2` – a GET asks the worker, a HEAD never
-does –, 422 `{ state: "failed", error }`; `?r=1` asks for the rendition of a video whose original the browser could not play after all. Without ffmpeg every
-video plays as its original, as before. The viewer (`video.js`) shows the poster at once, polls with `Range: bytes=0-0` (a 206 says it is there) and only
-says it cannot be played when the rendition fails too; the detail of `/live/media/{id}` has `video { durationMs, width, height, frameRate, videoCodec,
+rendition, none wanted now), Pending, Ready, Failed (`PlayError`), Evicted (taken out of the full cache: made again only when played, never by the background);
+a new file, another key or another way sets Pending for Remux/Transcode/Unknown and None for the others (`MediaFacts.ApplyTo`). **`VideoWorker`**: one ffmpeg per
+lane – the interactive lane for a video somebody plays (all threads), the background lane (two threads, below normal priority) for a video of more than
+10 minutes somebody plays, then the videos of before (Unknown, newest first, probed only – of a remote video from a copy of its ends – until none is left), then,
+unless `VideoPrepare` is None, the newest Pending of Remux/Transcode (Browser None too with All) that still fits into the cache (`VideoCacheGb` minus what is
+there, its size counted; the background never takes a rendition out to make room for itself – it would make and take out in a circle); a video of before on a
+local storage is probed in the request to play it (`ProbeNowAsync`: a Direct one plays at once); a file is made once (by its key; two records of one file share
+it, one probed or made since takes a ready rendition over, `SaveFactsAsync` touches only the records still Unknown, and a ready rendition in the cache is never
+made again over itself); a person or a link has at most two jobs waiting; a remote file is copied whole into `/data/tmp/video` only to be converted (when the
+data volume has the copy, twice its size and 1 GB more besides what the other lane's job holds); the check of a rendition (ffprobe reads H.264, as long as the
+original within 2 s or 2 %, the index first); a failed remux is converted once more. **What passes waits** 5, 15, 60 minutes (in memory, never Failed): any
+error that is not ffmpeg's – a storage error, a library's own exception, no room in the data volume (`VideoWaitException`) –, the whole storage when it does
+not answer (unreachable, a timeout, a share gone: the background passes over its videos and goes on with the others, reading past those that wait);
+somebody who plays such a video meanwhile gets 503 with `Retry-After` (asking does not hurry it); the administration's retry forgets every wait
+(`ForgetWaits`). Only ffmpeg failing or running out of its time (`FfmpegTimeoutException`) is Failed, until the file changes or an administrator retries
+(System → Videos). **`VideoCache`**: `v/ab/<key>.mp4` beside the thumbnails (data volume or the storage of the cache – written under another name and renamed,
+never over one being read), the key SHA-256 of `video-play-<EncoderRevision>|ContentHash|Size|FileModified` (the hash of a large video is only its ends; raise
+`VideoPlayback.EncoderRevision` when the renditions are made otherwise); `PlayUsedDate` at most hourly, and at once for a rendition made for somebody who
+plays it (whatever its lane: never played is taken out first); the cache kept to `VideoCacheGb` after every job made for somebody (never the one just made)
+and every 6 h (`InstanceService.CleanUpAsync` → `VideoService.CleanUpAsync`): the never played and the least played first, never one played within 24 h (the
+limit is soft then), an evicted record Evicted; renditions no ready record has go (not one of the last hour); a new place of the cache makes them again
+there and deletes those of the old place (its folder `v`; the thumbnails there stay). **Play** (`GET|HEAD /media/{id}/play`, `/s/{token}/media/{id}/play`
+without the right to download): the original (Direct, Browser) or the rendition with ranges, `X-MatPhoto-Play: original|rendition` says which; while it is
+made 202 `{ state, phase: queued|copy|convert, progress, queue }` with `Retry-After: 2` (the queue 0 in the background lane: it has no place to tell) – a GET
+asks the worker, a HEAD never does –, 503 `{ state: "unavailable" }` while it waits after a failure, 422 `{ state: "failed", error }` (a link gets no words of
+ffmpeg, its detail neither); `?r=1` asks for the rendition of a Browser video the browser could not play after all (any other gets its original: a visitor
+cannot make conversions). Without ffmpeg every video plays as its original, as before. The viewer (`video.js`) shows the poster at once, polls with `Range:
+bytes=0-0` as `Retry-After` says (more seldom while nothing moves; after 15 minutes it says it takes longer, a 503 at once that the storage does not answer),
+plays what the header says came, asks for the rendition when an original does not play and once more when a rendition does not (taken out of the cache
+meanwhile), and only then says it cannot be played; the detail of `/live/media/{id}` has `video { durationMs, width, height, frameRate, videoCodec,
 audioCodec, play { state, url, mime, codecs, error } }`. The app API is unchanged (stage B: `durationMs`, `video`, `play`, the edits).
 
 **UI (MatDesign rules)**: CRUD = list page (toolbar above, table/cards, pager under it, actions left below) + separate edit page (Save, Back, space, Delete); a

@@ -123,19 +123,21 @@ public static class VideoService
     }
 
     /// <summary>
-    /// Keeps the cache within <paramref name="limitBytes"/>: the renditions played least recently go first (their records go back to <see cref="PlayState.None"/>
-    /// and are made again when they are played), never one played within <see cref="KeepUsed"/> – the limit is soft then. Answers the bytes taken out.
+    /// Keeps the cache within <paramref name="limitBytes"/>: the renditions played least recently go first – those never played (made in the background) before
+    /// all –, their records become <see cref="PlayState.Evicted"/> (made again only when they are played, never by the background, which would make and evict them
+    /// in a circle), never one played within <see cref="KeepUsed"/> (the limit is soft then) and never <paramref name="keep"/> (the rendition just made for somebody
+    /// who plays it). Answers the bytes taken out.
     /// </summary>
-    public static async Task<long> EvictAsync(AppDbContext db, VideoCache cache, long limitBytes, CancellationToken ct = default)
+    public static async Task<long> EvictAsync(AppDbContext db, VideoCache cache, long limitBytes, CancellationToken ct = default, string? keep = null)
     {
         var files = await db.Media.IgnoreQueryFilters().Where(m => m.Type == MediaType.Video && m.PlayState == PlayState.Ready)
             .GroupBy(m => new { m.ContentHash, m.Size, m.FileModified })
             .Select(g => new { g.Key.ContentHash, g.Key.Size, g.Key.FileModified, Bytes = g.Max(m => m.PlayBytes) ?? 0, Used = g.Max(m => m.PlayUsedDate) })
             .ToListAsync(ct);
         var total = files.Sum(f => f.Bytes);
-        var keep = DateTime.UtcNow - KeepUsed;
+        var recent = DateTime.UtcNow - KeepUsed;
         var freed = 0L;
-        foreach (var file in files.Where(f => f.Used is null || f.Used < keep).OrderBy(f => f.Used ?? DateTime.MinValue))
+        foreach (var file in files.Where(f => (f.Used is null || f.Used < recent) && VideoCache.KeyOf(f.ContentHash, f.Size, f.FileModified) != keep).OrderBy(f => f.Used ?? DateTime.MinValue))
         {
             if (total - freed <= limitBytes)
             {
@@ -145,7 +147,7 @@ public static class VideoService
             await cache.DeleteAsync(VideoCache.KeyOf(file.ContentHash, file.Size, file.FileModified), ct);
             await db.Media.IgnoreQueryFilters()
                 .Where(m => m.Type == MediaType.Video && m.ContentHash == file.ContentHash && m.Size == file.Size && m.FileModified == file.FileModified && m.PlayState == PlayState.Ready)
-                .ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayState, PlayState.None).SetProperty(m => m.PlayBytes, (long?)null), ct);
+                .ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayState, PlayState.Evicted).SetProperty(m => m.PlayBytes, (long?)null), ct);
             freed += file.Bytes;
         }
 

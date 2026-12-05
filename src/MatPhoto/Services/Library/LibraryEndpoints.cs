@@ -900,7 +900,8 @@ public static class LibraryEndpoints
                     url = (share is null ? string.Empty : "/s/" + share.Token) + $"/media/{d.Id.ToString(CultureInfo.InvariantCulture)}/play",
                     mime = !videoTools ? d.MimeType : d.MimeType == "video/webm" && play.Mode == PlayMode.Browser ? "video/webm" : "video/mp4",
                     codecs = play.Mode == PlayMode.Browser ? play.Codecs : null,
-                    error = play.State == PlayState.Failed || play.Mode == PlayMode.None ? play.Error : null,
+                    // a link gets no words of ffmpeg
+                    error = share is null && (play.State == PlayState.Failed || play.Mode == PlayMode.None) ? play.Error : null,
                 },
             } : null,
         };
