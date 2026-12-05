@@ -5,14 +5,14 @@
    - Thumbnails and previews (/media/{id}/thumb|preview?v=…): their address names their content, so they come from the cache first (the last 3000), and the
      photos you scrolled through are there offline too. An answer that may not be kept (no-store: the undeveloped stand-in of a developed picture the server
      could not make just then) is shown and never kept, so the next look asks again.
-   - Originals, videos, uploads, the platform API and every change (POST) are never touched. */
-const VERSION = 'matphoto-v3';
+   - Originals, videos (their play and renditions), uploads, the platform API and every change (POST) are never touched. */
+const VERSION = 'matphoto-v4';
 const PAGES = 'mp-pages';
 // a new name drops the pictures kept before (one of them may be an undeveloped stand-in kept under the address of a developed picture)
 const THUMBS = 'mp-thumbs-2';
 const SHELL = [
   '/offline.html', '/js/offline.js', '/js/pwa.js', '/matui/matui.css', '/matui/matui.js', '/matui/matui.boot.js', '/css/app.css', '/favicon.svg', '/img/icon-192.png', '/img/icon-512.png',
-  '/img/logo/matphoto-logo.svg', '/img/logo/matphoto-logo-dark.svg', '/img/logo/matphoto-mark.svg', '/manifest.webmanifest', '/js/util.js', '/js/photos.js',
+  '/img/logo/matphoto-logo.svg', '/img/logo/matphoto-logo-dark.svg', '/img/logo/matphoto-mark.svg', '/manifest.webmanifest', '/js/util.js', '/js/photos.js', '/js/video.js',
 ];
 const MAX_PAGES = 60;
 const MAX_THUMBS = 3000;

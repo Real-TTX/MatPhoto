@@ -15,7 +15,8 @@ PostgreSQL, part of the Mat family.
 | **Lists** | Photos of any album put together for a project ("Girlande Max Geburtstag") – links only, shared with everybody if you like. |
 | **Shared links** | An album or a list for people without an account: a secret link with a title and a few words, a last day if you like, downloads (one by one and all as a ZIP) only when you allow them; withdrawn with one click. The visitors see the grid and the viewer without the place, the folder or the people (an original they download keeps what is in the file). An administrator can switch sharing off (*System → General*). |
 | **The grid** | Every photo and video month by month and day by day in justified rows, endless scrolling (only what is near the screen is in the page), a year bar, selection of ranges and whole days. |
-| **The viewer** | Full screen on black, the next photos loaded ahead, keys and swipes, zoom, slideshow, videos with seeking, Live Photos, the info (date, camera, exposure, place, album). |
+| **The viewer** | Full screen on black, the next photos loaded ahead, keys and swipes, zoom, slideshow, Live Photos, the info (date, camera, exposure, place, album). |
+| **Videos in every browser** | A player of its own (timeline, sound, speed, loop, picture in picture, full screen, frame by frame, keys). What no browser plays – the 3GP of an old phone (H.263 + AMR), AVI, WMV, MTS, MPEG-4, HEVC where the browser has no HEVC – is converted by ffmpeg into an MP4 every browser plays: in the background after a scan, or at once when you play it (with how far it is). The original stays as it is; the conversions lie in the cache, least played go first (*System → Videos*). |
 | **Thumbnails and cache** | Made once with ImageMagick (JPEG, HEIC, PNG, WebP, AVIF, TIFF) and ffmpeg (videos); a camera RAW (DNG, CR2, CR3, NEF, ARW, ORF, RW2, RAF and older ones like CRW or RAW) shows the picture the camera put into it, developed with LibRaw only when it has none – kept in the data volume or a folder of a storage (your NAS), keyed by the content. |
 | **People** | Faces are found and grouped into people on the server itself (YuNet and SFace of the OpenCV model zoo, ONNX Runtime on the CPU – no cloud, no graphics card): name them ("who is this?"), join two groups of the same person, take a face away or split a group by naming the faces ticked, search by name; the viewer shows who is on a photo and names a single face ("nobody" hides one in the background). Off until an administrator switches it on (*System → People*). |
 | **Explore** | Automatic albums: places (found offline from the positions), videos, screenshots, selfies, panoramas, Live Photos, animations, RAW, years, cameras. |
@@ -30,6 +31,8 @@ PostgreSQL, part of the Mat family.
 | ![The timeline: months and days in justified rows](docs/images/photos.png) | ![The viewer with the info: camera, place found offline, album folder](docs/images/viewer.png) |
 | ![Explore: places, countries, types](docs/images/explore.png) | ![The smart import: albums suggested by time and place](docs/images/import.png) |
 | ![Duplicates: the same file, side by side](docs/images/duplicates.png) | ![On a phone in dark mode](docs/images/phone-viewer.png) |
+
+![A camera AVI (MJPEG with PCM sound) converted for the browser, playing in its own player](docs/images/video.png)
 
 ## Run it
 
@@ -63,7 +66,7 @@ dotnet build MatPhoto.slnx                                  # 0 warnings
 dotnet run --project tools/SampleData -- sample-data        # 48 sample photos with EXIF, GPS, screenshots, duplicates, an inbox
 ./scripts/redeploy.ps1                                      # rebuilds and starts the local stack (-Clean: empty volumes)
 node scripts/models.js                                     # the models of the face recognition (the image brings them itself)
-MATPHOTO_TEST_DB="Host=localhost;Port=4832;Username=matphoto;Password=matphoto;Database=postgres" dotnet test
+MATPHOTO_TEST_DB="Host=localhost;Port=4832;Username=matphoto;Password=matphoto;Database=postgres" dotnet test   # with ffmpeg on the PATH: the conversions too
 ```
 
 Versions: release `<major>.<minor>.<build>-<date>` (branch `main`), development `nightly-<build>-<date>` (branch `dev`), local `local-<date>`. The workflow
@@ -77,7 +80,7 @@ connected by **Mattiverse** or by their variables), the launcher *Photos* with q
 
 ## Not yet
 
-- Transcoding of videos the browser cannot play (HEVC in some browsers, MKV, AVI): they are downloaded instead.
+- Editing videos (trim, turn, sound off, cover picture) and the videos in the API for apps.
 
 ## Credits
 

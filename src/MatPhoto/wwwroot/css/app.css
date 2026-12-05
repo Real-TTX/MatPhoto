@@ -230,6 +230,38 @@ html.md-viewer-open, html.md-viewer-open body { overflow: hidden; }
 .md-viewer__video--live { position: absolute; inset: 0; margin: auto; pointer-events: none; }
 .md-viewer__missing, .md-viewer__note { display: flex; flex-direction: column; align-items: center; gap: var(--mat-space-3); color: #bdbcb7; text-align: center; }
 .md-viewer__missing .mat-icon { width: 64px; height: 64px; }
+/* the player of a video (video.js): the poster, the video, the ring while a rendition is made, the bar over the bottom */
+.md-player { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; width: 100%; height: 100%; min-height: 0; background: #000; }
+.md-player > * { grid-area: 1 / 1; }
+.md-player__poster, .md-player__video { width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.md-player__video { background: transparent; }
+.md-player__poster[hidden], .md-player__video[hidden], .md-player__wait[hidden], .md-player__note[hidden], .md-player__bar[hidden] { display: none; }
+.md-player__wait { z-index: 1; display: flex; flex-direction: column; align-items: center; gap: var(--mat-space-2); max-width: min(90%, 420px); padding: var(--mat-space-4) var(--mat-space-5); border-radius: var(--mat-radius-lg); background: rgba(0, 0, 0, .66); color: #f3f2ee; text-align: center; }
+.md-player__wait p { margin: 0; }
+.md-player__wait-more { color: #bdbcb7; font-size: var(--mat-fs-sm); }
+.md-player__wait-more:empty { display: none; }
+.md-player__ring { width: 56px; height: 56px; border-radius: 50%; background: conic-gradient(#fff var(--md-ring, 0%), rgba(255, 255, 255, .22) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px)); mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px)); }
+.md-player__note { z-index: 1; padding: var(--mat-space-4); border-radius: var(--mat-radius-lg); background: rgba(0, 0, 0, .66); max-width: min(90%, 460px); }
+.md-player__note .mat-icon { width: 40px; height: 40px; }
+.md-player__note p { margin: 0; }
+.md-player__bar { z-index: 2; align-self: end; display: flex; align-items: center; gap: 2px; width: 100%; padding: var(--mat-space-5) var(--mat-space-2) var(--mat-space-2);
+  background: linear-gradient(transparent, rgba(0, 0, 0, .75)); color: #fff; transition: opacity var(--mat-dur) var(--mat-ease); }
+.md-player.is-idle .md-player__bar { opacity: 0; pointer-events: none; }
+.md-player.is-idle { cursor: none; }
+.md-player__btn { display: inline-grid; place-items: center; flex: none; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.md-player__btn:hover, .md-player__btn[aria-pressed="true"] { background: rgba(255, 255, 255, .16); }
+.md-player__btn:focus-visible, .md-player__seek:focus-visible, .md-player__volume:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.md-player__speed { width: auto; min-width: 40px; padding: 0 6px; border-radius: 20px; }
+.md-player__time { flex: none; padding: 0 var(--mat-space-2); font-size: var(--mat-fs-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.md-player__seek { flex: 1 1 auto; min-width: 60px; accent-color: #fff; cursor: pointer; }
+.md-player__volume { flex: 0 0 80px; width: 80px; accent-color: #fff; cursor: pointer; }
+.md-player:fullscreen { width: 100vw; height: 100vh; }
+@media (pointer: coarse), (max-width: 600px) {
+  .md-player__desktop, .md-player__volume { display: none; }
+  .md-player__btn { width: 44px; height: 44px; }
+  .md-player__bar { padding-bottom: max(var(--mat-space-2), env(safe-area-inset-bottom)); }
+}
 .md-viewer__nav { position: absolute; top: 50%; z-index: 2; display: grid; place-items: center; width: 52px; height: 52px; margin-top: -26px; border: 0; border-radius: 50%; background: rgba(0, 0, 0, .4); color: #fff; cursor: pointer; transition: opacity var(--mat-dur) var(--mat-ease), background var(--mat-dur) var(--mat-ease); }
 .md-viewer__nav:hover { background: rgba(255, 255, 255, .2); }
 .md-viewer__nav[hidden] { display: none; }

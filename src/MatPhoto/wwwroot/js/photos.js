@@ -6,6 +6,7 @@
    the info panel, favourites, lists, the trash. On the page of a link (/s/{token}) the same grid and viewer read from the link, without selection, favourites,
    lists and the trash, and download only when the link allows it. */
 import { t, el, icon, request, toast } from './util.js';
+import { VideoPlayer } from './video.js';
 
 const GAP = 4;
 const SIZES = { s: 120, m: 190, l: 280 };
@@ -775,7 +776,7 @@ class Viewer {
         el('div', { class: 'md-viewer__actions' },
           this.liveButton,
           button('slideshow', t('Viewer.Slideshow'), 'slideshow', { 'aria-pressed': 'false' }),
-          button('zoom', t('Viewer.Zoom'), 'zoom-in'),
+          this.zoomButton = button('zoom', t('Viewer.Zoom'), 'zoom-in'),
           // a visitor of a link marks nothing, puts nothing on a list and moves nothing; downloads only when the link allows them
           share ? null : this.favButton,
           share ? null : button('list', t('Grid.AddToList'), 'list-plus'),
@@ -817,6 +818,7 @@ class Viewer {
       this.detail = detail;
       this.describe(detail);
       if (!item) this.paint(null, detail);
+      else if (this.player && detail.type === 'video') this.player.start(detail.video, originalUrl(id));
     } catch (e) {
       if (e.status === 404) { toast(t('Viewer.Gone'), 'warning'); this.close(); }
     }
@@ -827,17 +829,16 @@ class Viewer {
     const id = this.id;
     const k = item?.k || detail?.hash;
     const isVideo = item ? !!item.v : detail?.type === 'video';
+    this.player?.destroy();
+    this.player = null;
     this.stage.replaceChildren();
     this.liveButton.hidden = !(item?.l || detail?.live);
+    this.zoomButton.hidden = isVideo;
     if (isVideo) {
-      const video = el('video', { class: 'md-viewer__video', controls: true, autoplay: true, playsinline: true, preload: 'metadata', src: originalUrl(id) });
-      if (k) video.poster = `${base}/media/${id}/preview?v=${k}`;
-      video.addEventListener('error', () => {
-        // the error of a video can come after the viewer has gone on to the next photo
-        if (this.id !== id || !video.isConnected) return;
-        this.stage.append(el('p', { class: 'md-viewer__note', text: t('Viewer.VideoUnsupported') }));
-      }, { once: true });
-      this.stage.append(video);
+      // the poster at once; the way into the browser comes with the detail (video.js)
+      this.player = new VideoPlayer({ poster: k ? `${base}/media/${id}/preview?v=${k}` : null, download: this.grid.canDownload ? originalUrl(id) + '?download=true' : null });
+      this.stage.append(this.player.node);
+      if (detail) this.player.start(detail.video, originalUrl(id));
       return;
     }
     const img = el('img', { class: 'md-viewer__img', alt: '', draggable: 'false', decoding: 'async' });
@@ -1105,6 +1106,8 @@ class Viewer {
     if (this.node.hidden) return;
     this.stopSlideshow();
     this.node.hidden = true;
+    this.player?.destroy();
+    this.player = null;
     this.stage.replaceChildren();
     document.documentElement.classList.remove('md-viewer-open');
     if (!fromHistory && location.hash.startsWith('#m')) history.back();
@@ -1113,6 +1116,7 @@ class Viewer {
 
   key(e) {
     if (e.target.closest('input, textarea, select')) return;
+    if (this.player?.key(e)) { e.preventDefault(); return; }
     if (e.key === 'Escape') { e.preventDefault(); if (this.zoom > 1) this.resetZoom(); else this.close(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); this.go(1); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); this.go(-1); }
@@ -1140,7 +1144,7 @@ class Viewer {
   swipe() {
     let start = null;
     this.stage.addEventListener('pointerdown', e => {
-      if (e.target.closest('video')) return;
+      if (e.target.closest('video, .md-player')) return;
       start = { x: e.clientX, y: e.clientY, pan: { ...this.pan }, at: Date.now() };
       this.stage.setPointerCapture(e.pointerId);
     });
@@ -1184,7 +1188,7 @@ class Viewer {
 
   async toggleZoom() {
     const img = this.stage.querySelector('img');
-    if (!img) return;
+    if (!img || this.player) return;
     if (this.zoom > 1) { this.resetZoom(); return; }
     // the original where the browser can show it (full resolution), else the preview made larger
     if (this.detail?.browserCanShow && this.detail.type === 'photo' && this.detail.canDownload) img.src = originalUrl(this.id);
@@ -1215,6 +1219,7 @@ class Viewer {
     const button = this.node.querySelector('[data-v="slideshow"]');
     button.setAttribute('aria-pressed', 'true');
     this.slideshow = setInterval(async () => {
+      if (this.player?.playing) return; // a video plays to its end first
       const next = await this.grid.neighbour(this.id, 1);
       if (!next) { this.stopSlideshow(); return; }
       history.replaceState({ viewer: next.i }, '', `#m${next.i}`);
