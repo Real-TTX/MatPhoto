@@ -94,7 +94,8 @@ public sealed class ThumbnailCache(LibrarySettings settings, StorageConnections 
         {
             var path = LocalPath(hash, kind);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var temp = path + ".part";
+            // a name of its own: two copies of one photo read at once write the same picture
+            var temp = $"{path}.{Guid.NewGuid():n}.part";
             await File.WriteAllBytesAsync(temp, data, ct);
             File.Move(temp, path, overwrite: true);
         }
