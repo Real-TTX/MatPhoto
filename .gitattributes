@@ -9,3 +9,5 @@
 *.mp4 binary
 *.avi binary
 *.wmv binary
+*.mts binary
+*.webm binary
