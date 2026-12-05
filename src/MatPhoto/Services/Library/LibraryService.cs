@@ -62,7 +62,9 @@ public sealed record MediaDetail(
     VideoPlay? Play = null);
 
 /// <summary>How a video plays (the viewer's player): its sound, its frame rate and the way into the browser.</summary>
-public sealed record VideoPlay(string? AudioCodec, float? FrameRate, PlayMode Mode, PlayState State, string? Codecs, string? Error);
+/// <paramref name="Edit"/>: <see cref="Media.VideoEdit"/>; <paramref name="Key"/>: the key of its rendition and strip (<see cref="VideoCache.KeyOf(Media)"/>).
+public sealed record VideoPlay(string? AudioCodec, float? FrameRate, PlayMode Mode, PlayState State, string? Codecs, string? Error, string? Edit = null, int Rotation = 0,
+    bool Flip = false, StripState Strip = StripState.None, string? Key = null);
 
 /// <summary>A card of Explore: an automatic album with its number of photos and the photo on its cover.</summary>
 public sealed record ExploreCard(string Scope, string Title, string? Subtitle, int Count, long? CoverId, string? CoverHash, string Icon);
@@ -202,12 +204,19 @@ public static class LibraryService
         }
 
         var rows = await query.Skip(offset).Take(limit)
-            .Select(m => new { m.Id, m.Width, m.Height, m.ContentHash, m.DevelopHash, m.Type, m.DurationMs, m.Traits, m.SortDate, m.ThumbState, m.Rating, m.Flag, m.Label })
+            .Select(m => new { m.Id, m.Width, m.Height, m.ContentHash, m.DevelopHash, m.Type, m.DurationMs, m.Traits, m.SortDate, m.ThumbState, m.Rating, m.Flag, m.Label,
+                VideoEdit = m.Type == MediaType.Video ? m.VideoEdit : null, Develop = m.Type == MediaType.Video ? m.Develop : null })
             .ToListAsync(ct);
         var ids = rows.Select(r => r.Id).ToList();
         var favorites = (await db.Favorites.Where(f => f.UserId == userId && ids.Contains(f.MediaId)).Select(f => f.MediaId).ToListAsync(ct)).ToHashSet();
-        return rows.Select(r => new GridItem(r.Id, r.Width, r.Height, r.DevelopHash ?? r.ContentHash, r.Type, r.DurationMs, (r.Traits & MediaTraits.LivePhoto) != 0,
-            favorites.Contains(r.Id), r.SortDate, r.ThumbState == ThumbState.Ready, r.Rating, r.Flag, r.Label)).ToList();
+        return rows.Select(r =>
+        {
+            // a video: the length of its range, the shape of its turn (its tile shows both)
+            var turned = r.Develop is not null && DevelopSettings.FromJson(r.Develop).Rotation % 2 == 1;
+            var length = r.VideoEdit is null ? r.DurationMs : VideoEdit.FromJson(r.VideoEdit).Length(r.DurationMs);
+            return new GridItem(r.Id, turned ? r.Height : r.Width, turned ? r.Width : r.Height, r.DevelopHash ?? r.ContentHash, r.Type, length, (r.Traits & MediaTraits.LivePhoto) != 0,
+                favorites.Contains(r.Id), r.SortDate, r.ThumbState == ThumbState.Ready, r.Rating, r.Flag, r.Label);
+        }).ToList();
     }
 
     /// <summary>The details of one photo for the viewer; null when the person may not see it.</summary>
@@ -230,7 +239,7 @@ public static class LibraryService
             m.LensModel, m.FNumber, m.ExposureTime, m.Iso, m.FocalLength, m.Latitude, m.Longitude, m.Altitude, m.City, m.Region, m.Country, m.CountryCode, m.DurationMs, m.VideoCodec,
             m.LiveVideoId, m.DevelopHash ?? m.ContentHash, m.ThumbState == ThumbState.Ready, m.AlbumId, m.Album?.Name ?? string.Empty, m.StorageId, m.Storage?.Name ?? string.Empty,
             canEdit, favorite, lists.Select(l => (l.CollectionId, l.Name)).ToList(), format?.BrowserCanShow ?? false, await Faces.PeopleService.OnPhotoAsync(db, mediaId, ct),
-            PhotoMarks.Of(m), m.DevelopHash is not null, m.Type == MediaType.Video ? new VideoPlay(m.AudioCodec, m.FrameRate, m.PlayMode, m.PlayState, m.PlayCodecs, m.PlayError) : null);
+            PhotoMarks.Of(m), m.DevelopHash is not null, m.Type == MediaType.Video ? new VideoPlay(m.AudioCodec, m.FrameRate, m.PlayMode, m.PlayState, m.PlayCodecs, m.PlayError, m.VideoEdit, DevelopSettings.FromJson(m.Develop).Rotation, DevelopSettings.FromJson(m.Develop).FlipHorizontal, m.StripState, VideoCache.KeyOf(m)) : null);
     }
 
     /// <summary>

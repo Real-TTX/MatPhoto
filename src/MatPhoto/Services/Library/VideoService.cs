@@ -178,6 +178,27 @@ public static class VideoService
             }
         }
 
+        // the edited renders a day after their last download; the timeline pictures of files no record has
+        foreach (var (key, modified) in await cache.KeysAsync(ct, CacheKind.Render))
+        {
+            if (modified < DateTime.UtcNow - KeepUsed)
+            {
+                await cache.DeleteAsync(key, ct, CacheKind.Render);
+                removed++;
+            }
+        }
+
+        var files = (await db.Media.IgnoreQueryFilters().Where(m => m.Type == MediaType.Video).Select(m => new { m.ContentHash, m.Size, m.FileModified }).Distinct()
+            .ToListAsync(ct)).Select(f => VideoCache.KeyOf(f.ContentHash, f.Size, f.FileModified)).ToHashSet(StringComparer.Ordinal);
+        foreach (var (key, modified) in await cache.KeysAsync(ct, CacheKind.Strip))
+        {
+            if (!files.Contains(key) && modified < recent)
+            {
+                await cache.DeleteAsync(key, ct, CacheKind.Strip);
+                removed++;
+            }
+        }
+
         return removed;
     }
 }

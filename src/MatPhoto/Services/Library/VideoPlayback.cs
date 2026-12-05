@@ -204,6 +204,125 @@ public static class VideoPlayback
             "-b:a", channels == 1 ? "64k" : "128k", "-af", "aresample=async=1:first_pts=0"];
     }
 
+    /// <summary>
+    /// The key of the edited render of a video (an MP4 to download, and what a link plays of a trimmed or muted video):
+    /// SHA-256 of <c>video-render-1|content|size|time|start|end|mute|rotation|flip|EncoderRevision</c> – every value that changes the file, the sound too (a muted
+    /// render is another file than one with sound), the range as it counts (<see cref="VideoEdit.Range"/>).
+    /// </summary>
+    public static string RenderKeyOf(Media media)
+    {
+        var develop = DevelopSettings.FromJson(media.Develop);
+        var edit = VideoEdit.FromJson(media.VideoEdit);
+        var (start, end) = edit.Range(media.DurationMs ?? 0);
+        var text = string.Join('|', "video-render-1", media.ContentHash, media.Size.ToString(CultureInfo.InvariantCulture),
+            DateTime.SpecifyKind(media.FileModified, DateTimeKind.Utc).Ticks.ToString(CultureInfo.InvariantCulture), start.ToString(CultureInfo.InvariantCulture),
+            end.ToString(CultureInfo.InvariantCulture), edit.Mute ? "1" : "0", (((develop.Rotation % 4) + 4) % 4).ToString(CultureInfo.InvariantCulture),
+            develop.FlipHorizontal ? "1" : "0", EncoderRevision.ToString(CultureInfo.InvariantCulture));
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+
+    /// <summary>
+    /// The arguments of the edited render: frame exact from the original (never from a rendition: one loss only) – the first frame whose time is at least the start
+    /// minus a millisecond, as long as the range –, the pixels' shape kept, turned and mirrored, H.264 of export quality (CRF 20, medium), AAC 96k mono or 160k
+    /// stereo or no sound, the timing of the frames kept, the metadata of the source (its date) along.
+    /// </summary>
+    public static List<string> RenderArguments(VideoInfo info, int startMs, int endMs, bool mute, int rotation, bool flip, string input, string output, int threads,
+        string encoder)
+    {
+        var t = threads.ToString(CultureInfo.InvariantCulture);
+        List<string> args = ["-hide_banner", "-nostdin", "-loglevel", "error", "-progress", "pipe:1", "-nostats", "-y", "-threads", t];
+        if (startMs > 0)
+        {
+            args.AddRange(["-ss", VideoPosters.Seconds(Math.Max(0, startMs - 1))]);
+        }
+
+        args.AddRange(VideoTools.InputArguments(input));
+        args.AddRange(["-t", VideoPosters.Seconds(Math.Max(1, endMs - startMs))]);
+        if (info.HasVideo)
+        {
+            args.AddRange(["-map", "0:v:0"]);
+        }
+
+        if (!mute && info.AudioCodec is not null)
+        {
+            args.AddRange(["-map", "0:a:0?"]);
+        }
+        else
+        {
+            args.Add("-an");
+        }
+
+        args.AddRange(["-map_metadata", "0", "-sn", "-dn"]);
+        if (info.HasVideo)
+        {
+            var filters = new List<string>();
+            if (info.Interlaced)
+            {
+                filters.Add("bwdif=mode=send_frame:parity=auto:deint=interlaced");
+            }
+
+            // the first frame of the range is the first of the file (at 0, as a player shows it)
+            filters.Add("setpts=PTS-STARTPTS");
+            filters.AddRange(VideoPosters.Geometry(rotation, flip));
+            filters.Add($"scale=w='min({MaxEdge},iw)':h='min({MaxEdge},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv,format=yuv420p");
+            args.AddRange(["-filter_threads", "1", "-vf", string.Join(',', filters), "-fps_mode", "vfr", "-enc_time_base:v", "1/90000", "-c:v", encoder]);
+            args.AddRange(encoder == "libx264" ? ["-preset", "medium", "-crf", "20"] : ["-b:v", Bitrate(info)]);
+            args.AddRange(["-profile:v", "high", "-threads", t, "-force_key_frames", "expr:gte(t,n_forced*2)"]);
+        }
+        else
+        {
+            args.Add("-vn");
+        }
+
+        if (!mute && info.AudioCodec is not null)
+        {
+            var channels = Math.Clamp(info.AudioChannels, 1, 2);
+            args.AddRange(["-c:a", "aac", "-ac", channels.ToString(CultureInfo.InvariantCulture), "-b:a", channels == 1 ? "96k" : "160k", "-af", "aresample=async=1:first_pts=0"]);
+        }
+
+        args.AddRange(["-movflags", "+faststart+use_metadata_tags", "-f", "mp4", output]);
+        return args;
+    }
+
+    /// <summary>
+    /// The plan of the pictures of a timeline: one every <c>Interval</c> (2 s, or more for a video of more than two minutes: at most about 60), in rows of
+    /// <see cref="StripColumns"/>, 90 pixels high.
+    /// </summary>
+    public static (int IntervalMs, int Count, int Rows) StripPlan(int durationMs)
+    {
+        var seconds = Math.Max(2, (int)Math.Ceiling(durationMs / 60000.0));
+        var count = Math.Max(1, (int)Math.Ceiling(durationMs / (seconds * 1000.0)));
+        return (seconds * 1000, count, (int)Math.Ceiling(count / (double)StripColumns));
+    }
+
+    /// <summary>The pictures of a row of a timeline strip.</summary>
+    public const int StripColumns = 10;
+
+    /// <summary>The height of a picture of a timeline strip.</summary>
+    public const int StripHeight = 90;
+
+    /// <summary>The width of a picture of the strip of a video of this display size (even, its shape kept).</summary>
+    public static int StripWidth(int width, int height) => height <= 0 || width <= 0 ? 160 : Math.Max(2, (int)Math.Round(StripHeight * (double)width / height / 2) * 2);
+
+    /// <summary>
+    /// The arguments of the strip: the frames every interval, made square and 90 pixels high, in one JPEG of 10 columns. <paramref name="keyFrames"/> decodes only
+    /// key frames (a rendition has one every 2 s, a long original is read so in time).
+    /// </summary>
+    public static List<string> StripArguments(string input, string output, int durationMs, bool keyFrames)
+    {
+        var (interval, _, rows) = StripPlan(durationMs);
+        List<string> args = ["-hide_banner", "-nostdin", "-loglevel", "error"];
+        if (keyFrames)
+        {
+            args.AddRange(["-skip_frame", "nokey"]);
+        }
+
+        args.AddRange(VideoTools.InputArguments(input));
+        args.AddRange(["-an", "-vf", $"fps=1/{interval / 1000},scale=w='trunc({StripHeight}*dar/2)*2':h={StripHeight},setsar=1,tile={StripColumns}x{rows}",
+            "-frames:v", "1", "-q:v", "4", "-y", output]);
+        return args;
+    }
+
     /// <summary>A bitrate for an encoder without a quality scale (openh264): about what libx264 gives at CRF 23 for the size.</summary>
     private static string Bitrate(VideoInfo info)
     {

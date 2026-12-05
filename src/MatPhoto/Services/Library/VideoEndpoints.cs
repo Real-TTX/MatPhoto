@@ -38,6 +38,98 @@ public static class VideoEndpoints
             var media = file is null ? null : await ShareService.MediaAsync(db, id, http.RequestAborted);
             return media is null ? Results.NotFound() : await PlayAsync(http, db, media, r == 1, "s" + token, share: true, worker, cache, tools, connections);
         }).AllowAnonymous();
+
+        // the pictures of the timeline (the seek bar shows them): kept for good under the key of the file
+        app.MapGet("/media/{id:long}/strip", async (long id, HttpContext http, AppDbContext db, CurrentUser me, VideoCache cache) =>
+        {
+            var media = await LibraryService.FindAsync(db, me.RequiredId, id, http.RequestAborted);
+            return media is null ? Results.NotFound() : await StripAsync(http, media, cache);
+        });
+
+        app.MapGet("/s/{token}/media/{id:long}/strip", async (string token, long id, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory,
+            VideoCache cache) =>
+        {
+            var view = await LibraryEndpoints.OpenShareAsync(token, http, db, settings, memory);
+            var media = view is null || await ShareService.FileAsync(db, view, id, http.RequestAborted) is null ? null : await ShareService.MediaAsync(db, id, http.RequestAborted);
+            return media is null ? Results.NotFound() : await StripAsync(http, media, cache);
+        }).AllowAnonymous();
+
+        // the edited MP4 of a link (only when it allows downloads; the person's own is /media/{id}/developed)
+        app.MapMethods("/s/{token}/media/{id:long}/developed", ["GET", "HEAD"], async (string token, long id, HttpContext http, AppDbContext db, LibrarySettings settings,
+            IMemoryCache memory, VideoWorker worker, VideoCache cache) =>
+        {
+            var view = await LibraryEndpoints.OpenShareAsync(token, http, db, settings, memory);
+            var media = view is not { AllowDownload: true } || await ShareService.FileAsync(db, view, id, http.RequestAborted) is null
+                ? null : await ShareService.MediaAsync(db, id, http.RequestAborted);
+            return media is not { Type: MediaType.Video } ? Results.NotFound() : await RenderAsync(http, media, "s" + token, download: true, share: true, worker, cache);
+        }).AllowAnonymous();
+    }
+
+    /// <summary>The timeline pictures of a video: 404 while they are not made (the player shows its bar without them).</summary>
+    private static async Task<IResult> StripAsync(HttpContext http, Media media, VideoCache cache)
+    {
+        if (media.Type != MediaType.Video || media.StripState != StripState.Ready
+            || await cache.ServeAsync(http, VideoCache.KeyOf(media), media.FileName, http.RequestAborted, CacheKind.Strip) is not { } served)
+        {
+            return Results.NotFound();
+        }
+
+        http.Response.Headers.CacheControl = http.Request.Query.ContainsKey("v") ? "private, max-age=31536000, immutable" : "private, no-cache";
+        return served;
+    }
+
+    /// <summary>
+    /// The edited render of a video as it is set now (<see cref="VideoPlayback.RenderKeyOf"/>; without an edit the whole video as an MP4): 200 with ranges –
+    /// <paramref name="download"/> as a file "… (bearbeitet).mp4", else inline (what a link plays of a trimmed or muted video) –, while it is made 202 (a GET asks the
+    /// worker, a HEAD only looks), 503 while it waits after a failure, 422 when ffmpeg failed (a link gets no words of ffmpeg).
+    /// </summary>
+    public static async Task<IResult> RenderAsync(HttpContext http, Media media, string origin, bool download, bool share, VideoWorker worker, VideoCache cache)
+    {
+        var ct = http.RequestAborted;
+        var edited = !VideoEdit.FromJson(media.VideoEdit).IsDefault || DevelopSettings.FromJson(media.Develop) is { Rotation: not 0 } or { FlipHorizontal: true };
+        var stem = Path.GetFileNameWithoutExtension(media.FileName);
+        var name = download ? (edited ? Localization.Text.T("Viewer.EditedVideoFile", stem) : stem + ".mp4") : null;
+        http.Response.Headers[PlayHeader] = "rendition";
+        if (await cache.ServeAsync(http, VideoPlayback.RenderKeyOf(media), media.FileName, ct, CacheKind.Render, name) is { } served)
+        {
+            return served;
+        }
+
+        http.Response.Headers.Remove(PlayHeader);
+        http.Response.Headers.CacheControl = "no-store";
+        if (worker.RenderFailure(media) is { } error)
+        {
+            return Failed(http, error, share, "render");
+        }
+
+        var progress = HttpMethods.IsHead(http.Request.Method) ? worker.RenderProgressOf(media) ?? new VideoProgress("queued", 0, 0) : worker.RequestRender(media, origin);
+        if (progress.Phase == "unavailable")
+        {
+            http.Response.Headers.RetryAfter = progress.RetryAfter.ToString(CultureInfo.InvariantCulture);
+            return Results.Json(new { state = "unavailable", retryAfter = progress.RetryAfter }, Json, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        http.Response.Headers.RetryAfter = "2";
+        return Results.Json(new { state = "pending", phase = progress.Phase, progress = progress.Percent, queue = progress.Queue }, Json, statusCode: StatusCodes.Status202Accepted);
+    }
+
+    /// <summary>
+    /// 422 for a video that cannot be played or rendered: <c>{ state: "failed", error }</c> (a link gets no words of ffmpeg), for the API for apps its shape of
+    /// errors, <c>{ message, field }</c>.
+    /// </summary>
+    private static IResult Failed(HttpContext http, string? error, bool share, string field)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        return http.Request.Path.StartsWithSegments("/api/apps")
+            ? Apps.AppApiEndpoints.Error(StatusCodes.Status422UnprocessableEntity, error ?? Localization.Text.T("Api.Error.VideoFailed"), field)
+            : Results.Json(new { state = "failed", error = share ? null : error }, Json, statusCode: StatusCodes.Status422UnprocessableEntity);
+    }
+
+    /// <summary>Whether a link plays the edited render of a video instead of the whole file: it is trimmed or its sound is removed (the visitor gets nothing of what was cut).</summary>
+    public static bool LinkPlaysRender(Media media)
+    {
+        var edit = VideoEdit.FromJson(media.VideoEdit);
+        return media.Type == MediaType.Video && (edit.Mute || edit.Trims(media.DurationMs ?? 0));
     }
 
     /// <summary>The answer to a request to play <paramref name="media"/> (the person or the link may see it).</summary>
@@ -53,6 +145,12 @@ public static class VideoEndpoints
         if (media.PlayMode == PlayMode.Unknown)
         {
             await worker.ProbeNowAsync(media, ct);
+        }
+
+        // a link of a trimmed or muted video plays its edited render: the visitor gets nothing of what was cut or silenced
+        if (share && tools.IsAvailable && LinkPlaysRender(media))
+        {
+            return await RenderAsync(http, media, origin, download: false, share: true, worker, cache);
         }
 
         // only the original of a video a browser may not know is ever replaced on request
@@ -81,7 +179,7 @@ public static class VideoEndpoints
                     media.FileModified, download: false);
             case PlayChoice.Failed:
                 http.Response.Headers.CacheControl = "no-store";
-                return Results.Json(new { state = "failed", error = share ? null : media.PlayError }, Json, statusCode: StatusCodes.Status422UnprocessableEntity);
+                return Failed(http, media.PlayError, share, "play");
         }
 
         // made now: a GET asks for it, a HEAD only looks

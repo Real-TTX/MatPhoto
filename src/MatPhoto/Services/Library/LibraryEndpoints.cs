@@ -30,6 +30,7 @@ public static class LibrarySetup
         services.AddSingleton<ThumbnailCache>();
         services.AddSingleton<VideoTools>();
         services.AddSingleton<VideoCache>();
+        services.AddSingleton<VideoPosters>();
         services.AddSingleton<VideoWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<VideoWorker>());
         services.AddSingleton<MediaIndexer>();
@@ -68,9 +69,16 @@ public static class LibraryEndpoints
             => Picture(id, ThumbKind.Preview, http, db, me, cache, renderer));
 
         // the photo developed in full size (a JPEG made each time; the original stays as it is)
-        app.MapGet("/media/{id:long}/developed", async (long id, HttpContext http, AppDbContext db, CurrentUser me, DevelopRenderer renderer) =>
+        app.MapMethods("/media/{id:long}/developed", ["GET", "HEAD"], async (long id, HttpContext http, AppDbContext db, CurrentUser me, DevelopRenderer renderer, VideoWorker worker,
+            VideoCache videos) =>
         {
             var media = await LibraryService.FindAsync(db, me.RequiredId, id, http.RequestAborted);
+            if (media is { Type: MediaType.Video })
+            {
+                // a video: its edited render (or the whole video as an MP4), made by the worker
+                return await VideoEndpoints.RenderAsync(http, media, "u" + me.RequiredId, download: true, share: false, worker, videos);
+            }
+
             var data = media?.DevelopHash is null ? null : await renderer.FullAsync(media, http.RequestAborted);
             if (data is null)
             {
@@ -159,6 +167,12 @@ public static class LibraryEndpoints
                 return Results.NotFound();
             }
 
+            // a trimmed or muted video: a link never gives its whole file (what was cut or silenced), only the edited render it plays
+            if (file.Type == MediaType.Video && await ShareService.MediaAsync(db, id, http.RequestAborted) is { } video && VideoEndpoints.LinkPlaysRender(video))
+            {
+                return Results.NotFound();
+            }
+
             return await OriginalAsync(http, connections, file.Storage, file.Path, file.FileName, file.MimeType, file.Size, file.Modified, download == true);
         });
 
@@ -236,6 +250,24 @@ public static class LibraryEndpoints
         // the keywords there are (the field of the viewer suggests them)
         live.MapGet("/keywords", async (string? q, AppDbContext db, CurrentUser me, CancellationToken ct) =>
             Results.Json(new { keywords = await LibraryService.KeywordsAsync(db, me.RequiredId, q, ct) }, Json));
+
+        // what is set on a video (the edit mode of the viewer): the change of the API, the detail after it
+        live.MapPost("/media/{id:long}/video", async (long id, JsonElement body, AppDbContext db, CurrentUser me, StorageConnections connections, VideoTools tools, CancellationToken ct) =>
+        {
+            var change = await MarkService.SetVideoAsync(db, connections, me.RequiredId, id, null, body, ct);
+            if (change.Status == ChangeStatus.NotFound)
+            {
+                return Results.NotFound();
+            }
+
+            if (!change.Ok)
+            {
+                return Results.Json(new { error = change.Message, field = change.Field }, Json, statusCode: StatusCodes.Status422UnprocessableEntity);
+            }
+
+            var d = await LibraryService.DetailAsync(db, me.RequiredId, id, ct);
+            return d is null ? Results.NotFound() : Results.Json(Describe(d, null, tools.IsAvailable), Json);
+        });
 
         live.MapGet("/media/{id:long}", async (long id, AppDbContext db, CurrentUser me, VideoTools tools, CancellationToken ct) =>
         {
@@ -886,24 +918,67 @@ public static class LibraryEndpoints
             }),
             title = date.ToString("D", culture),
             rows,
-            video = d.Play is { } play ? new
+            video = d.Play is { } play ? VideoJson(d, play, share, videoTools) : null,
+        };
+    }
+
+    /// <summary>
+    /// The video of the viewer: its facts, what is set on it (the player applies the range, the turn and the sound; a link of a trimmed or muted video plays the
+    /// edited render instead – with nothing more to apply), how it plays, the pictures of its timeline, whether the person may edit it and what can be downloaded.
+    /// </summary>
+    private static object VideoJson(MediaDetail d, VideoPlay play, SharedView? share, bool videoTools)
+    {
+        var id = d.Id.ToString(CultureInfo.InvariantCulture);
+        var prefix = share is null ? string.Empty : "/s/" + share.Token;
+        var edit = VideoEdit.FromJson(play.Edit);
+        var duration = d.DurationMs ?? 0;
+        var rendered = share is not null && videoTools && (edit.Mute || edit.Trims(duration));
+        var shown = rendered ? VideoEdit.Empty : edit;
+        var (start, end) = edit.Range(duration);
+        var (interval, count, _) = VideoPlayback.StripPlan(rendered ? end - start : duration);
+        var edited = !edit.IsDefault || play.Rotation != 0 || play.Flip;
+        return new
+        {
+            durationMs = rendered ? end - start : d.DurationMs,
+            trimmedMs = edit.Length(d.DurationMs),
+            width = d.Width,
+            height = d.Height,
+            frameRate = play.FrameRate,
+            videoCodec = d.VideoCodec,
+            audioCodec = play.AudioCodec,
+            edit = new
             {
-                durationMs = d.DurationMs,
-                width = d.Width,
-                height = d.Height,
-                frameRate = play.FrameRate,
-                videoCodec = d.VideoCodec,
-                audioCodec = play.AudioCodec,
-                play = new
-                {
-                    state = !videoTools ? "direct" : PlayStateName(play),
-                    url = (share is null ? string.Empty : "/s/" + share.Token) + $"/media/{d.Id.ToString(CultureInfo.InvariantCulture)}/play",
-                    mime = !videoTools ? d.MimeType : d.MimeType == "video/webm" && play.Mode == PlayMode.Browser ? "video/webm" : "video/mp4",
-                    codecs = play.Mode == PlayMode.Browser ? play.Codecs : null,
-                    // a link gets no words of ffmpeg
-                    error = share is null && (play.State == PlayState.Failed || play.Mode == PlayMode.None) ? play.Error : null,
-                },
+                trimStartMs = shown.TrimStartMs,
+                trimEndMs = shown.TrimEndMs,
+                posterTimeMs = shown.PosterTimeMs,
+                mute = shown.Mute,
+                rotation = rendered ? 0 : play.Rotation,
+                flipHorizontal = !rendered && play.Flip,
+            },
+            edited,
+            play = new
+            {
+                state = !videoTools ? "direct" : rendered ? "pending" : PlayStateName(play),
+                url = $"{prefix}/media/{id}/play",
+                mime = !videoTools ? d.MimeType : d.MimeType == "video/webm" && play.Mode == PlayMode.Browser && !rendered ? "video/webm" : "video/mp4",
+                codecs = play.Mode == PlayMode.Browser && !rendered ? play.Codecs : null,
+                // a link gets no words of ffmpeg
+                error = share is null && (play.State == PlayState.Failed || play.Mode == PlayMode.None) ? play.Error : null,
+            },
+            strip = play.Strip == StripState.Ready && !rendered && play.Key is { } key ? new
+            {
+                url = $"{prefix}/media/{id}/strip?v={key[..12]}",
+                count,
+                columns = VideoPlayback.StripColumns,
+                width = VideoPlayback.StripWidth(d.Width, d.Height),
+                height = VideoPlayback.StripHeight,
+                intervalMs = interval,
             } : null,
+            canEdit = share is null && d.CanEdit && (d.Traits & MediaTraits.LiveVideo) == 0 && videoTools,
+            // the downloads of the menu: the edited MP4 ("Bearbeitet (MP4)") or the whole video as one ("Als MP4" for a video no browser plays as it is)
+            developed = share is null || share.AllowDownload ? $"{prefix}/media/{id}/developed" : null,
+            convertible = play.Mode is PlayMode.Remux or PlayMode.Transcode,
+            linkRenders = edit.Mute || edit.Trims(duration),
         };
     }
 
@@ -923,9 +998,11 @@ public static class LibraryEndpoints
     private static string? VideoLine(MediaDetail d, bool videoTools)
     {
         var parts = new List<string>();
+        static string Clock(int ms) => TimeSpan.FromMilliseconds(ms).ToString(ms >= 3_600_000 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.CurrentUICulture);
         if (d.DurationMs is { } ms)
         {
-            parts.Add(TimeSpan.FromMilliseconds(ms).ToString(ms >= 3_600_000 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.CurrentUICulture));
+            var length = VideoEdit.FromJson(d.Play?.Edit).Length(ms) ?? ms;
+            parts.Add(length < ms ? Text.T("Viewer.Trimmed", Clock(length), Clock(ms)) : Clock(ms));
         }
 
         if (d.VideoCodec is { } video)

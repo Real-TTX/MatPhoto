@@ -10,7 +10,7 @@ namespace MatPhoto.Services.Library;
 /// asked for (or right after an app changed the development) and kept in the cache under the key of the development, so the photo as it was stays there too. A
 /// developed download is made in full size each time. Two requests for the same photo wait for one rendering.
 /// </summary>
-public sealed class DevelopRenderer(ThumbnailCache cache, StorageConnections connections, LibrarySettings settings, ILogger<DevelopRenderer> log)
+public sealed class DevelopRenderer(ThumbnailCache cache, StorageConnections connections, LibrarySettings settings, ILogger<DevelopRenderer> log, VideoPosters? posters = null)
 {
     private readonly ConcurrentDictionary<string, Lazy<Task<bool>>> _running = new(StringComparer.Ordinal);
 
@@ -34,6 +34,12 @@ public sealed class DevelopRenderer(ThumbnailCache cache, StorageConnections con
     /// <summary>Makes the developed tile and preview of a photo unless they are in the cache. False when it cannot (no development, not a photo, the file is unreadable).</summary>
     public async Task<bool> EnsureAsync(Media media, CancellationToken ct)
     {
+        if (media.Type == MediaType.Video)
+        {
+            // the cover picture of an edited video: ffmpeg, never the photo pipeline (which would read the whole video into memory)
+            return posters is not null && await posters.EnsureAsync(media, ct);
+        }
+
         if (media.DevelopHash is not { } key || media.Type != MediaType.Photo || media.Storage is null)
         {
             return false;

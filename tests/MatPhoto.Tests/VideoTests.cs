@@ -253,7 +253,7 @@ public sealed class VideoTests
     [FfmpegFact]
     public async Task The_facts_of_the_fixtures_decide_their_way()
     {
-        var h263 = await ProbeAsync(VideoFixtures.Path("h263-amr-2s.3gp"));
+        var h263 = await ProbeAsync(VideoFixtures.Path("h263-amr.3gp"));
         Assert.Equal(("h263", "amr_nb", 176, 144), (h263.Codec, h263.AudioCodec, h263.Width, h263.Height));
         Assert.Equal(PlayMode.Transcode, VideoPlayback.Decide(h263, "CLIP0001.3GP").Mode);
 
@@ -265,13 +265,13 @@ public sealed class VideoTests
         Assert.Equal(PlayMode.Direct, VideoPlayback.Decide(mov, "MVI_0001.MOV").Mode);
         Assert.StartsWith("avc1.6400", VideoPlayback.Decide(mov, "MVI_0001.MOV").Codecs);
         Assert.Equal(PlayMode.Transcode, VideoPlayback.Decide(await ProbeAsync(VideoFixtures.Path("mjpeg-pcm.avi")), "MOV0001.AVI").Mode);
-        Assert.Equal(PlayMode.Transcode, VideoPlayback.Decide(await ProbeAsync(VideoFixtures.Path("wmv2-start.wmv")), "clip.wmv").Mode);
+        Assert.Equal(PlayMode.Transcode, VideoPlayback.Decide(await ProbeAsync(VideoFixtures.Path("wmv2-wma2.wmv")), "clip.wmv").Mode);
     }
 
     [FfmpegFact]
     public async Task The_rendition_of_a_3GP_is_H264_with_AAC_its_index_first_a_key_frame_every_two_seconds_and_its_timing_kept()
     {
-        var (file, source) = await RenditionAsync("h263-amr-2s.3gp");
+        var (file, source) = await RenditionAsync("h263-amr.3gp");
         try
         {
             var made = await ProbeAsync(file);
@@ -286,7 +286,7 @@ public sealed class VideoTests
             Assert.True(VideoWorker.IndexFirst(file));
             var frames = await FrameTimesAsync(file);
             Assert.Equal(0, frames[0], 3);
-            Assert.Equal((await FrameTimesAsync(VideoFixtures.Path("h263-amr-2s.3gp"))).Length, frames.Length);
+            Assert.Equal((await FrameTimesAsync(VideoFixtures.Path("h263-amr.3gp"))).Length, frames.Length);
             var keys = await FrameTimesAsync(file, keys: true);
             Assert.Equal(0, keys[0], 3);
             var marks = keys.Append(frames[^1]).ToArray();
@@ -315,7 +315,7 @@ public sealed class VideoTests
         }
 
         // the video of this WMV starts at 0.046 s: so does the rendition's
-        var (wmv, _) = await RenditionAsync("wmv2-start.wmv");
+        var (wmv, _) = await RenditionAsync("wmv2-wma2.wmv");
         try
         {
             Assert.Equal(0.046, (await FrameTimesAsync(wmv))[0], 3);
@@ -326,10 +326,10 @@ public sealed class VideoTests
         }
 
         // a phone's frame rate changes: every frame keeps its time (none doubled to an even rate)
-        var (vfr, _) = await RenditionAsync("mpeg4-vfr.mp4");
+        var (vfr, _) = await RenditionAsync("h264-vfr.mp4");
         try
         {
-            var want = await FrameTimesAsync(VideoFixtures.Path("mpeg4-vfr.mp4"));
+            var want = await FrameTimesAsync(VideoFixtures.Path("h264-vfr.mp4"));
             var got = await FrameTimesAsync(vfr);
             Assert.Equal(want.Length, got.Length);
             Assert.All(want.Zip(got), pair => Assert.Equal(pair.First, pair.Second, 3));
@@ -347,7 +347,7 @@ public sealed class VideoTests
         try
         {
             var made = await ProbeAsync(avi);
-            Assert.Equal(("h264", "yuv420p", "aac", 320, 240), (made.Codec, made.PixelFormat, made.AudioCodec, made.Width, made.Height));
+            Assert.Equal(("h264", "yuv420p", "aac", 320, 180), (made.Codec, made.PixelFormat, made.AudioCodec, made.Width, made.Height));
         }
         finally
         {
@@ -402,6 +402,100 @@ public sealed class VideoTests
         var frame = await VideoFixtures.Tools.FrameAsync(file, info.DurationMs, CancellationToken.None, info);
         using var image = new ImageMagick.MagickImage(frame!);
         Assert.Equal((192u, 144u), (image.Width, image.Height));
+    }
+
+    [FfmpegFact]
+    public async Task The_shared_fixtures_of_ThixPhoto_give_the_same_facts_and_ways()
+    {
+        // the file's own turn: shown upright, its sides swapped (ffprobe's display matrix: −90 is a quarter clockwise)
+        var turned = await ProbeAsync(VideoFixtures.Path("h264-rot90.mp4"));
+        Assert.Equal((180, 320, 90), (turned.Width, turned.Height, turned.Rotation));
+        Assert.Equal((180, 320), ((await ProbeAsync(VideoFixtures.Path("h264-rot-90.mp4"))).Width, (await ProbeAsync(VideoFixtures.Path("h264-rot-90.mp4"))).Height));
+        Assert.Equal((320, 180), ((await ProbeAsync(VideoFixtures.Path("h264-rot180.mp4"))).Width, (await ProbeAsync(VideoFixtures.Path("h264-rot180.mp4"))).Height));
+        Assert.Equal(PlayMode.Direct, VideoPlayback.Decide(turned, "rot90.mp4").Mode);
+        Assert.Equal(PlayMode.Direct, VideoPlayback.Decide(await ProbeAsync(VideoFixtures.Path("h264-noaudio.mp4")), "a.mp4").Mode);
+        Assert.Equal(PlayMode.Transcode, VideoPlayback.Decide(await ProbeAsync(VideoFixtures.Path("h264-interlaced.mts")), "a.mts").Mode);
+        Assert.Equal(PlayMode.Transcode, VideoPlayback.Decide(await ProbeAsync(VideoFixtures.Path("amr-audio-only.3gp")), "a.3gp").Mode);
+        Assert.Equal(PlayMode.Browser, VideoPlayback.Decide(await ProbeAsync(VideoFixtures.Path("vp8-opus-noduration.webm")), "a.webm").Mode);
+        Assert.Equal(PlayMode.None, VideoPlayback.Decide(await VideoFixtures.Tools.InfoAsync(VideoFixtures.Path("truncated.mov"), CancellationToken.None), "a.mov").Mode);
+        Assert.Null(await VideoFixtures.Tools.InfoAsync(VideoFixtures.Path("empty.mp4"), CancellationToken.None));
+    }
+
+    [FfmpegFact]
+    public async Task The_cover_picture_is_the_frame_at_its_time_turned_and_one_behind_the_end_is_the_last()
+    {
+        var input = VideoFixtures.Path("h263v1-sar1211.3gp");
+        var info = await ProbeAsync(input);
+        async Task<ImageMagick.MagickImage> PosterAsync(int ms, int rotation)
+        {
+            var output = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"matphoto-poster-{Guid.NewGuid():n}.jpg");
+            var run = await VideoFixtures.Tools.RunAsync("ffmpeg", VideoPosters.Arguments(input, output, ms, VideoPosters.Filter(info, rotation, false)), CancellationToken.None);
+            Assert.True(run.Code == 0 && File.Exists(output), run.LastError);
+            var image = new ImageMagick.MagickImage(output);
+            File.Delete(output);
+            return image;
+        }
+
+        using var first = await PosterAsync(0, 0);
+        using var later = await PosterAsync(1200, 0);
+        Assert.Equal((192u, 144u), (first.Width, first.Height));
+        Assert.True(first.Compare(later, ImageMagick.ErrorMetric.RootMeanSquared) > 0.01, "the picture at 1.2 s is another one");
+        using var turnedPoster = await PosterAsync(1200, 1);
+        Assert.Equal((144u, 192u), (turnedPoster.Width, turnedPoster.Height));
+
+        // behind the last frame ffmpeg gives nothing: the last frame then
+        var output = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"matphoto-poster-{Guid.NewGuid():n}.jpg");
+        var behind = await VideoFixtures.Tools.RunAsync("ffmpeg", VideoPosters.Arguments(input, output, 5000, null), CancellationToken.None);
+        Assert.False(behind.Code == 0 && File.Exists(output) && new FileInfo(output).Length > 0);
+        File.Delete(output);
+    }
+
+    [FfmpegFact]
+    public async Task The_edited_render_is_frame_exact_turned_and_silent_when_muted()
+    {
+        var input = VideoFixtures.Path("h264-aac.mov");
+        var info = await ProbeAsync(input);
+        var output = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"matphoto-render-{Guid.NewGuid():n}.part");
+        try
+        {
+            var run = await VideoFixtures.Tools.RunAsync("ffmpeg", VideoPlayback.RenderArguments(info, 500, 1500, mute: true, rotation: 1, flip: false, input, output, 0,
+                VideoFixtures.Tools.Encoder!), CancellationToken.None, TimeSpan.FromMinutes(2));
+            Assert.True(run.Code == 0, run.LastError);
+            var made = await ProbeAsync(output);
+            Assert.Equal(("h264", (string?)null, 180, 320), (made.Codec, made.AudioCodec, made.Width, made.Height));
+            Assert.InRange(made.DurationMs!.Value, 1000 - 40, 1000 + 40);
+            var frames = await FrameTimesAsync(output);
+            Assert.Equal(25, frames.Length);
+            Assert.Equal(0, frames[0], 3);
+            Assert.True(VideoWorker.IndexFirst(output));
+
+            run = await VideoFixtures.Tools.RunAsync("ffmpeg", VideoPlayback.RenderArguments(info, 0, 3000, mute: false, rotation: 0, flip: false, input, output, 0,
+                VideoFixtures.Tools.Encoder!), CancellationToken.None, TimeSpan.FromMinutes(2));
+            Assert.True(run.Code == 0, run.LastError);
+            Assert.Equal("aac", (await ProbeAsync(output)).AudioCodec);
+        }
+        finally
+        {
+            File.Delete(output);
+        }
+    }
+
+    [FfmpegFact]
+    public async Task The_pictures_of_the_timeline_are_ten_in_a_row_ninety_high_and_square()
+    {
+        var output = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"matphoto-strip-{Guid.NewGuid():n}.jpg");
+        try
+        {
+            var run = await VideoFixtures.Tools.RunAsync("ffmpeg", VideoPlayback.StripArguments(VideoFixtures.Path("h263v1-sar1211.3gp"), output, 2000, keyFrames: false),
+                CancellationToken.None);
+            Assert.True(run.Code == 0, run.LastError);
+            using var strip = new ImageMagick.MagickImage(output);
+            Assert.Equal(((uint)(VideoPlayback.StripColumns * VideoPlayback.StripWidth(192, 144)), (uint)VideoPlayback.StripHeight), (strip.Width, strip.Height));
+        }
+        finally
+        {
+            File.Delete(output);
+        }
     }
 
     /// <summary>The check of a rendition, as the worker makes it.</summary>
