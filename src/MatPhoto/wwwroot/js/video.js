@@ -193,9 +193,11 @@ export class VideoPlayer {
     return this.video.canPlayType(type) !== '';
   }
 
+  /** Plays what came: the original (rendition false) or a rendition; an error of either goes to failed(). */
   load(url, rendition) {
     if (!this.alive) return;
     this.rendition = rendition;
+    this.source = url;
     this.wait.hidden = true;
     this.video.src = url;
     this.video.hidden = false;
@@ -204,39 +206,70 @@ export class VideoPlayer {
     this.video.addEventListener('loadeddata', () => { this.poster.hidden = true; }, { once: true });
   }
 
-  /** The original did not play here: the rendition; a rendition that does not play: the end. */
+  /**
+   * The original did not play here: the rendition (?r=1). A rendition that does not play is asked for once more – it may have been taken out of the full cache
+   * since the detail said it was there –, then it is the end.
+   */
   failed() {
     if (!this.alive || !this.video.getAttribute('src')) return;
+    const source = this.source;
+    this.video.removeAttribute('src');
+    this.video.load();
     if (!this.rendition && this.url) {
-      this.video.removeAttribute('src');
-      this.video.load();
+      this.originalFailed = true;
       this.prepare(this.url + '?r=1');
+    } else if (this.url && !this.askedAgain) {
+      this.askedAgain = true;
+      this.prepare(source);
     } else {
       this.fail();
     }
   }
 
-  /** Asks for the rendition and shows how far it is until it is there. */
+  /**
+   * Asks for the rendition and shows how far it is until it is there (a range of one byte: 202 says how far, 206 that it is there and the header which one
+   * came). It asks as often as the server says (Retry-After), more seldom while nothing moves, and gives up after a quarter of an hour; a storage that does not
+   * answer just now (503) is said at once.
+   */
   async prepare(url) {
     if (!this.alive) return;
-    this.video.hidden = true;
-    this.bar.hidden = true;
-    this.poster.hidden = !this.poster.getAttribute('src');
-    this.wait.hidden = false;
-    this.progress({ phase: 'queued', progress: 0, queue: 0 });
+    clearTimeout(this.timer);
+    if (!this.waiting) {
+      this.waiting = { since: Date.now(), delay: 1000, last: '' };
+      this.video.hidden = true;
+      this.bar.hidden = true;
+      this.poster.hidden = !this.poster.getAttribute('src');
+      this.wait.hidden = false;
+      this.progress({ phase: 'queued', progress: 0, queue: 0 });
+    }
+    const again = (ms) => {
+      if (Date.now() - this.waiting.since > 15 * 60 * 1000) { this.stop(t('Viewer.VideoTakesLong')); return; }
+      this.timer = setTimeout(() => this.prepare(url), ms);
+    };
     let response;
     try {
       response = await fetch(url, { headers: { Range: 'bytes=0-0' }, credentials: 'same-origin', cache: 'no-store' });
     } catch {
-      this.timer = setTimeout(() => this.prepare(url), 3000);
+      if (this.alive) again(this.waiting.delay = Math.min(10000, this.waiting.delay * 2));
       return;
     }
     if (!this.alive) return;
+    const after = Math.max(1, Number(response.headers.get('Retry-After')) || 1) * 1000;
     if (response.status === 202) {
-      this.progress(await response.json().catch(() => ({})));
-      this.timer = setTimeout(() => this.prepare(url), 1000);
+      const state = await response.json().catch(() => ({}));
+      this.progress(state);
+      const now = `${state.phase}/${state.progress}/${state.queue}`;
+      this.waiting.delay = now === this.waiting.last ? Math.min(10000, this.waiting.delay * 1.5) : after;
+      this.waiting.last = now;
+      again(Math.max(after, this.waiting.delay));
+    } else if (response.status === 503) {
+      this.stop(t('Viewer.VideoUnreachable'));
     } else if (response.ok) {
-      this.load(url, true);
+      this.waiting = null;
+      const original = response.headers.get('X-MatPhoto-Play') === 'original';
+      // a video of before may turn out to be one the browser plays as it is; the original that did not play here comes back only as the end
+      if (original && this.originalFailed) this.fail();
+      else this.load(url, !original);
     } else {
       this.fail();
     }
@@ -250,13 +283,20 @@ export class VideoPlayer {
     this.wait.querySelector('.md-player__wait-more').textContent = more;
   }
 
-  fail() {
+  /** It cannot be played: what happened, and the download when there is one. */
+  fail(text) {
+    this.stop(text || (this.url ? t('Viewer.VideoFailed') : t('Viewer.VideoUnsupported')));
+  }
+
+  stop(text) {
     if (!this.alive) return;
+    clearTimeout(this.timer);
+    this.waiting = null;
     this.wait.hidden = true;
     this.video.hidden = true;
     this.bar.hidden = true;
     this.poster.hidden = !this.poster.getAttribute('src');
-    this.note.replaceChildren(icon('video'), el('p', { text: this.url ? t('Viewer.VideoFailed') : t('Viewer.VideoUnsupported') }),
+    this.note.replaceChildren(icon('video'), el('p', { text }),
       this.download ? el('a', { class: 'mat-btn mat-btn--secondary', href: this.download, download: '' }, icon('download'), el('span', { text: t('Viewer.Download') })) : null);
     this.note.hidden = false;
   }
