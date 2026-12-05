@@ -29,6 +29,17 @@ public sealed class VideoEditTests
         { "86400", 86_400_000 },
         { "86400.001", null },
         { "99999999999999999999", null },
+        { "79228162514264337593543950335", null },
+        { "99999.999999999", null },
+        { "00001.5", 1500 },
+        { "000001", null },
+        { "123456", null },
+        { "1.000000001", 1000 },
+        { "1.0000000001", null },
+        { "0.0005", 1 },
+        { "00000.000000000", 0 },
+        { "1" + new string('0', 100), null },
+        { "1." + new string('5', 10_000), null },
         { "+1", null },
         { "-1", null },
         { "-0", null },
@@ -157,6 +168,47 @@ public sealed class VideoEditTests
     }
 
     [Fact]
+    public void An_end_counts_as_a_trim_of_a_video_whose_length_is_not_known()
+    {
+        Assert.True(new VideoEdit { TrimEndMs = 3000 }.Trims(0));
+        Assert.True(new VideoEdit { TrimStartMs = 500 }.Trims(0));
+        Assert.False(new VideoEdit { Mute = true }.Trims(0));
+        Assert.False(new VideoEdit { TrimEndMs = 6000 }.Trims(6000));
+        Assert.True(new VideoEdit { TrimEndMs = 5000 }.Trims(6000));
+    }
+
+    [Fact]
+    public void A_sidecar_with_a_time_too_long_for_any_number_is_read_without_it()
+    {
+        var text = XmpSidecar.Write(null, PhotoMarks.Empty with { Rating = 4 }, DevelopSettings.Default, null, new VideoEdit { TrimStartMs = 1000 })
+            .Replace("thixphoto:TrimStart=\"1\"", "thixphoto:TrimStart=\"79228162514264337593543950335\" thixphoto:TrimEnd=\"99999.9999999995\"", StringComparison.Ordinal);
+        var read = XmpSidecar.Read(text)!;
+        Assert.Equal((4, VideoEdit.Empty), (read.Marks.Rating, read.Video));
+    }
+
+    [Fact]
+    public async Task A_file_of_the_cache_held_a_moment_is_put_in_its_place_all_the_same()
+    {
+        var folder = Directory.CreateTempSubdirectory("matphoto-move-").FullName;
+        try
+        {
+            var target = Path.Combine(folder, "a.jpg");
+            var source = Path.Combine(folder, "a.jpg.part");
+            await File.WriteAllTextAsync(target, "old");
+            await File.WriteAllTextAsync(source, "new");
+            var held = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read);
+            _ = Task.Delay(300).ContinueWith(_ => held.Dispose(), TaskScheduler.Default);
+            await ThumbnailCache.MoveIntoAsync(source, target);
+            Assert.Equal("new", await File.ReadAllTextAsync(target));
+            Assert.False(File.Exists(source));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void The_key_of_the_tile_follows_the_turn_the_mirror_and_the_cover_picture_never_the_sound()
     {
         var hash = new string('c', 64);
@@ -267,6 +319,9 @@ public sealed class VideoEditTests
         Assert.Equal((2000, 3, 1), VideoPlayback.StripPlan(6000));
         Assert.Equal((3000, 60, 6), VideoPlayback.StripPlan(180_000));
         Assert.Equal(120, VideoPlayback.StripWidth(192, 144));
+
+        // as ffmpeg rounds the width of a tile: down to an even number (16:9 at 90 high is 160, 1.42:1 is 127.8 -> 126, never 128; 9:16 is 50.6 -> 50)
+        Assert.Equal((160, 126, 50, 2), (VideoPlayback.StripWidth(1920, 1080), VideoPlayback.StripWidth(142, 100), VideoPlayback.StripWidth(1080, 1920), VideoPlayback.StripWidth(1, 1000)));
         Assert.Contains("fps=1/2,scale=w='trunc(90*dar/2)*2':h=90,setsar=1,tile=10x1", string.Join(' ', VideoPlayback.StripArguments("in", "out.jpg", 6000, keyFrames: true)));
         Assert.StartsWith("-hide_banner -nostdin -loglevel error -skip_frame nokey", string.Join(' ', VideoPlayback.StripArguments("in", "out.jpg", 6000, keyFrames: true)));
     }

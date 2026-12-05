@@ -51,7 +51,10 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
     private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (int Tries, DateTime Until)> _retry = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<long, (int Tries, DateTime Until)> _storageRetry = new();
-    private readonly ConcurrentDictionary<string, string> _renderFailed = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (string Error, int Tries, DateTime Until)> _renderFailed = new(StringComparer.Ordinal);
+
+    /// <summary>The strips the background lane leaves (no rendition in the data volume, no local file: they come with a conversion), until the next start.</summary>
+    private readonly ConcurrentDictionary<string, byte> _stripLater = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _signal = new(0);
     private readonly SemaphoreSlim _wake = new(0);
     private Job? _running;
@@ -101,6 +104,7 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
     public void ForgetWaits()
     {
         _retry.Clear();
+        _renderFailed.Clear();
         _storageRetry.Clear();
         Wake();
     }
@@ -116,8 +120,12 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
     /// </summary>
     public VideoProgress RequestRender(Media media, string origin) => Enqueue(media, VideoPlayback.RenderKeyOf(media), CacheKind.Render, forced: false, origin);
 
-    /// <summary>Why the render of the edit a video has now failed (ffmpeg's last line); null when it did not.</summary>
-    public string? RenderFailure(Media media) => _renderFailed.TryGetValue(VideoPlayback.RenderKeyOf(media), out var error) ? error : null;
+    /// <summary>
+    /// Why the render of the edit a video has now failed (ffmpeg's last line); null when it did not, or when it is tried again: 5, 15, 60 minutes after a failure
+    /// (and after the administration's retry, <see cref="ForgetWaits"/>).
+    /// </summary>
+    public string? RenderFailure(Media media)
+        => _renderFailed.TryGetValue(VideoPlayback.RenderKeyOf(media), out var failed) && failed.Until > DateTime.UtcNow ? failed.Error : null;
 
     /// <summary>How far the render of the edit a video has now is; null when none is waiting or running.</summary>
     public VideoProgress? RenderProgressOf(Media media)
@@ -349,9 +357,12 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
             return conversion;
         }
 
-        // then the pictures of the timelines (small), from the rendition or the original that plays
+        // then the pictures of the timelines (small), from a rendition in the data volume or an original on a local storage – never a remote file copied whole
+        // only for them (after the migration every video of a NAS would be copied once)
+        var renditionsHere = await cache.IsLocalAsync(ct);
         return await PickAsync(videos.Where(m => m.StripState == StripState.None && m.DurationMs > 0 && m.PlayMode != PlayMode.Unknown && m.PlayMode != PlayMode.None
-            && (m.PlayState == PlayState.Ready || m.PlayMode == PlayMode.Direct || m.PlayMode == PlayMode.Browser)), _ => true, convert: false, ct, CacheKind.Strip);
+            && ((renditionsHere && m.PlayState == PlayState.Ready) || (m.Storage!.Kind == StorageKind.Local
+                && (m.PlayState == PlayState.Ready || m.PlayMode == PlayMode.Direct || m.PlayMode == PlayMode.Browser)))), _ => true, convert: false, ct, CacheKind.Strip);
     }
 
     /// <summary>The newest record of <paramref name="query"/> that waits for nothing and whose size <paramref name="fits"/>, made a running job.</summary>
@@ -371,7 +382,7 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
                 foreach (var row in rows)
                 {
                     var key = (kind == CacheKind.Strip ? "s:" : string.Empty) + VideoCache.KeyOf(row.ContentHash, row.Size, row.FileModified);
-                    if (_jobs.ContainsKey(key) || WaitsUntil(key, row.StorageId) is not null || !fits(row.Size))
+                    if (_jobs.ContainsKey(key) || WaitsUntil(key, row.StorageId) is not null || !fits(row.Size) || _stripLater.ContainsKey(key))
                     {
                         continue;
                     }
@@ -573,7 +584,11 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
             }
 
             var bytes = new FileInfo(output!).Length;
-            await cache.StoreAsync(job.Key, output!, ct);
+            if (!await StoreAsync(job.Key, output!, CacheKind.Play, ct))
+            {
+                return;
+            }
+
             output = null;
 
             // somebody plays it: it counts as played now (else a full cache would take it out first, as one made in the background and never played)
@@ -584,10 +599,12 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
             _storageRetry.TryRemove(job.StorageId, out _);
             log.LogInformation("Video {Path} prepared for the browser ({Mode}, {Bytes} bytes).", media.Path, mode, bytes);
 
-            // the pictures of its timeline from the rendition just made (key frames: one every 2 s)
-            if (media.StripState == StripState.None && media.DurationMs > 0 && await cache.LocalFileAsync(job.Key, CacheKind.Play, ct) is { } made)
+            // the pictures of its timeline from the rendition just made (key frames: one every 2 s), else from the file read for it (a copy of a remote one is
+            // there now: never copied again only for them)
+            if (media.StripState == StripState.None && media.DurationMs > 0)
             {
-                await MakeStripAsync(db, media, made, keyFrames: true, background, ct);
+                var made = await cache.LocalFileAsync(job.Key, CacheKind.Play, ct);
+                await MakeStripAsync(db, media, made ?? input, keyFrames: made is not null || media.DurationMs > 5 * 60 * 1000, background, ct);
             }
 
             // only for somebody who plays it the cache makes room (never the background for itself: it would make and take out in a circle)
@@ -662,7 +679,7 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
 
     /// <summary>
     /// Makes the edited render of a video (<see cref="VideoPlayback.RenderArguments"/>, from the original) into the cache under its key; ffmpeg failing is noted
-    /// (<see cref="RenderFailure"/>) until the edit or the file changes or the worker starts again.
+    /// (<see cref="RenderFailure"/>) for 5, 15, 60 minutes (<see cref="RenderFailed"/>), ffmpeg running out of its time waits like any job (<see cref="Wait"/>).
     /// </summary>
     private async Task RenderAsync(AppDbContext db, Media media, Job job, bool background, CancellationToken ct)
     {
@@ -673,7 +690,7 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
 
         if (tools.Encoder is null)
         {
-            _renderFailed[job.Key] = "This ffmpeg has no H.264 encoder (libx264).";
+            RenderFailed(job.Key, "This ffmpeg has no H.264 encoder (libx264).");
             return;
         }
 
@@ -687,7 +704,7 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
             var info = await tools.InfoAsync(input, ct);
             if (info is null)
             {
-                _renderFailed[job.Key] = "ffprobe could not read the file.";
+                RenderFailed(job.Key, "ffprobe could not read the file.");
                 return;
             }
 
@@ -707,19 +724,24 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
             var problem = run.Code != 0 ? run.LastError ?? $"ffmpeg ended with {run.Code}." : await CheckAsync(output, info with { DurationMs = length }, ct);
             if (problem is not null)
             {
-                _renderFailed[job.Key] = problem.Length > 500 ? problem[..500] : problem;
+                RenderFailed(job.Key, problem.Length > 500 ? problem[..500] : problem);
                 log.LogInformation("The edited render of {Path} failed: {Problem}", media.Path, problem);
                 return;
             }
 
-            await cache.StoreAsync(job.Key, output, ct, CacheKind.Render);
+            if (!await StoreAsync(job.Key, output, CacheKind.Render, ct))
+            {
+                return;
+            }
+
             _renderFailed.TryRemove(job.Key, out _);
             _retry.TryRemove(job.Key, out _);
             log.LogInformation("Edited render of {Path} made ({Start}–{End} ms).", media.Path, start, end);
         }
         catch (FfmpegTimeoutException ex)
         {
-            _renderFailed[job.Key] = ex.Message;
+            Wait(job, ex);
+            log.LogInformation("The edited render of {Path} ran out of time; it is tried again later.", media.Path);
         }
         finally
         {
@@ -731,7 +753,8 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
 
     /// <summary>
     /// Makes the pictures of the timeline of a video (<see cref="VideoPlayback.StripArguments"/>): from its rendition in the data volume (key frames only, one every
-    /// 2 s) or its original (all frames up to five minutes, key frames beyond); every record of the file gets <see cref="StripState.Ready"/>, or Failed.
+    /// 2 s) or its original on a local storage (all frames up to five minutes, key frames beyond) – never from a copy of a remote file, which would copy every
+    /// video of a NAS whole once (those get theirs with a conversion, from its copy); every record of the file gets <see cref="StripState.Ready"/>, or Failed.
     /// </summary>
     private async Task StripAsync(AppDbContext db, Media media, Job job, bool background, CancellationToken ct)
     {
@@ -742,16 +765,39 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
         }
 
         var rendition = media.PlayState == PlayState.Ready ? await cache.LocalFileAsync(key, CacheKind.Play, ct) : null;
-        var (input, copy, reserved) = rendition is not null ? (rendition, (string?)null, 0L) : await OriginalAsync(media, job, 0, ct);
+        var input = rendition ?? connections.Create(media.Storage!).LocalPathOf(media.Path);
+        if (input is null)
+        {
+            _stripLater[job.Key] = 0;
+            return;
+        }
+
+        await MakeStripAsync(db, media, input, keyFrames: rendition is not null || media.DurationMs > 5 * 60 * 1000, background, ct);
+    }
+
+    /// <summary>
+    /// Puts what a job made into the cache; false when the data volume refused it for the moment (a file held by a scanner, a full disk …): nothing is noted, the
+    /// next request makes it again – a result lost while it was stored is no reason to wait.
+    /// </summary>
+    private async Task<bool> StoreAsync(string key, string file, CacheKind kind, CancellationToken ct)
+    {
         try
         {
-            await MakeStripAsync(db, media, input, keyFrames: rendition is not null || media.DurationMs > 5 * 60 * 1000, background, ct);
+            await cache.StoreAsync(key, file, ct, kind);
+            return true;
         }
-        finally
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Release(reserved);
-            Delete(copy);
+            log.LogWarning(ex, "What was made for {Key} could not be put into the cache.", key);
+            return false;
         }
+    }
+
+    /// <summary>Notes that the render of a key failed: answered as failed for 5, 15, 60 minutes (then tried again on request).</summary>
+    internal void RenderFailed(string key, string error)
+    {
+        var tries = _renderFailed.TryGetValue(key, out var before) ? before.Tries + 1 : 1;
+        _renderFailed[key] = (error, tries, DateTime.UtcNow + Backoff[Math.Min(tries, Backoff.Length) - 1]);
     }
 
     private async Task MakeStripAsync(AppDbContext db, Media media, string input, bool keyFrames, bool background, CancellationToken ct)
@@ -764,7 +810,11 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
             var state = StripState.Failed;
             if (run.Code == 0 && File.Exists(output) && new FileInfo(output).Length > 0)
             {
-                await cache.StoreAsync(VideoCache.KeyOf(media), output, ct, CacheKind.Strip);
+                if (!await StoreAsync(VideoCache.KeyOf(media), output, CacheKind.Strip, ct))
+                {
+                    return;
+                }
+
                 state = StripState.Ready;
             }
             else

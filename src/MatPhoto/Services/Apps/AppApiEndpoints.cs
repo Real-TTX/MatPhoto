@@ -36,6 +36,9 @@ public static class AppApiEndpoints
     /// <summary>The header of an upload answered with the photo of the library that has its content (nothing was written).</summary>
     public const string DuplicateHeader = "X-MatPhoto-Duplicate";
 
+    /// <summary>How long a change of a video waits for its new cover picture (it goes on being made).</summary>
+    private static readonly TimeSpan PosterWait = TimeSpan.FromSeconds(5);
+
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
@@ -134,7 +137,7 @@ public static class AppApiEndpoints
         });
 
         lib.MapMethods("{lib}/media/{id}/render", ["GET", "HEAD"], async (string lib, string id, HttpContext http, AppDbContext db, CurrentUser me, VideoWorker worker,
-            VideoCache cache) =>
+            VideoCache cache, VideoTools tools) =>
         {
             if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, http.RequestAborted) is not { } found
                 || await AppLibrary.FindAsync(db, found.Storage.Id, id, http.RequestAborted) is not { Storage: not null, Type: MediaType.Video } media)
@@ -142,7 +145,7 @@ public static class AppApiEndpoints
                 return NotFound();
             }
 
-            return await VideoEndpoints.RenderAsync(http, media, "a" + me.RequiredId, download: true, share: false, worker, cache);
+            return await VideoEndpoints.RenderAsync(http, media, "a" + me.RequiredId, download: true, share: false, worker, cache, tools);
         });
 
         // what is set on a video: a field left out keeps its value, null clears the end and the cover picture (ThixPhoto's MATPHOTO-API.md)
@@ -164,8 +167,18 @@ public static class AppApiEndpoints
             var changed = await MarkService.SetVideoAsync(db, connections, me.RequiredId, mediaId, found.Storage.Id, change, http.RequestAborted);
             if (changed.Ok)
             {
-                // the tile of the new cover picture is ready when the app asks for it
-                await renderer.EnsureAsync(changed.Value!, http.RequestAborted);
+                // the tile of the new cover picture is mostly ready when the app asks for it: waited for 5 s at most (it goes on being made; the answer never
+                // waits for a copy of a large remote video)
+                using var bound = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted);
+                bound.CancelAfter(PosterWait);
+                try
+                {
+                    await renderer.EnsureAsync(changed.Value!, bound.Token);
+                }
+                catch (OperationCanceledException) when (!http.RequestAborted.IsCancellationRequested)
+                {
+                    // still being made
+                }
             }
 
             return Result(changed, media => Results.Json(AppLibrary.ToApi(media), Json));

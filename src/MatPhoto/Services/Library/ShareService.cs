@@ -28,8 +28,12 @@ public sealed record ShareInput(string? Title, string? Message, DateOnly? Expire
 /// <summary>A link as a visitor opens it: whose eyes it looks through (<see cref="OwnerId"/>), what it shows, and what the visitor may do.</summary>
 public sealed record SharedView(long ShareId, string Token, long OwnerId, MediaScope Scope, string Title, string? Message, string OwnerName, bool AllowDownload, DateOnly? ExpiresDate);
 
-/// <summary>A file of a link: its record (with the storage) to read the file or the thumbnail.</summary>
-public sealed record SharedFile(long Id, Storage Storage, string Path, string FileName, string MimeType, long Size, DateTime Modified, MediaType Type, string Hash);
+/// <summary>
+/// A file of a link: its record (with the storage) to read the file or the thumbnail. <see cref="RenderKey"/>: a trimmed or muted video, of which a link gives
+/// only the edited render of that key (<see cref="VideoPlayback.RenderKeyOf"/>), never the file.
+/// </summary>
+public sealed record SharedFile(long Id, Storage Storage, string Path, string FileName, string MimeType, long Size, DateTime Modified, MediaType Type, string Hash,
+    string? RenderKey = null);
 
 /// <summary>
 /// Links for people without an account (<c>/s/{token}</c>): one album or one list, seen through the eyes of the person who made the link – what they may see of it, as
@@ -246,7 +250,8 @@ public static class ShareService
         }
 
         var m = await db.Media.AsNoTracking().Include(x => x.Storage).FirstOrDefaultAsync(x => x.Id == mediaId, ct);
-        return m?.Storage is null ? null : new SharedFile(m.Id, m.Storage, m.Path, m.FileName, m.MimeType, m.Size, m.FileModified, m.Type, m.ContentHash);
+        return m?.Storage is null ? null : new SharedFile(m.Id, m.Storage, m.Path, m.FileName, m.MimeType, m.Size, m.FileModified, m.Type, m.ContentHash,
+            VideoService.LinkPlaysRender(m) ? VideoPlayback.RenderKeyOf(m) : null);
     }
 
     /// <summary>The record of a file of a link with its storage (call it after <see cref="FileAsync"/> said the link shows it).</summary>
@@ -267,7 +272,8 @@ public static class ShareService
         var rows = await db.Media.AsNoTracking().Include(m => m.Storage).Where(m => all.Contains(m.Id)).ToListAsync(ct);
         var order = all.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i);
         return rows.Where(m => m.Storage is not null).OrderBy(m => order[m.Id])
-            .Select(m => new SharedFile(m.Id, m.Storage!, m.Path, m.FileName, m.MimeType, m.Size, m.FileModified, m.Type, m.ContentHash)).ToList();
+            .Select(m => new SharedFile(m.Id, m.Storage!, m.Path, m.FileName, m.MimeType, m.Size, m.FileModified, m.Type, m.ContentHash,
+                VideoService.LinkPlaysRender(m) ? VideoPlayback.RenderKeyOf(m) : null)).ToList();
     }
 
     // ---- helpers -----------------------------------------------------------------------------------------------------------------

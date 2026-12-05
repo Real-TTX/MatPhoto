@@ -494,11 +494,6 @@ public static class AppLibrary
     public static string PictureVersionOf(Media m) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(m.DevelopHash ?? m.ContentHash)))[..16];
 
-    /// <summary>
-    /// A short fingerprint of what an app shows of a photo: the file, the marks, the development and its developed pictures (<see cref="Media.DevelopHash"/>: the
-    /// engine draws a tool otherwise, so the pictures are made again – an app fetches them again); a move does not change it. A photo without a development keeps
-    /// the fingerprint it had before the key was part of it.
-    /// </summary>
     /// <summary>The video of a record for the API: its facts, its edit as its sidecar has it, and how it plays.</summary>
     public static ApiVideo VideoOf(Media m, DevelopSettings develop)
     {
@@ -514,6 +509,11 @@ public static class AppLibrary
             develop.Rotation, develop.FlipHorizontal, play);
     }
 
+    /// <summary>
+    /// A short fingerprint of what an app shows of a photo: the file, the marks, the development and its developed pictures (<see cref="Media.DevelopHash"/>: the
+    /// engine draws a tool otherwise, so the pictures are made again – an app fetches them again); a move does not change it. A photo without a development keeps
+    /// the fingerprint it had before the key was part of it.
+    /// </summary>
     public static string VersionOf(Media m)
     {
         var text = string.Join('\n', m.ContentHash, m.Size.ToString(CultureInfo.InvariantCulture), m.FileModified.Ticks.ToString(CultureInfo.InvariantCulture),

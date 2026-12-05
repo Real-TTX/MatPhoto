@@ -5,12 +5,6 @@ using MatPhoto.Services.Storages;
 
 namespace MatPhoto.Services.Library;
 
-/// <summary>
-/// The renditions of the videos (<see cref="VideoWorker"/>): MP4 files beside the thumbnails, in the data volume (<c>/data/cache/v/ab/&lt;key&gt;.mp4</c>) or in the
-/// cache folder of the storage the administration chose. A rendition is keyed by the content hash, the size and the time of the file and the
-/// <see cref="VideoPlayback.EncoderRevision"/> (<see cref="KeyOf(string, long, DateTime)"/>): the hash of a large video is only its size, start and end, so a file
-/// changed in its middle gets another key all the same; two records of the same file share one rendition.
-/// </summary>
 /// <summary>What a file of the video cache is: the rendition that plays (<c>v</c>), an edited render to download (<c>r</c>), the pictures of a timeline (<c>b</c>).</summary>
 public enum CacheKind
 {
@@ -19,6 +13,13 @@ public enum CacheKind
     Strip,
 }
 
+/// <summary>
+/// The renditions of the videos (<see cref="VideoWorker"/>): MP4 files beside the thumbnails, in the data volume (<c>/data/cache/v/ab/&lt;key&gt;.mp4</c>) or in the
+/// cache folder of the storage the administration chose; beside them the edited renders (<c>r</c>) and the pictures of the timelines (<c>b</c>). A rendition is
+/// keyed by the content hash, the size and the time of the file and the <see cref="VideoPlayback.EncoderRevision"/> (<see cref="KeyOf(string, long, DateTime)"/>):
+/// the hash of a large video is only its size, start and end, so a file changed in its middle gets another key all the same; two records of the same file share
+/// one rendition.
+/// </summary>
 public sealed class VideoCache(ThumbnailCache thumbnails, StorageConnections connections, LibrarySettings settings, IConfiguration configuration)
 {
     private readonly string _data = configuration["DataDirectory"] ?? "/data";
@@ -73,7 +74,7 @@ public sealed class VideoCache(ThumbnailCache thumbnails, StorageConnections con
 
         var path = LocalPath(key, kind);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.Move(file, path, overwrite: true);
+        await ThumbnailCache.MoveIntoAsync(file, path);
     }
 
     public async Task<bool> ExistsAsync(string key, CancellationToken ct, CacheKind kind = CacheKind.Play)
@@ -97,9 +98,13 @@ public sealed class VideoCache(ThumbnailCache thumbnails, StorageConnections con
         if (await thumbnails.StorageAsync(ct) is { } storage)
         {
             var entry = await connections.Create(storage).GetAsync(RelativePath(key, kind), ct);
-            return entry is { IsFolder: false, Size: > 0 }
-                ? await LibraryEndpoints.OriginalAsync(http, connections, storage, entry.Path, name, mime, entry.Size, entry.Modified, download: download is not null)
-                : null;
+            if (entry is not { IsFolder: false, Size: > 0 })
+            {
+                return null;
+            }
+
+            Used(key, kind);
+            return await LibraryEndpoints.OriginalAsync(http, connections, storage, entry.Path, name, mime, entry.Size, entry.Modified, download: download is not null);
         }
 
         var path = LocalPath(key, kind);
@@ -108,17 +113,73 @@ public sealed class VideoCache(ThumbnailCache thumbnails, StorageConnections con
             return null;
         }
 
-        if (kind == CacheKind.Render)
-        {
-            // a render goes a day after its last download
-            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
-        }
-
+        Used(key, kind);
         LibraryEndpoints.OriginalHeaders(http);
         return Results.File(path, mime, download, new DateTimeOffset(File.GetLastWriteTimeUtc(path)), enableRangeProcessing: true);
     }
+
+    /// <summary>A file of the cache to read whole (the ZIP of a link puts a render in); null when it is not there.</summary>
+    public async Task<(Stream Content, DateTime Modified)?> OpenReadAsync(string key, CacheKind kind, CancellationToken ct)
+    {
+        if (await thumbnails.StorageAsync(ct) is { } storage)
+        {
+            var provider = connections.Create(storage);
+            if (await provider.GetAsync(RelativePath(key, kind), ct) is not { IsFolder: false, Size: > 0 } entry)
+            {
+                return null;
+            }
+
+            Used(key, kind);
+            return (await provider.OpenReadAsync(entry.Path, 0, ct), entry.Modified);
+        }
+
+        try
+        {
+            var path = LocalPath(key, kind);
+            var content = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, useAsync: true);
+            Used(key, kind);
+            return (content, File.GetLastWriteTimeUtc(path));
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Notes that a render was downloaded now: an empty file in the data volume (<c>r-used/ab/&lt;key&gt;</c>) whose time is the last use, wherever the cache
+    /// lies – a storage keeps the time a file was written, and a render goes a day after its last use, not after it was made (<see cref="KeysAsync"/>).
+    /// </summary>
+    private void Used(string key, CacheKind kind)
+    {
+        if (kind != CacheKind.Render)
+        {
+            return;
+        }
+
+        try
+        {
+            var path = UsedPath(key);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, []);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // the next use notes it (meanwhile the render counts from when it was made)
+        }
+    }
+
+    private DateTime? LastUsed(string key) => File.Exists(UsedPath(key)) ? File.GetLastWriteTimeUtc(UsedPath(key)) : null;
+
+    private string UsedPath(string key) => Path.Combine(thumbnails.LocalRoot, "r-used", key[..2], key);
+
     public async Task DeleteAsync(string key, CancellationToken ct, CacheKind kind = CacheKind.Play)
     {
+        if (kind == CacheKind.Render && File.Exists(UsedPath(key)))
+        {
+            File.Delete(UsedPath(key));
+        }
+
         if (await thumbnails.StorageAsync(ct) is { } storage)
         {
             try
@@ -136,8 +197,18 @@ public sealed class VideoCache(ThumbnailCache thumbnails, StorageConnections con
         File.Delete(LocalPath(key, kind));
     }
 
-    /// <summary>The key and the time of every rendition in the cache (the housekeeping deletes those no record has).</summary>
+    /// <summary>
+    /// The key and the time of every file of a kind in the cache (the housekeeping deletes those no record has); of a render the time of its last use when it
+    /// was used since it was made.
+    /// </summary>
     public async Task<IReadOnlyList<(string Key, DateTime Modified)>> KeysAsync(CancellationToken ct, CacheKind kind = CacheKind.Play)
+    {
+        var files = await FilesAsync(kind, ct);
+        return kind != CacheKind.Render ? files
+            : files.Select(f => (f.Key, LastUsed(f.Key) is { } used && used > f.Modified ? used : f.Modified)).ToList();
+    }
+
+    private async Task<IReadOnlyList<(string Key, DateTime Modified)>> FilesAsync(CacheKind kind, CancellationToken ct)
     {
         var keys = new List<(string, DateTime)>();
         if (await thumbnails.StorageAsync(ct) is { } storage)
@@ -247,6 +318,9 @@ public sealed class VideoCache(ThumbnailCache thumbnails, StorageConnections con
     private static string Folder(CacheKind kind) => kind switch { CacheKind.Render => "r", CacheKind.Strip => "b", _ => "v" };
 
     private static string Extension(CacheKind kind) => kind == CacheKind.Strip ? ".jpg" : ".mp4";
+
+    /// <summary>Whether the cache lies in the data volume (not on a storage).</summary>
+    public async Task<bool> IsLocalAsync(CancellationToken ct) => await thumbnails.StorageAsync(ct) is null;
 
     /// <summary>The file of the cache in the data volume (ffmpeg reads a rendition there for a poster or the strip); null when the cache lies on a storage or has none.</summary>
     public async Task<string?> LocalFileAsync(string key, CacheKind kind, CancellationToken ct)

@@ -301,8 +301,11 @@ public static class VideoPlayback
     /// <summary>The height of a picture of a timeline strip.</summary>
     public const int StripHeight = 90;
 
-    /// <summary>The width of a picture of the strip of a video of this display size (even, its shape kept).</summary>
-    public static int StripWidth(int width, int height) => height <= 0 || width <= 0 ? 160 : Math.Max(2, (int)Math.Round(StripHeight * (double)width / height / 2) * 2);
+    /// <summary>
+    /// The width of a picture of the strip of a video of this display size: ffmpeg's own <c>trunc(90*dar/2)*2</c> of <see cref="StripArguments"/> (even, its shape
+    /// kept), so the tiles line up (the player also measures the JPEG it gets).
+    /// </summary>
+    public static int StripWidth(int width, int height) => height <= 0 || width <= 0 ? 160 : Math.Max(2, (int)Math.Truncate(StripHeight * (double)width / height / 2) * 2);
 
     /// <summary>
     /// The arguments of the strip: the frames every interval, made square and 90 pixels high, in one JPEG of 10 columns. <paramref name="keyFrames"/> decodes only

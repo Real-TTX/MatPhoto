@@ -30,6 +30,7 @@
   "Viewer.Recognised": { "en": "Recognised as", "de": "Erkannt als" },
   "Viewer.EditedFile": { "en": "{0} (edited).jpg", "de": "{0} (bearbeitet).jpg" },
   "Viewer.EditedVideoFile": { "en": "{0} (edited).mp4", "de": "{0} (bearbeitet).mp4" },
+  "Viewer.CannotRender": { "en": "This server cannot make videos (it has no ffmpeg with an H.264 encoder).", "de": "Dieser Server kann keine Videos erstellen (ihm fehlt ffmpeg mit einem H.264-Encoder)." },
   "Viewer.Developed": { "en": "Edited", "de": "Bearbeitet" },
   "Viewer.DevelopedText": { "en": "Shown with its development (ThixPhoto); the file itself is unchanged", "de": "Mit seiner Entwicklung gezeigt (ThixPhoto); die Datei selbst ist unverändert" },
   "Viewer.VideoConverted": { "en": "converted for the browser", "de": "für den Browser umgewandelt" },

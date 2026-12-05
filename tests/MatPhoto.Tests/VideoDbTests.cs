@@ -159,6 +159,15 @@ public sealed class VideoDbTests : IAsyncLifetime
 
     private HttpClient Web() => _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
+    /// <summary>The names in the ZIP of a link.</summary>
+    private static async Task<List<string>> ZipNamesAsync(HttpClient web, string token)
+    {
+        var zip = await web.GetAsync($"/s/{token}/zip");
+        Assert.Equal(HttpStatusCode.OK, zip.StatusCode);
+        using var archive = new System.IO.Compression.ZipArchive(new MemoryStream(await zip.Content.ReadAsByteArrayAsync()));
+        return archive.Entries.Select(e => e.Name).ToList();
+    }
+
     private string CacheFolder => Path.Combine(Data, "cache", "v");
 
     private int CacheFiles() => Directory.Exists(CacheFolder) ? Directory.EnumerateFiles(CacheFolder, "*.mp4", SearchOption.AllDirectories).Count() : 0;
@@ -631,8 +640,17 @@ public sealed class VideoDbTests : IAsyncLifetime
             Assert.True(picture.Height > picture.Width);
         }
 
-        // a link of a trimmed video plays its render, never the whole file
+        // whatever version the address of a link asks for: the edited cover picture, never the picture of the whole video
+        var asked = await web.GetAsync($"/s/{token}/media/{mov.Id}/preview?v={mov.ContentHash[..12]}");
+        Assert.Equal(HttpStatusCode.OK, asked.StatusCode);
+        Assert.False(asked.Headers.Contains(LibraryEndpoints.PictureHeader));
+        Assert.Equal(await (await web.GetAsync($"/s/{token}/media/{mov.Id}/preview?v={edited.DevelopHash[..16]}")).Content.ReadAsByteArrayAsync(),
+            await asked.Content.ReadAsByteArrayAsync());
+
+        // a link of a trimmed video plays its render, never the whole file – nor its timeline, nor the file in the ZIP while the render is not made
         Assert.Equal(HttpStatusCode.NotFound, (await web.GetAsync($"/s/{token}/media/{mov.Id}/original")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await web.GetAsync($"/s/{token}/media/{mov.Id}/strip?v=1")).StatusCode);
+        Assert.DoesNotContain(await ZipNamesAsync(web, download), n => n.StartsWith("MVI_0001", StringComparison.Ordinal));
         Assert.Equal(HttpStatusCode.Accepted, (await web.GetAsync($"/s/{token}/media/{mov.Id}/play")).StatusCode);
         using (var detail = JsonDocument.Parse(await web.GetStringAsync($"/s/{token}/live/media/{mov.Id}")))
         {
@@ -658,6 +676,12 @@ public sealed class VideoDbTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, file.StatusCode);
         Assert.EndsWith(".mp4", file.Content.Headers.ContentDisposition?.FileNameStar ?? file.Content.Headers.ContentDisposition?.FileName);
 
+        // the ZIP of the link: the render under the name of a download, the other video as it is
+        var names = await ZipNamesAsync(web, download);
+        Assert.Contains("CLIP0001.3GP", names);
+        var inZip = Assert.Single(names, n => n.StartsWith("MVI_0001", StringComparison.Ordinal));
+        Assert.True(inZip.StartsWith("MVI_0001 (", StringComparison.Ordinal) && inZip.EndsWith(").mp4", StringComparison.Ordinal), inZip);
+
         // a new edit is another render
         Assert.True((await EditAsync(edited, """{ "mute": true }""")).Ok);
         Assert.Equal(HttpStatusCode.Accepted, (await web.GetAsync($"/s/{token}/media/{mov.Id}/play")).StatusCode);
@@ -666,6 +690,99 @@ public sealed class VideoDbTests : IAsyncLifetime
         var plain = await RecordAsync(Handy, "CLIP0002.3GP");
         var handy = await ShareAsync(Handy);
         Assert.NotEqual(HttpStatusCode.NotFound, (await web.GetAsync($"/s/{handy}/media/{plain.Id}/original")).StatusCode);
+    }
+
+    [VideoDbFact]
+    public async Task A_failed_render_is_tried_again_later_and_a_render_goes_a_day_after_its_last_use()
+    {
+        var mov = await RecordAsync(Urlaub, "MVI_0001.MOV");
+        Assert.True((await EditAsync(mov, """{ "trimStartMs": 500, "trimEndMs": 1500 }""")).Ok);
+        var edited = await RecordAsync(Urlaub, "MVI_0001.MOV");
+        var key = VideoPlayback.RenderKeyOf(edited);
+        var token = await ShareAsync(Urlaub, download: true);
+        using var web = Web();
+
+        // a failure is answered for a while, the administration's retry forgets it
+        Worker.RenderFailed(key, "broken");
+        Assert.Equal("broken", Worker.RenderFailure(edited));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await web.GetAsync($"/s/{token}/media/{mov.Id}/play")).StatusCode);
+        Worker.ForgetWaits();
+        Assert.Null(Worker.RenderFailure(edited));
+        Assert.Equal(HttpStatusCode.Accepted, (await web.GetAsync($"/s/{token}/media/{mov.Id}/play")).StatusCode);
+
+        // made two days ago and never used since: gone; used since: kept
+        await Worker.MakeAsync(mov.Id, CacheKind.Render, CancellationToken.None);
+        var render = Path.Combine(Data, "cache", "r", key[..2], key + ".mp4");
+        Assert.True(File.Exists(render));
+        var cache = _factory!.Services.GetRequiredService<VideoCache>();
+        Task<int> CleanUpAsync() => WithDbAsync(db => VideoService.CleanUpAsync(db, cache, long.MaxValue / 2));
+        File.SetLastWriteTimeUtc(render, DateTime.UtcNow.AddDays(-2));
+        Assert.Equal(HttpStatusCode.OK, (await web.GetAsync($"/s/{token}/media/{mov.Id}/developed")).StatusCode);
+        await CleanUpAsync();
+        Assert.True(File.Exists(render));
+        File.SetLastWriteTimeUtc(render, DateTime.UtcNow.AddDays(-2));
+        File.SetLastWriteTimeUtc(Path.Combine(Data, "cache", "r-used", key[..2], key), DateTime.UtcNow.AddDays(-2));
+        await CleanUpAsync();
+        Assert.False(File.Exists(render));
+    }
+
+    [VideoDbFact]
+    public async Task A_sound_alone_without_its_sound_has_no_render_to_play_or_offer()
+    {
+        Put("amr-audio-only.3gp", Handy, "VOICE001.3GP", new DateTime(2008, 5, 1, 13, 0, 0, DateTimeKind.Utc));
+        await ScanAsync();
+        var voice = await RecordAsync(Handy, "VOICE001.3GP");
+        Assert.Null(voice.VideoCodec);
+        Assert.True((await EditAsync(voice, """{ "mute": true }""")).Ok);
+        var token = await ShareAsync(Handy, download: true);
+        using var web = Web();
+        Assert.Equal(HttpStatusCode.NotFound, (await web.GetAsync($"/s/{token}/media/{voice.Id}/play")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await web.GetAsync($"/s/{token}/media/{voice.Id}/developed")).StatusCode);
+        using var detail = JsonDocument.Parse(await web.GetStringAsync($"/s/{token}/live/media/{voice.Id}"));
+        var video = detail.RootElement.GetProperty("video");
+        Assert.Equal(JsonValueKind.Null, video.GetProperty("developed").ValueKind);
+        Assert.Equal("failed", video.GetProperty("play").GetProperty("state").GetString());
+    }
+
+    [VideoDbFact]
+    public async Task No_remote_video_is_copied_for_its_timeline_pictures()
+    {
+        Assert.Equal(3, await PrepareAllAsync());
+        await WithDbAsync(async db =>
+        {
+            await db.Media.ExecuteUpdateAsync(u => u.SetProperty(m => m.StripState, StripState.None));
+            return await db.Storages.Where(s => s.Id == _storage.Id).ExecuteUpdateAsync(u => u.SetProperty(s => s.Kind, StorageKind.WebDav));
+        });
+
+        // the converted ones from their renditions in the data volume; the MOV that plays as it is waits until it is converted or never
+        while (await Worker.BackgroundStepAsync(CancellationToken.None) is { } kind)
+        {
+            Assert.Equal(CacheKind.Strip, kind);
+        }
+
+        Assert.Equal(StripState.Ready, (await RecordAsync(Handy, "CLIP0001.3GP")).StripState);
+        Assert.Equal(StripState.None, (await RecordAsync(Urlaub, "MVI_0001.MOV")).StripState);
+    }
+
+    [VideoDbFact]
+    public async Task A_star_landing_while_a_video_is_saved_keeps_its_trim()
+    {
+        var mov = await RecordAsync(Urlaub, "MVI_0001.MOV");
+        var connections = _factory!.Services.GetRequiredService<StorageConnections>();
+        for (var i = 1; i <= 8; i++)
+        {
+            var rating = i % 5 + 1;
+            var trim = i * 100;
+            var results = await Task.WhenAll(
+                Task.Run(async () => (await EditAsync(mov, $$"""{ "trimStartMs": {{trim}} }""")).Ok),
+                Task.Run(() => WithDbAsync(async db =>
+                    (await MarkService.SetAsync(db, connections, _anna.Id, mov.Id, null, PhotoMarks.Empty with { Rating = rating }, null)).Ok)));
+            Assert.All(results, Assert.True);
+            var sidecar = XmpSidecar.Read(await File.ReadAllTextAsync(Path.Combine(Photos, Urlaub, "MVI_0001.MOV.xmp")))!;
+            Assert.Equal((rating, trim), (sidecar.Marks.Rating, sidecar.Video?.TrimStartMs));
+            var record = await RecordAsync(Urlaub, "MVI_0001.MOV");
+            Assert.Equal((rating, trim), (record.Rating, VideoEdit.FromJson(record.VideoEdit).TrimStartMs));
+        }
     }
 
     [VideoDbFact]

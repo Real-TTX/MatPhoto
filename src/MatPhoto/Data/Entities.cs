@@ -399,7 +399,7 @@ public sealed class Media : SoftEntity
     /// </summary>
     public string? VideoEdit { get; set; }
 
-    /// <summary>Whether the timeline pictures of a video are made (<c>b/ab/    /// <summary>The video of a Live Photo (a <see cref="MediaTraits.LiveVideo"/> beside it).</summary>lt;key    /// <summary>The video of a Live Photo (a <see cref="MediaTraits.LiveVideo"/> beside it).</summary>gt;.jpg</c> in the cache, the seek bar of the player).</summary>
+    /// <summary>Whether the timeline pictures of a video are made (<c>b/ab/&lt;key&gt;.jpg</c> in the cache, the seek bar of the player).</summary>
     public StripState StripState { get; set; }
 
     /// <summary>The video of a Live Photo (a <see cref="MediaTraits.LiveVideo"/> beside it).</summary>

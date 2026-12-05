@@ -32,6 +32,13 @@ public static class VideoService
     /// <summary>A rendition played within this time is never taken out of the cache (it may be playing).</summary>
     public static readonly TimeSpan KeepUsed = TimeSpan.FromHours(24);
 
+    /// <summary>Whether a link plays the edited render of a video instead of the whole file: it is trimmed or its sound is removed (the visitor gets nothing of what was cut).</summary>
+    public static bool LinkPlaysRender(Media media)
+    {
+        var edit = VideoEdit.FromJson(media.VideoEdit);
+        return media.Type == MediaType.Video && (edit.Mute || edit.Trims(media.DurationMs ?? 0));
+    }
+
     private const long Gb = 1024L * 1024 * 1024;
 
     /// <summary>
