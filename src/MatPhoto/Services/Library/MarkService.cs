@@ -44,6 +44,65 @@ public sealed record LibraryChange<T>(ChangeStatus Status, T? Value = default, s
 /// </summary>
 public static class MarkService
 {
+    /// <summary>The writers of each sidecar now (storage and path, without the case: SMB and Windows ignore it) and how many wait for it.</summary>
+    private static readonly Dictionary<string, (SemaphoreSlim Gate, int Users)> SidecarGates = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// One read-modify-write of a sidecar at a time: a star landing while a video's edit is saved would else write the sidecar it read before – without the
+    /// trim. Held from the read to the write (the record is saved after it; each save changes only what it changed).
+    /// </summary>
+    internal static async Task<IDisposable> HoldSidecarAsync(long storageId, string sidecar, CancellationToken ct)
+    {
+        var key = storageId.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + sidecar;
+        SemaphoreSlim gate;
+        lock (SidecarGates)
+        {
+            var (known, users) = SidecarGates.TryGetValue(key, out var entry) ? entry : (new SemaphoreSlim(1, 1), 0);
+            gate = known;
+            SidecarGates[key] = (gate, users + 1);
+        }
+
+        try
+        {
+            await gate.WaitAsync(ct);
+        }
+        catch
+        {
+            LetGo(key, gate, entered: false);
+            throw;
+        }
+
+        return new SidecarHold(() => LetGo(key, gate, entered: true));
+    }
+
+    private static void LetGo(string key, SemaphoreSlim gate, bool entered)
+    {
+        if (entered)
+        {
+            gate.Release();
+        }
+
+        lock (SidecarGates)
+        {
+            var (_, users) = SidecarGates[key];
+            if (users <= 1)
+            {
+                SidecarGates.Remove(key);
+            }
+            else
+            {
+                SidecarGates[key] = (gate, users - 1);
+            }
+        }
+    }
+
+    private sealed class SidecarHold(Action release) : IDisposable
+    {
+        private Action? _release = release;
+
+        public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke();
+    }
+
     /// <summary>
     /// So many scans in a row that cannot read a sidecar an older reader read (<see cref="Media.SidecarFailures"/>) make it count as read by the reader of now:
     /// no start and no re-read waits for it any more, but its development stays unconfirmed (<see cref="IsRead"/>) until a read of it succeeds.
@@ -115,6 +174,7 @@ public static class MarkService
         {
             var provider = connections.Create(media.Storage);
             var own = XmpSidecar.SidecarOf(media.Path);
+            using var hold = await HoldSidecarAsync(media.StorageId, own, ct);
             var adobe = await AdobeSidecarAsync(provider, media.Path, media.Type, ct);
             var existing = await ReadTextAsync(provider, own, ct) ?? (adobe is null ? null : await ReadTextAsync(provider, adobe, ct));
             var current = existing is null ? null : XmpSidecar.Read(existing);
@@ -196,10 +256,11 @@ public static class MarkService
         IReadOnlyList<FaceRegion>? faces = null)
     {
         var own = XmpSidecar.SidecarOf(media.Path);
+        using var hold = await HoldSidecarAsync(media.StorageId, own, ct);
         var adobe = await AdobeSidecarAsync(provider, media.Path, media.Type, ct);
         var existing = await ReadTextAsync(provider, own, ct) ?? (adobe is null ? null : await ReadTextAsync(provider, adobe, ct));
         var current = existing is null ? null : XmpSidecar.Read(existing);
-        var newMarks = (marks ?? current?.Marks ?? PhotoMarks.Of(media)).Normalized() with { Faces = faces ?? current?.Marks.Faces ?? PhotoMarks.Of(media).Faces };
+        var newMarks =(marks ?? current?.Marks ?? PhotoMarks.Of(media)).Normalized() with { Faces = faces ?? current?.Marks.Faces ?? PhotoMarks.Of(media).Faces };
         var currentDevelop = current?.Develop ?? DevelopSettings.FromJson(media.Develop);
         var newDevelop = Stored(changeDevelop is null ? currentDevelop : changeDevelop(currentDevelop));
         var unchanged = current is not null && current.Marks == newMarks && Stored(current.Develop) == newDevelop;
