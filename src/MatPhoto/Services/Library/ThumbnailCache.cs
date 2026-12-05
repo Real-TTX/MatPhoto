@@ -97,12 +97,53 @@ public sealed class ThumbnailCache(LibrarySettings settings, StorageConnections 
             // a name of its own: two copies of one photo read at once write the same picture
             var temp = $"{path}.{Guid.NewGuid():n}.part";
             await File.WriteAllBytesAsync(temp, data, ct);
-            File.Move(temp, path, overwrite: true);
+            await MoveIntoAsync(temp, path);
         }
 
         if (kind == ThumbKind.Thumb)
         {
             _memory.Set((hash, kind), data, new MemoryCacheEntryOptions { Size = data.Length, SlidingExpiration = TimeSpan.FromHours(1) });
+        }
+    }
+
+    /// <summary>
+    /// Puts a finished file of the cache in its place (the file is moved and gone afterwards). A file just written may be held a moment by a virus scanner or an
+    /// indexer, and the one it replaces by somebody reading it: a sharing violation is tried again for about two seconds; then a file of that key that is there
+    /// stays (it is the same picture or video) and the new one is dropped. Only when there is none the error goes on.
+    /// </summary>
+    public static async Task MoveIntoAsync(string source, string target)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                File.Move(source, target, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && ex is not FileNotFoundException and not DirectoryNotFoundException)
+            {
+                if (attempt < 8)
+                {
+                    await Task.Delay(50 * attempt, CancellationToken.None);
+                    continue;
+                }
+
+                if (!File.Exists(target))
+                {
+                    throw;
+                }
+
+                try
+                {
+                    File.Delete(source);
+                }
+                catch (Exception again) when (again is IOException or UnauthorizedAccessException)
+                {
+                    // a .part file: the housekeeping of the temporary files takes it
+                }
+
+                return;
+            }
         }
     }
 

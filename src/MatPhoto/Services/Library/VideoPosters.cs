@@ -47,17 +47,17 @@ public sealed class VideoPosters(VideoTools tools, VideoCache videos, ThumbnailC
                 try
                 {
                     var made = await MakeAsync(media, key);
-                    if (made)
+                    if (made == true)
                     {
                         _failed.TryRemove(key, out (int, DateTime) _);
                     }
-                    else
+                    else if (made == false)
                     {
                         var tries = _failed.TryGetValue(key, out var before) ? before.Tries + 1 : 1;
                         _failed[key] = (tries, DateTime.UtcNow + Backoff[Math.Min(tries, Backoff.Length) - 1]);
                     }
 
-                    return made;
+                    return made == true;
                 }
                 finally
                 {
@@ -72,7 +72,8 @@ public sealed class VideoPosters(VideoTools tools, VideoCache videos, ThumbnailC
         return await task.Value.WaitAsync(ct);
     }
 
-    private async Task<bool> MakeAsync(Media media, string key)
+    /// <summary>Makes the pictures; false when they cannot be made (tried again later), null when the cache refused them for the moment (tried again at once).</summary>
+    private async Task<bool?> MakeAsync(Media media, string key)
     {
         var develop = DevelopSettings.FromJson(media.Develop);
         var edit = VideoEdit.FromJson(media.VideoEdit);
@@ -112,8 +113,18 @@ public sealed class VideoPosters(VideoTools tools, VideoCache videos, ThumbnailC
             var options = settings.Current;
             var rendered = await ImageRenderer.RenderAsync(await File.ReadAllBytesAsync(output), ".jpg", options.ThumbnailHeight, options.PreviewSize, options.ThumbnailQuality,
                 CancellationToken.None);
-            await cache.WriteAsync(key, ThumbKind.Thumb, rendered.Thumb, CancellationToken.None);
-            await cache.WriteAsync(key, ThumbKind.Preview, rendered.Preview, CancellationToken.None);
+            try
+            {
+                await cache.WriteAsync(key, ThumbKind.Thumb, rendered.Thumb, CancellationToken.None);
+                await cache.WriteAsync(key, ThumbKind.Preview, rendered.Preview, CancellationToken.None);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // a file held a moment (a virus scanner …): no reason to wait, the next request makes it again
+                log.LogWarning(ex, "The cover picture of {Path} could not be put into the cache.", media.Path);
+                return null;
+            }
+
             return true;
         }
         catch (Exception ex) when (ex is StorageException or IOException or MagickException or FfmpegTimeoutException or UnauthorizedAccessException)

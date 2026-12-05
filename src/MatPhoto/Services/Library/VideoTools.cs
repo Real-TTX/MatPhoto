@@ -67,15 +67,54 @@ public sealed class VideoTools(ILogger<VideoTools> log)
     public const string Demuxers = "mov,mp4,m4a,3gp,3g2,mj2,avi,matroska,webm,asf,mpegts";
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(90);
-    private readonly Lazy<bool> _available = new(() => Probe("ffprobe") && Probe("ffmpeg"));
-    private readonly Lazy<string?> _encoder = new(FindEncoder);
-
-    public bool IsAvailable => _available.Value;
+    private readonly Lock _gate = new();
+    private bool? _available;
+    private (string? Value, bool Known) _encoder;
 
     /// <summary>
-    /// The H.264 encoder of the ffmpeg there is: <c>libx264</c> (the image), else <c>libopenh264</c> (an LGPL build on a development machine); null when it has none.
+    /// Whether ffprobe and ffmpeg are there: asked once and kept – unless they did not answer in time (a machine busy at the start), then asked again next time
+    /// (meanwhile false).
     /// </summary>
-    public string? Encoder => IsAvailable ? _encoder.Value : null;
+    public bool IsAvailable
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_available is null && Probe("ffprobe") is { } ffprobe)
+                {
+                    _available = ffprobe ? Probe("ffmpeg") : false;
+                }
+
+                return _available ?? false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The H.264 encoder of the ffmpeg there is: <c>libx264</c> (the image), else <c>libopenh264</c> (an LGPL build on a development machine); null when it has none
+    /// (kept like <see cref="IsAvailable"/>).
+    /// </summary>
+    public string? Encoder
+    {
+        get
+        {
+            if (!IsAvailable)
+            {
+                return null;
+            }
+
+            lock (_gate)
+            {
+                if (!_encoder.Known)
+                {
+                    _encoder = FindEncoder();
+                }
+
+                return _encoder.Value;
+            }
+        }
+    }
 
     /// <summary>The arguments before a file ffmpeg or ffprobe reads: only the file protocol, only the demuxers of <see cref="Demuxers"/>.</summary>
     public static IEnumerable<string> InputArguments(string file) => ["-protocol_whitelist", "file", "-format_whitelist", Demuxers, "-i", "file:" + file];
@@ -369,42 +408,56 @@ public sealed class VideoTools(ILogger<VideoTools> log)
         return 0;
     }
 
-    private static bool Probe(string tool)
-    {
-        try
-        {
-            using var process = Process.Start(new ProcessStartInfo(tool, "-version") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false });
-            if (process is null)
-            {
-                return false;
-            }
+    private static bool? Probe(string tool) => Ask(tool, "-version") is { } answer ? answer.Code == 0 : null;
 
-            process.WaitForExit(5000);
-            return process.HasExited && process.ExitCode == 0;
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+    private static (string? Encoder, bool Known) FindEncoder()
+    {
+        if (Ask("ffmpeg", "-hide_banner -encoders") is not { } answer)
         {
-            return false;
+            return (null, false);
         }
+
+        var text = answer.Output;
+        return (text.Contains(" libx264 ", StringComparison.Ordinal) ? "libx264" : text.Contains(" libopenh264 ", StringComparison.Ordinal) ? "libopenh264" : null, true);
     }
 
-    private static string? FindEncoder()
+    /// <summary>
+    /// Runs a tool once and reads all it writes (an output left unread fills its pipe and the tool waits for ever); null when it did not end within 30 s (a
+    /// busy machine: asked again next time), the code 127 when it is not there.
+    /// </summary>
+    private static (int Code, string Output)? Ask(string tool, string arguments)
     {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo("ffmpeg", "-hide_banner -encoders") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false });
+            using var process = Process.Start(new ProcessStartInfo(tool, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false });
             if (process is null)
             {
+                return (127, string.Empty);
+            }
+
+            var output = process.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(30_000))
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch (InvalidOperationException)
+                {
+                    // ended meanwhile
+                }
+
                 return null;
             }
 
-            var text = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(5000);
-            return text.Contains(" libx264 ", StringComparison.Ordinal) ? "libx264" : text.Contains(" libopenh264 ", StringComparison.Ordinal) ? "libopenh264" : null;
+            process.WaitForExit();
+            Task.WaitAll(output, error);
+            return (process.ExitCode, output.Result);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return null;
+            return (127, string.Empty);
         }
     }
 }
