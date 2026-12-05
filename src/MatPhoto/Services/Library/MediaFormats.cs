@@ -62,7 +62,7 @@ public static class MediaFormats
         [".avi"] = new(MediaType.Video, "video/x-msvideo", false),
         [".mts"] = new(MediaType.Video, "video/mp2t", false),
         [".m2ts"] = new(MediaType.Video, "video/mp2t", false),
-        [".3gp"] = new(MediaType.Video, "video/3gpp", true),
+        [".3gp"] = new(MediaType.Video, "video/3gpp", false),
         [".wmv"] = new(MediaType.Video, "video/x-ms-wmv", false),
     };
 
