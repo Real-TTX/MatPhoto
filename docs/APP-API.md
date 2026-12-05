@@ -218,8 +218,9 @@ under Lists in the web too; a smart one (`smartFilter`) shows every photo of its
 
 What is set on a video – the range (`thixphoto:TrimStart`, `TrimEnd`), the cover picture (`PosterTime`), the sound removed (`Mute`), the turn and the mirror
 (`Rotation`, `FlipHorizontal`) – lives in its sidecar as ThixPhoto's `docs/FORMAT.md` ("Videos") says: seconds with a point and at most three decimals, read by
-one strict reader in both apps (`XmpSidecar.ParseSeconds`: digits with one point, rounded to the millisecond; a sign, an exponent, a comma, NaN or more than a day
-is absent), in attribute or element form from any description; a change of marks or of the development leaves the four as they are, byte for byte, and only a
+one strict reader in both apps (`XmpSidecar.ParseSeconds`: the text trimmed matches `^[0-9]{1,5}(\.[0-9]{1,9})?$` – leading zeros count as digits –,
+rounded half away from zero to the millisecond; anything else – a sign, an exponent, a comma, NaN, more digits – and more than a day is absent, never an
+error), in attribute or element form from any description; a change of marks or of the development leaves the four as they are, byte for byte, and only a
 video edit writes them (`XmpSidecar.ReaderVersion` 4 read every sidecar once more). A video reads Adobe's `IMG_0001.xmp` only when no photo of its name lies
 beside it (a Live Photo: it belongs to the photo). The reading rules are ThixPhoto's (`VideoEdit.Range`, `PosterMs`, the same table in both apps' tests).
 
@@ -238,11 +239,16 @@ The contract is ThixPhoto's `docs/MATPHOTO-API.md` ("Videos"); MatPhoto implemen
   progress, queue }` with `Retry-After` while it is made (a GET asks for it, a HEAD does not); 503 while it waits after a failure of its storage; 422
   `{ message, field: "play" }`; 404 for a photo.
 - **`GET|HEAD …/media/{id}/render`**: the frame-exact MP4 of the edit as it is now (`… (bearbeitet).mp4`, attachment; without an edit the whole video as an MP4),
-  202 while it is made, 422 `{ message, field: "render" }`, 404 for a photo. Viewers may play and render; only Editors edit.
+  202 while it is made (`Retry-After`), 503 while it waits after a timeout or a storage failure, 422 `{ message, field: "render" }` when ffmpeg failed (tried
+  again 5, 15, 60 minutes later) or the server cannot make one (no ffmpeg or no H.264 encoder), 404 for a photo and for a sound alone whose sound is removed
+  (it would hold nothing). Viewers may play and render; only Editors edit. The answer of `PUT …/video` waits at most 5 s for the new cover picture.
 
 The server makes the tile of an edited video (its cover picture, turned and mirrored, from the rendition when it has one), the render (from the original, keyed
 by `video-render-1|content|size|time|start|end|mute|rotation|flip|EncoderRevision`) and the pictures of its timeline (`/media/{id}/strip`, the web's seek bar).
-A link of a trimmed or muted video plays its render and never gives its original (the visitor gets nothing that was cut or silenced).
+A link of a trimmed or muted video plays its render and never gives its original, its timeline pictures or the picture of the whole video (the visitor gets
+nothing that was cut or silenced: its preview is the edited cover picture whatever version the address asks for, 503 while it is made; its ZIP has the render
+as "… (bearbeitet).mp4" once it is made, else leaves the video out; without ffmpeg it does not play). With the length of a video unknown (a WebM without one)
+an end set counts as a trim.
 
 ## In the web
 

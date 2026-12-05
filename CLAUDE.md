@@ -120,11 +120,15 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   and none of the others; a new place of the cache drops the renditions of the old one; an edit goes into the sidecar, the record, the key of the tile, the
   grid (the length of the range, the shape of the turn) and the revision, the sound alone changes no tile, a star keeps every video property; ThixPhoto's edit
   comes with the scan, Adobe's sidecar of a Live Photo stays the photo's; an edited video gets its turned cover picture, a link of a trimmed one plays only its
-  render (its original 404, a download only with the right to it, as "… (bearbeitet).mp4"); the strips come with the renditions and for a video that plays
-  as it is, a new file makes them again. `VideoEditTests` (unit): the strict reader of the times – the table ThixPhoto tests the same –, the writer, both
+  render (its original, its strip and the picture of the whole video – any `?v=` – never, a download only with the right to it, as "… (bearbeitet).mp4", in
+  the ZIP only once made); the strips come with the renditions and for a video that plays as it is, a new file makes them again, a remote video gets none
+  copied for them; a failed render is answered for a while and forgotten by the retry, a render goes a day after its last use; a sound alone without its
+  sound has no render; a star landing while a video is saved keeps the trim. `VideoEditTests` (unit): the strict reader of the times – the table ThixPhoto
+  tests the same, an overflow and long texts absent –, the writer, both
   forms and every description, a change of marks keeping the four properties byte for byte, a photo ignoring them, the reading rules (the same inputs as
   ThixPhoto's `VideoEdit`), the key of the tile (not the sound), the merge and its refusals with their fields, Adobe's sidecar of a Live Photo, the render key,
-  the arguments of the cover, the render and the strip; with a real ffmpeg (`VideoTests`) the cover at its time, turned, square, nothing behind the end, the
+  the arguments of the cover, the render and the strip, the width of a tile as ffmpeg rounds it, an end of a video of unknown length a trim, a file of the
+  cache held a moment put in place; with a real ffmpeg (`VideoTests`) the cover at its time, turned, square, nothing behind the end, the
   render frame exact (25 frames for 0.5–1.5 s at 25 fps, the first at 0, turned, silent when muted), the strip ten in a row and 90 high, the shared fixtures
   (turned files upright, interlaced MTS, sound alone, VP8 WebM without a length, a truncated MOV, an empty file). `AppVideoApiTests`: `durationMs` and
   `video` (no `develop`), `PUT …/video` (merge, null, the 400s with their fields, 403, 404, a photo), `PUT …/develop` of a video 400, the version and the change
@@ -449,24 +453,35 @@ plays what the header says came, asks for the rendition when an original does no
 meanwhile), and only then says it cannot be played; the detail of `/live/media/{id}` has `video { durationMs, width, height, frameRate, videoCodec,
 audioCodec, play { state, url, mime, codecs, error } }`.
 **What is set on a video** (ThixPhoto's FORMAT.md "Videos", `docs/APP-API.md`): the four sidecar properties `thixphoto:TrimStart|TrimEnd|PosterTime|Mute` (seconds,
-at most three decimals; the strict reader `XmpSidecar.ParseSeconds`, both forms, any description; owned only by a video edit – `XmpSidecar.VideoProperties`, never
+at most three decimals; the strict reader `XmpSidecar.ParseSeconds` – the shared rule `^[0-9]{1,5}(\.[0-9]{1,9})?$`, rounded half away from zero, anything
+else and more than a day absent, never an exception –, both forms, any description; owned only by a video edit – `XmpSidecar.VideoProperties`, never
 in `OwnedProperties`: a change of marks or of the development leaves them byte for byte; `ReaderVersion` 4) and the turn and mirror of the development, copied
 into `Media.VideoEdit` (JSON of `VideoEdit`, ms) and `Media.Develop`; a photo ignores them. `MarkService.SetVideoAsync` (web `POST /live/media/{id}/video`, API
-`PUT …/video`) merges a change (`VideoChanges.Merge`: left out keeps, null clears the end and the poster, the 400s on the merged edit), Editor only, never the video
-of a Live Photo; Adobe's `IMG_0001.xmp` is never a video's when a photo of its name lies beside it (`XmpSidecar.PhotoBeside`: the scan's sync, a write, a read of
-one photo, a move, the trash, an import). The reading rules (`VideoEdit.Range`, `PosterMs`: a range under 0.1 s is none, an end behind the file is its end, the
-poster inside the range or 1 s after its start) are ThixPhoto's. **The key of a video's tile** is `VideoEdit.KeyOf` (`video-1|content|rotation|flip|poster`,
-null for the tile of the unedited video) through `MarkService.KeyOf` – the one place every writer of `DevelopHash` asks (indexer, sidecar read, write, restore,
-`RekeyAsync`; `KeyRevision` `…/video-1` rekeyed every video once); `VideoPosters` makes it (one ffmpeg at a time, the rendition in the data volume or the
-original, the pixels made square, turned then mirrored, a poster behind the last frame the last frame, failures waiting 5/15/60 minutes; `DevelopRenderer` never
-reads a video). The grid shows the length of the range and the shape of the turn. **The edited render** (`VideoPlayback.RenderArguments`: from the original,
-from the first frame at least the start minus a millisecond, `setpts` to 0, as long as the range, turned, AAC 96k/160k or none, CRF 20) is a job of the worker
-(`CacheKind.Render`, `r/ab/<key>.mp4`, the key `VideoPlayback.RenderKeyOf`; failures kept in memory; gone a day after its last download); `/media/{id}/developed`
-of a video, `/s/{token}/media/{id}/developed` (only with the right to download) and the API's `render` answer it like the play (200, 202, 503, 422). **A link
-of a trimmed or muted video** plays its render and its original is 404 (the visitor gets nothing cut or silenced); the edit mode says so. **The pictures of the
-timeline** (`CacheKind.Strip`, `b/ab/<key>.jpg`, `Media.StripState`; one every 2 s or more, ten in a row, 90 high, square): made with a rendition, or by the
-background lane after its conversions; `/media/{id}/strip?v=`, kept for good. The detail's `video` also has `trimmedMs`, `edit`, `edited`, `strip`, `canEdit`,
-`developed`, `convertible`, `linkRenders`.
+`PUT …/video`, which waits at most 5 s for the new tile) merges a change (`VideoChanges.Merge`: left out keeps, null clears the end and the poster, the 400s on
+the merged edit), Editor only, never the video of a Live Photo; every read-modify-write of a sidecar holds it (`MarkService.HoldSidecarAsync`, keyed by storage
+and path: a star landing while a video is saved keeps the trim); Adobe's `IMG_0001.xmp` is never a video's when a photo of its name lies beside it
+(`XmpSidecar.PhotoBeside`: the scan's sync, a write, a read of one photo, a move, the trash, an import). The reading rules (`VideoEdit.Range`, `PosterMs`: a
+range under 0.1 s is none, an end behind the file is its end, the poster inside the range or 1 s after its start) are ThixPhoto's; with the length unknown (a
+WebM without one) an end set counts as a trim (`Trims`; the edit mode then takes the length the browser finds). **The key of a video's tile** is
+`VideoEdit.KeyOf` (`video-1|content|rotation|flip|poster`, null for the tile of the unedited video) through `MarkService.KeyOf` – the one place every writer of
+`DevelopHash` asks (indexer, sidecar read, write, restore, `RekeyAsync`; `KeyRevision` `…/video-1` rekeyed every video once); `VideoPosters` makes it (one
+ffmpeg at a time, the rendition in the data volume or the original, the pixels made square, turned then mirrored, a poster behind the last frame the last frame,
+failures waiting 5/15/60 minutes – not a cache that refused the result a moment, that is tried again at once; `DevelopRenderer` never reads a video). The grid
+shows the length of the range and the shape of the turn. **The edited render** (`VideoPlayback.RenderArguments`: from the original, from the first frame at
+least the start minus a millisecond, `setpts` to 0, as long as the range, turned, AAC 96k/160k or none, CRF 20) is a job of the worker (`CacheKind.Render`,
+`r/ab/<key>.mp4`, the key `VideoPlayback.RenderKeyOf`; ffmpeg failing answered 422 for 5, 15, 60 minutes and forgotten by the administration's retry, a
+timeout waits like any job; gone a day after its last use – `r-used/ab/<key>` in the data volume keeps that time, also for a cache on a storage);
+`/media/{id}/developed` of a video, `/s/{token}/media/{id}/developed` (only with the right to download) and the API's `render` answer it like the play (200,
+202, 503, 422; 422 at once without ffmpeg or an H.264 encoder, `VideoEndpoints.CanRender`; 404 for a sound alone whose sound is removed, `RendersNothing` – the
+detail then offers no render). **A link of a trimmed or muted video** (`VideoService.LinkPlaysRender`) plays its render – nothing without ffmpeg – and gets
+nothing of the whole file: its original, its strip and the picture of the whole video are 404 (its tile and preview are the edited cover picture whatever `?v=`
+asks, 503 while it is made), its ZIP has the render as "… (bearbeitet).mp4" once it is made and else leaves the video out (`SharedFile.RenderKey`); the edit mode
+says so. **The pictures of the timeline** (`CacheKind.Strip`, `b/ab/<key>.jpg`, `Media.StripState`; one every 2 s or more, ten in a row, 90 high, square, a
+tile `trunc(90*dar/2)*2` wide as ffmpeg makes it – the player measures the JPEG): made with a rendition (from it, or from the file read for it), or by the
+background lane after its conversions from a rendition in the data volume or a local original – never a remote file copied only for them; `/media/{id}/strip?v=`,
+kept for good. The detail's `video` also has `trimmedMs`, `edit`, `edited`, `strip`, `canEdit`, `developed`, `convertible`, `linkRenders`. Whatever the cache
+stores (thumbnails, renditions, renders, strips) is moved into place with a retry of a sharing violation (`ThumbnailCache.MoveIntoAsync`); `VideoTools` reads
+what ffmpeg says when it is asked whether it is there and asks again after a timeout (never keeps a false of a busy start).
 
 **UI (MatDesign rules)**: CRUD = list page (toolbar above, table/cards, pager under it, actions left below) + separate edit page (Save, Back, space, Delete); a
 storage has **tabs** (General, Access), System has tabs (General, Thumbnails, Import, Videos, People). The grid and the viewer are the special UI of the app (the viewer on black),
