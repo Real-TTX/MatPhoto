@@ -6,7 +6,7 @@
    the info panel, favourites, lists, the trash. On the page of a link (/s/{token}) the same grid and viewer read from the link, without selection, favourites,
    lists and the trash, and download only when the link allows it. */
 import { t, el, icon, request, toast } from './util.js';
-import { VideoPlayer } from './video.js';
+import { VideoPlayer, VideoEditor, downloadRendered } from './video.js';
 
 const GAP = 4;
 const SIZES = { s: 120, m: 190, l: 280 };
@@ -142,6 +142,12 @@ class PhotoGrid {
   }
 
   /** Changes the marks of photos in the grid (after the viewer or the selection set them). */
+  /** A tile changed (an edited video: its poster, its shape, its length). */
+  setItem(id, change) {
+    for (const item of this.flat()) if (item.i === id) Object.assign(item, change);
+    this.redraw();
+  }
+
   setMarks(ids, change) {
     const set = new Set(ids);
     for (const item of this.flat()) {
@@ -764,6 +770,7 @@ class Viewer {
     this.infoButton = button('info', t('Viewer.Info'), 'info', { 'aria-pressed': 'false' });
     this.trashButton = button('trash', t('Grid.Trash'), 'trash');
     this.editedButton = button('edited', t('Viewer.DownloadEdited'), 'sliders', { hidden: true });
+    this.videoEditButton = button('videoedit', t('Viewer.EditVideo'), 'edit', { hidden: true });
     this.liveButton = el('button', { type: 'button', class: 'md-viewer__live', dataset: { v: 'live' }, hidden: true }, icon('live'), el('span', { text: 'LIVE' }));
     this.stage = el('div', { class: 'md-viewer__stage' });
     this.info = el('aside', { class: 'md-viewer__info', 'aria-label': t('Viewer.Info'), hidden: true });
@@ -782,6 +789,7 @@ class Viewer {
           share ? null : button('list', t('Grid.AddToList'), 'list-plus'),
           this.grid.canDownload ? button('download', t('Viewer.Download'), 'download') : null,
           share ? null : this.editedButton,
+          share ? null : this.videoEditButton,
           share ? null : this.trashButton,
           this.infoButton)),
       el('div', { class: 'md-viewer__body' }, this.stage, this.prev, this.next, this.info));
@@ -829,6 +837,7 @@ class Viewer {
     const id = this.id;
     const k = item?.k || detail?.hash;
     const isVideo = item ? !!item.v : detail?.type === 'video';
+    this.closeEditor();
     this.player?.destroy();
     this.player = null;
     this.stage.replaceChildren();
@@ -892,7 +901,11 @@ class Viewer {
     this.favButton.setAttribute('aria-pressed', d.favorite ? 'true' : 'false');
     this.favButton.classList.toggle('is-on', d.favorite);
     this.trashButton.hidden = !d.canEdit;
-    this.editedButton.hidden = !d.developed;
+    // a video: its edits are made in the edit mode, its downloads are in the menu of the download
+    this.editedButton.hidden = !d.developed || d.type === 'video';
+    this.videoEditButton.hidden = !d.video?.canEdit;
+    // the edit mode of a video keeps the place of the info until it closes
+    if (this.editor) return;
     this.info.replaceChildren(...[
       el('h2', { class: 'md-viewer__info-title', text: t('Viewer.Info') }),
       this.marksSection(d),
@@ -1070,12 +1083,13 @@ class Viewer {
         break;
       }
       case 'download': {
-        const a = el('a', { href: originalUrl(id) + '?download=true', download: this.detail?.name || '' });
-        document.body.append(a);
-        a.click();
-        a.remove();
+        // a video edited, or one no browser plays as it is: the original or the MP4 MatPhoto makes
+        const video = this.detail?.video;
+        if (video?.developed && (video.edited || video.convertible)) { this.downloadMenu(video); break; }
+        this.downloadOriginal();
         break;
       }
+      case 'videoedit': this.openEditor(); break;
       case 'trash': {
         const ok = await window.MatUi.confirm(t('Grid.TrashOne'), { danger: true, ok: t('Grid.Trash'), title: t('Grid.Trash') });
         if (!ok) return;
@@ -1102,9 +1116,71 @@ class Viewer {
     this.show(item.i);
   }
 
+  downloadOriginal() {
+    const a = el('a', { href: originalUrl(this.id) + '?download=true', download: this.detail?.name || '' });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
+  /** The menu of the download of a video: the original, or the MP4 MatPhoto makes (edited: "Bearbeitet (MP4)", else "Als MP4"). */
+  downloadMenu(video) {
+    this.node.querySelector('.md-menu')?.remove();
+    const anchor = this.node.querySelector('[data-v="download"]');
+    const close = () => { menu.remove(); document.removeEventListener('pointerdown', outside, true); };
+    const outside = e => { if (!menu.contains(e.target)) close(); };
+    const item = (text, ico, run) => el('button', { type: 'button', role: 'menuitem', class: 'md-menu__item', onclick: () => { close(); run(); } }, icon(ico), el('span', { text }));
+    const menu = el('div', { class: 'md-menu', role: 'menu' },
+      item(t('Viewer.DownloadOriginal'), 'download', () => this.downloadOriginal()),
+      item(video.edited ? t('Viewer.DownloadEditedVideo') : t('Viewer.DownloadMp4'), 'video', () => downloadRendered(video.developed, this.stage)));
+    menu.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close(); anchor?.focus(); } });
+    const box = anchor.getBoundingClientRect();
+    menu.style.top = `${box.bottom + 4}px`;
+    menu.style.right = `${Math.max(8, window.innerWidth - box.right)}px`;
+    this.node.append(menu);
+    document.addEventListener('pointerdown', outside, true);
+    menu.querySelector('button').focus();
+  }
+
+  /** The edit mode of a video (an Editor): in the place of the info (a sheet on a phone). */
+  openEditor() {
+    const video = this.detail?.video;
+    if (!video?.canEdit || !this.player || this.editor) return;
+    const id = this.id;
+    this.infoWasHidden = this.info.hidden;
+    this.editor = new VideoEditor({
+      player: this.player, video, id,
+      onClose: () => this.closeEditor(),
+      onSaved: detail => {
+        if (this.id !== id) return;
+        this.detail = detail;
+        this.describe(detail);
+        const v = detail.video;
+        const turned = (v.edit.rotation || 0) % 2 === 1;
+        this.grid.setItem?.(id, { k: detail.hash, w: turned ? detail.height : detail.width, h: turned ? detail.width : detail.height, v: Math.max(1, v.trimmedMs || 1) });
+        this.player.setEdit(v.edit, v.durationMs);
+        toast(t('Viewer.VideoSaved'), 'success');
+      },
+    });
+    this.info.replaceChildren(this.editor.node);
+    this.info.hidden = false;
+    this.node.classList.add('is-editing');
+    this.editor.node.querySelector('.md-vedit__handle')?.focus();
+  }
+
+  closeEditor() {
+    if (!this.editor) return;
+    this.editor = null;
+    this.node.classList.remove('is-editing');
+    this.info.hidden = this.infoWasHidden;
+    if (this.detail) this.describe(this.detail);
+    this.node.focus({ preventScroll: true });
+  }
+
   close(fromHistory) {
     if (this.node.hidden) return;
     this.stopSlideshow();
+    this.closeEditor();
     this.node.hidden = true;
     this.player?.destroy();
     this.player = null;
@@ -1116,6 +1192,7 @@ class Viewer {
 
   key(e) {
     if (e.target.closest('input, textarea, select')) return;
+    if (this.editor?.key(e)) { e.preventDefault(); return; }
     if (this.player?.key(e)) { e.preventDefault(); return; }
     if (e.key === 'Escape') { e.preventDefault(); if (this.zoom > 1) this.resetZoom(); else this.close(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); this.go(1); }
