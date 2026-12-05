@@ -51,11 +51,14 @@ public sealed record VideoEdit
         return end - start < MinRangeMs ? (0, duration) : (start, end);
     }
 
-    /// <summary>Whether the range shown is less than the whole video (a link then gets the edited render, never the whole file).</summary>
+    /// <summary>
+    /// Whether the range shown is less than the whole video (a link then gets the edited render, never the whole file). With the duration not known (a WebM
+    /// without one) an end set counts: it may cut what follows.
+    /// </summary>
     public bool Trims(int durationMs)
     {
         var (start, end) = Range(durationMs);
-        return start > 0 || (durationMs > 0 && end < durationMs);
+        return start > 0 || end < (durationMs > 0 ? durationMs : int.MaxValue);
     }
 
     /// <summary>

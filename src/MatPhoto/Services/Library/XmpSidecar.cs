@@ -455,39 +455,29 @@ public static class XmpSidecar
     }
 
     /// <summary>
-    /// The strict reader of a time of the video properties (the same table in ThixPhoto and MatPhoto): the text trimmed must be digits with at most one point
-    /// and digits after it (<c>^[0-9]+(\.[0-9]+)?$</c>), rounded to the millisecond; anything else – a sign, an exponent, NaN, a comma, nothing – and a value
-    /// above a day counts as absent.
+    /// The strict reader of a time of the video properties (the same rule and table in ThixPhoto and MatPhoto): the text trimmed must be one to five digits,
+    /// optionally a point and one to nine digits (<c>^[0-9]{1,5}(\.[0-9]{1,9})?$</c>; leading zeros count as digits), rounded half away from zero to the
+    /// millisecond; anything else – a sign, an exponent, NaN, a comma, more digits, nothing – and a value above a day counts as absent, never an error.
     /// </summary>
     public static int? ParseSeconds(string? text)
     {
         var value = (text ?? string.Empty).Trim();
-        if (value.Length == 0 || value.Length > 40 || !char.IsAsciiDigit(value[0]) || !char.IsAsciiDigit(value[^1]))
+        var point = value.IndexOf('.', StringComparison.Ordinal);
+        var whole = point < 0 ? value : value[..point];
+        var fraction = point < 0 ? null : value[(point + 1)..];
+        if (whole.Length is < 1 or > 5 || whole.AsSpan().ContainsAnyExcept(AsciiDigits)
+            || (fraction is not null && (fraction.Length is < 1 or > 9 || fraction.AsSpan().ContainsAnyExcept(AsciiDigits))))
         {
             return null;
         }
 
-        var points = 0;
-        foreach (var c in value)
-        {
-            if (c == '.')
-            {
-                points++;
-            }
-            else if (!char.IsAsciiDigit(c))
-            {
-                return null;
-            }
-        }
-
-        if (points > 1 || !decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var seconds))
-        {
-            return null;
-        }
-
+        // at most 14 digits: exact in a decimal, the milliseconds below 10^8 – nothing overflows
+        var seconds = decimal.Parse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture);
         var ms = Math.Round(seconds * 1000, MidpointRounding.AwayFromZero);
         return ms > VideoEdit.MaxMs ? null : (int)ms;
     }
+
+    private static readonly System.Buffers.SearchValues<char> AsciiDigits = System.Buffers.SearchValues.Create("0123456789");
 
     /// <summary>A time as the video properties write it: seconds, a point, at most three decimals, no trailing zeros (<c>1.2</c>, <c>45</c>, <c>0.033</c>).</summary>
     public static string FormatSeconds(int ms) => (Math.Max(0, ms) / 1000m).ToString("0.###", CultureInfo.InvariantCulture);
