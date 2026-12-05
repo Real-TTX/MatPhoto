@@ -31,6 +31,7 @@
   "Viewer.EditedFile": { "en": "{0} (edited).jpg", "de": "{0} (bearbeitet).jpg" },
   "Viewer.Developed": { "en": "Edited", "de": "Bearbeitet" },
   "Viewer.DevelopedText": { "en": "Shown with its development (ThixPhoto); the file itself is unchanged", "de": "Mit seiner Entwicklung gezeigt (ThixPhoto); die Datei selbst ist unverändert" },
+  "Viewer.VideoConverted": { "en": "converted for the browser", "de": "für den Browser umgewandelt" },
   "Viewer.DateSource.None": { "en": "No date", "de": "Kein Datum" },
   "Viewer.DateSource.Exif": { "en": "Date of the camera", "de": "Datum der Kamera" },
   "Viewer.DateSource.FileName": { "en": "Date from the file name", "de": "Datum aus dem Dateinamen" },

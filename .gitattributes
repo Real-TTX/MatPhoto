@@ -4,3 +4,8 @@
 *.png binary
 *.ico binary
 *.zip binary
+*.3gp binary
+*.mov binary
+*.mp4 binary
+*.avi binary
+*.wmv binary

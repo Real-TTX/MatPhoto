@@ -229,6 +229,7 @@ app.MapPost("/language", async (HttpContext http, CurrentUser me, AppDbContext d
 app.MapGet("/health", async (AppDbContext db) => await db.Database.CanConnectAsync() ? Results.Ok("ok") : Results.StatusCode(503)).AllowAnonymous();
 
 app.MapLibraryEndpoints();
+app.MapVideoEndpoints();
 MatPhoto.Services.Apps.AppApiEndpoints.MapAppApi(app);
 app.MapMatPlatform();
 app.MapRazorPages();

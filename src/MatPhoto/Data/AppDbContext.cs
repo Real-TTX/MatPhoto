@@ -165,6 +165,10 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
             e.Property(x => x.Country).HasMaxLength(100);
             e.Property(x => x.CountryCode).HasMaxLength(2);
             e.Property(x => x.VideoCodec).HasMaxLength(40);
+            e.Property(x => x.AudioCodec).HasMaxLength(40);
+            e.Property(x => x.PlayCodecs).HasMaxLength(100);
+            e.Property(x => x.PlayError).HasMaxLength(500);
+            e.HasIndex(x => x.PlayState);
             e.Property(x => x.ThumbError).HasMaxLength(500);
             e.Property(x => x.Title).HasMaxLength(500);
             e.Property(x => x.Caption).HasMaxLength(4000);

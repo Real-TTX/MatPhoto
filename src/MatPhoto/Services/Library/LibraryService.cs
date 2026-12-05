@@ -58,7 +58,11 @@ public sealed record MediaDetail(
     bool BrowserCanShow,
     IReadOnlyList<Faces.PhotoPerson> People,
     PhotoMarks? Marks = null,
-    bool Developed = false);
+    bool Developed = false,
+    VideoPlay? Play = null);
+
+/// <summary>How a video plays (the viewer's player): its sound, its frame rate and the way into the browser.</summary>
+public sealed record VideoPlay(string? AudioCodec, float? FrameRate, PlayMode Mode, PlayState State, string? Codecs, string? Error);
 
 /// <summary>A card of Explore: an automatic album with its number of photos and the photo on its cover.</summary>
 public sealed record ExploreCard(string Scope, string Title, string? Subtitle, int Count, long? CoverId, string? CoverHash, string Icon);
@@ -226,7 +230,7 @@ public static class LibraryService
             m.LensModel, m.FNumber, m.ExposureTime, m.Iso, m.FocalLength, m.Latitude, m.Longitude, m.Altitude, m.City, m.Region, m.Country, m.CountryCode, m.DurationMs, m.VideoCodec,
             m.LiveVideoId, m.DevelopHash ?? m.ContentHash, m.ThumbState == ThumbState.Ready, m.AlbumId, m.Album?.Name ?? string.Empty, m.StorageId, m.Storage?.Name ?? string.Empty,
             canEdit, favorite, lists.Select(l => (l.CollectionId, l.Name)).ToList(), format?.BrowserCanShow ?? false, await Faces.PeopleService.OnPhotoAsync(db, mediaId, ct),
-            PhotoMarks.Of(m), m.DevelopHash is not null);
+            PhotoMarks.Of(m), m.DevelopHash is not null, m.Type == MediaType.Video ? new VideoPlay(m.AudioCodec, m.FrameRate, m.PlayMode, m.PlayState, m.PlayCodecs, m.PlayError) : null);
     }
 
     /// <summary>

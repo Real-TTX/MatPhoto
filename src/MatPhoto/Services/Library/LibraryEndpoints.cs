@@ -29,6 +29,9 @@ public static class LibrarySetup
         services.AddSingleton<LibrarySettings>();
         services.AddSingleton<ThumbnailCache>();
         services.AddSingleton<VideoTools>();
+        services.AddSingleton<VideoCache>();
+        services.AddSingleton<VideoWorker>();
+        services.AddHostedService(sp => sp.GetRequiredService<VideoWorker>());
         services.AddSingleton<MediaIndexer>();
         services.AddSingleton<DevelopRenderer>();
         services.AddSingleton<LibraryScanner>();
@@ -130,7 +133,7 @@ public static class LibraryEndpoints
                 ? Items(await LibraryService.ItemsAsync(db, view.OwnerId, view.Scope, bucket ?? string.Empty, offset ?? 0, limit ?? 500, http.RequestAborted), favorites: false)
                 : Results.NotFound());
 
-        shared.MapGet("/live/media/{id:long}", async (string token, long id, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory) =>
+        shared.MapGet("/live/media/{id:long}", async (string token, long id, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory, VideoTools tools) =>
         {
             if (await OpenShareAsync(token, http, db, settings, memory) is not { } view || await ShareService.FileAsync(db, view, id, http.RequestAborted) is null)
             {
@@ -138,7 +141,7 @@ public static class LibraryEndpoints
             }
 
             var d = await LibraryService.DetailAsync(db, view.OwnerId, id, http.RequestAborted);
-            return d is null ? Results.NotFound() : Results.Json(Describe(d, view), Json);
+            return d is null ? Results.NotFound() : Results.Json(Describe(d, view, tools.IsAvailable), Json);
         });
 
         shared.MapGet("/media/{id:long}/thumb", (string token, long id, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory, ThumbnailCache cache,
@@ -234,10 +237,10 @@ public static class LibraryEndpoints
         live.MapGet("/keywords", async (string? q, AppDbContext db, CurrentUser me, CancellationToken ct) =>
             Results.Json(new { keywords = await LibraryService.KeywordsAsync(db, me.RequiredId, q, ct) }, Json));
 
-        live.MapGet("/media/{id:long}", async (long id, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+        live.MapGet("/media/{id:long}", async (long id, AppDbContext db, CurrentUser me, VideoTools tools, CancellationToken ct) =>
         {
             var d = await LibraryService.DetailAsync(db, me.RequiredId, id, ct);
-            return d is null ? Results.NotFound() : Results.Json(Describe(d, null), Json);
+            return d is null ? Results.NotFound() : Results.Json(Describe(d, null, tools.IsAvailable), Json);
         });
 
         live.MapPost("/media/favorite", async (IdsRequest body, AppDbContext db, CurrentUser me, CancellationToken ct) =>
@@ -589,7 +592,7 @@ public static class LibraryEndpoints
         => (mime.StartsWith("image/", StringComparison.Ordinal) || mime.StartsWith("video/", StringComparison.Ordinal)) && mime != "image/svg+xml";
 
     /// <summary>An original gets a policy of its own: nothing runs, nothing loads.</summary>
-    private static void OriginalHeaders(HttpContext http)
+    internal static void OriginalHeaders(HttpContext http)
     {
         var headers = http.Response.Headers;
         headers[HeaderNames.XContentTypeOptions] = "nosniff";
@@ -705,7 +708,7 @@ public static class LibraryEndpoints
     /// The link of a request of a visitor, kept 30 seconds in memory (a grid asks for hundreds of thumbnails); a link that does not open is not kept, and a change or
     /// the withdrawal of a link forgets it at once (<see cref="ForgetShare"/>).
     /// </summary>
-    private static async Task<SharedView?> OpenShareAsync(string token, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory)
+    internal static async Task<SharedView?> OpenShareAsync(string token, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory)
     {
         http.Response.Headers["X-Robots-Tag"] = "noindex, nofollow";
         if (!settings.Current.SharingEnabled || !ShareService.IsToken(token))
@@ -802,7 +805,7 @@ public static class LibraryEndpoints
     }, Json);
 
     /// <summary>The info of the viewer; for a visitor of a link (<paramref name="share"/>) without the place, the album, the people and anything of the person who shared it.</summary>
-    private static object Describe(MediaDetail d, SharedView? share)
+    private static object Describe(MediaDetail d, SharedView? share, bool videoTools)
     {
         var culture = CultureInfo.CurrentUICulture;
         var rows = new List<object>();
@@ -832,7 +835,7 @@ public static class LibraryEndpoints
         Row("camera", Text.T("Viewer.Camera"), camera, string.Join(" · ", new[] { d.LensModel, exposure }.Where(s => !string.IsNullOrWhiteSpace(s))));
         var size = d.Width > 0 ? $"{d.Width} × {d.Height}" + (d.Type == MediaType.Photo ? $" · {Math.Round(d.Width * (double)d.Height / 1_000_000, 1).ToString(culture)} MP" : string.Empty) : null;
         Row(d.Type == MediaType.Video ? "video" : "image", d.FileName, string.Join(" · ", new[] { size, Ui.Bytes(d.Size) }.Where(s => s is not null)),
-            d.DurationMs is { } ms ? TimeSpan.FromMilliseconds(ms).ToString(ms >= 3_600_000 ? @"h\:mm\:ss" : @"m\:ss", culture) + (d.VideoCodec is null ? string.Empty : " · " + d.VideoCodec.ToUpperInvariant()) : null);
+            d.Type == MediaType.Video ? VideoLine(d, videoTools) : null);
         if (share is null && (d.City is not null || d.Latitude is not null))
         {
             var place = string.Join(", ", new[] { d.City, d.Region, d.CountryCode is null ? null : GeoPlaces.CountryName(d.CountryCode, d.Country) }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct());
@@ -883,7 +886,63 @@ public static class LibraryEndpoints
             }),
             title = date.ToString("D", culture),
             rows,
+            video = d.Play is { } play ? new
+            {
+                durationMs = d.DurationMs,
+                width = d.Width,
+                height = d.Height,
+                frameRate = play.FrameRate,
+                videoCodec = d.VideoCodec,
+                audioCodec = play.AudioCodec,
+                play = new
+                {
+                    state = !videoTools ? "direct" : PlayStateName(play),
+                    url = (share is null ? string.Empty : "/s/" + share.Token) + $"/media/{d.Id.ToString(CultureInfo.InvariantCulture)}/play",
+                    mime = !videoTools ? d.MimeType : d.MimeType == "video/webm" && play.Mode == PlayMode.Browser ? "video/webm" : "video/mp4",
+                    codecs = play.Mode == PlayMode.Browser ? play.Codecs : null,
+                    error = play.State == PlayState.Failed || play.Mode == PlayMode.None ? play.Error : null,
+                },
+            } : null,
         };
+    }
+
+    /// <summary>
+    /// The way of a video for the player: <c>direct</c> (the original plays), <c>browser</c> (the original plays where the browser knows its codecs), <c>ready</c>
+    /// (the rendition is made), <c>pending</c> (it is made when asked), <c>failed</c>.
+    /// </summary>
+    private static string PlayStateName(VideoPlay play) => play.Mode switch
+    {
+        PlayMode.Direct => "direct",
+        PlayMode.Browser => "browser",
+        PlayMode.None => "failed",
+        _ => play.State switch { PlayState.Ready => "ready", PlayState.Failed => "failed", _ => "pending" },
+    };
+
+    /// <summary>The second line of the file of a video: its length, its codecs and whether the browser gets a rendition ("0:06 · H.263 · AMR-NB · converted for the browser").</summary>
+    private static string? VideoLine(MediaDetail d, bool videoTools)
+    {
+        var parts = new List<string>();
+        if (d.DurationMs is { } ms)
+        {
+            parts.Add(TimeSpan.FromMilliseconds(ms).ToString(ms >= 3_600_000 ? @"h\:mm\:ss" : @"m\:ss", CultureInfo.CurrentUICulture));
+        }
+
+        if (d.VideoCodec is { } video)
+        {
+            parts.Add(VideoPlayback.CodecName(video));
+        }
+
+        if (d.Play?.AudioCodec is { } audio)
+        {
+            parts.Add(VideoPlayback.CodecName(audio));
+        }
+
+        if (videoTools && d.Play is { Mode: PlayMode.Remux or PlayMode.Transcode })
+        {
+            parts.Add(Text.T("Viewer.VideoConverted"));
+        }
+
+        return parts.Count == 0 ? null : string.Join(" · ", parts);
     }
 
     private static string BucketLabel(TimelineBucket b)

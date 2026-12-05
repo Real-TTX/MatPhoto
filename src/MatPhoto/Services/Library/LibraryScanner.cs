@@ -48,7 +48,8 @@ public sealed class ScanProgress
 /// newest first, three at a time). A file that moved inside the storage is found by its content and keeps its record (favourites and lists stay). Files that are gone
 /// are removed from the library, folders that are gone lose their album. Live Photos (a photo and a short video of the same name) become one item.
 /// </summary>
-public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnections connections, MediaIndexer indexer, ILogger<LibraryScanner> log) : BackgroundService
+public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnections connections, MediaIndexer indexer, ILogger<LibraryScanner> log, VideoWorker? video = null)
+    : BackgroundService
 {
     private const int Parallelism = 3;
 
@@ -216,6 +217,9 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         }
 
         progress.FinishedUtc = DateTime.UtcNow;
+
+        // the videos it found are prepared for the browser in the background
+        video?.Wake();
         progress.Current = null;
         using (var scope = scopes.CreateScope())
         {

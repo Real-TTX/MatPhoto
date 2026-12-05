@@ -59,6 +59,18 @@ public sealed class MediaFacts
 
     public string? VideoCodec { get; set; }
 
+    public string? AudioCodec { get; set; }
+
+    public float? FrameRate { get; set; }
+
+    /// <summary>How a browser gets the video (<see cref="VideoPlayback.Decide"/>); <see cref="PlayMode.Unknown"/> when ffprobe could not be asked.</summary>
+    public PlayMode PlayMode { get; set; }
+
+    public string? PlayCodecs { get; set; }
+
+    /// <summary>Why the video cannot be played (<see cref="PlayMode.None"/>).</summary>
+    public string? PlayError { get; set; }
+
     public bool ThumbReady { get; set; }
 
     public string? ThumbError { get; set; }
@@ -66,6 +78,7 @@ public sealed class MediaFacts
     /// <summary>Copies the facts into a record of the library.</summary>
     public void ApplyTo(Media m)
     {
+        var rendition = (m.ContentHash, m.Size, m.FileModified, m.PlayMode);
         m.Type = Type;
         m.Traits = (m.Traits & (MediaTraits.LivePhoto | MediaTraits.LiveVideo)) | Traits;
         m.MimeType = MimeType;
@@ -101,6 +114,22 @@ public sealed class MediaFacts
         m.CountryCode = Place?.CountryCode;
         m.DurationMs = DurationMs;
         m.VideoCodec = VideoCodec;
+        m.AudioCodec = AudioCodec;
+        m.FrameRate = FrameRate;
+        m.PlayCodecs = PlayCodecs;
+        if (Type != MediaType.Video)
+        {
+            (m.PlayMode, m.PlayState, m.PlayError, m.PlayBytes) = (PlayMode.Unknown, PlayState.None, null, null);
+        }
+        else if (rendition != (m.ContentHash, m.Size, m.FileModified, PlayMode))
+        {
+            // another file (its rendition has another key) or another way into the browser: made again when one is needed
+            m.PlayMode = PlayMode;
+            m.PlayState = PlayMode == PlayMode.None ? PlayState.Failed : VideoPlayback.NeedsRendition(PlayMode) ? PlayState.Pending : PlayState.None;
+            m.PlayError = PlayError is { Length: > 500 } p ? p[..500] : PlayError;
+            m.PlayBytes = null;
+        }
+
         m.ThumbState = ThumbReady ? ThumbState.Ready : ThumbState.Failed;
         m.ThumbError = ThumbError is { Length: > 500 } e ? e[..500] : ThumbError;
 
@@ -238,8 +267,19 @@ public sealed class MediaIndexer(ThumbnailCache cache, VideoTools video, Library
                 meta = MetadataReader.Read(stream, format);
             }
 
-            if (await video.InfoAsync(file, ct) is { } info)
+            var info = await video.InfoAsync(file, ct);
+            if (video.IsAvailable)
             {
+                var decision = VideoPlayback.Decide(info, path);
+                facts.PlayMode = decision.Mode;
+                facts.PlayCodecs = decision.Codecs;
+                facts.PlayError = decision.Reason;
+            }
+
+            if (info is not null)
+            {
+                facts.AudioCodec = info.AudioCodec;
+                facts.FrameRate = info.FrameRate is { } rate ? (float)rate : null;
                 meta.Width = info.Width > 0 ? info.Width : meta.Width;
                 meta.Height = info.Height > 0 ? info.Height : meta.Height;
                 meta.DurationMs = info.DurationMs ?? meta.DurationMs;
@@ -258,7 +298,7 @@ public sealed class MediaIndexer(ThumbnailCache cache, VideoTools video, Library
 
             facts.Width = meta.Width;
             facts.Height = meta.Height;
-            var frame = await video.FrameAsync(file, meta.DurationMs, ct);
+            var frame = await video.FrameAsync(file, meta.DurationMs, ct, info);
             if (frame is null)
             {
                 facts.ThumbError = video.IsAvailable ? "ffmpeg could not read a frame of the video." : "ffmpeg is not installed.";
@@ -394,36 +434,53 @@ public sealed class MediaIndexer(ThumbnailCache cache, VideoTools video, Library
     /// A temporary copy of a remote video for ffmpeg: whole up to 256 MB; of a larger one the first 48 MB and the last 16 MB at their places in a file of the full
     /// length (the gap reads as zeros), which is where the frame at one second, the index of an MP4 and the start and end the hash reads lie.
     /// </summary>
-    private async Task<string> CopyForFfmpegAsync(IStorageProvider provider, string path, long size, CancellationToken ct)
+    private Task<string> CopyForFfmpegAsync(IStorageProvider provider, string path, long size, CancellationToken ct)
+        => CopyAsync(provider, path, size, _temp, whole: size <= FullCopyBytes, null, ct);
+
+    /// <summary>
+    /// A temporary copy of a video of a storage in <paramref name="folder"/>, named by a new id alone (never by the name of the file: ffmpeg would take its
+    /// extension as a hint): <paramref name="whole"/>, or its first 48 MB and last 16 MB at their places in a file of the full length. <paramref name="copied"/>
+    /// hears the bytes copied so far. A copy that fails is deleted.
+    /// </summary>
+    public static async Task<string> CopyAsync(IStorageProvider provider, string path, long size, string folder, bool whole, Action<long>? copied, CancellationToken ct)
     {
-        Directory.CreateDirectory(_temp);
-        var target = Path.Combine(_temp, $"{Guid.NewGuid():n}{Path.GetExtension(path).ToLowerInvariant()}");
-        await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-        if (size <= FullCopyBytes)
+        Directory.CreateDirectory(folder);
+        var target = Path.Combine(folder, $"{Guid.NewGuid():n}.part");
+        try
         {
-            await using var input = await provider.OpenReadAsync(path, 0, ct);
-            await input.CopyToAsync(output, ct);
+            await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            if (whole || size <= HeadBytes + TailBytes)
+            {
+                await using var input = await provider.OpenReadAsync(path, 0, ct);
+                await CopyAsync(input, output, long.MaxValue, 0, copied, ct);
+                return target;
+            }
+
+            output.SetLength(size);
+            await using (var head = await provider.OpenReadAsync(path, 0, ct))
+            {
+                await CopyAsync(head, output, HeadBytes, 0, copied, ct);
+            }
+
+            output.Seek(size - TailBytes, SeekOrigin.Begin);
+            await using (var tail = await provider.OpenReadAsync(path, size - TailBytes, ct))
+            {
+                await CopyAsync(tail, output, TailBytes, HeadBytes, copied, ct);
+            }
+
             return target;
         }
-
-        output.SetLength(size);
-        await using (var head = await provider.OpenReadAsync(path, 0, ct))
+        catch
         {
-            await CopyAsync(head, output, HeadBytes, ct);
+            File.Delete(target);
+            throw;
         }
-
-        output.Seek(size - TailBytes, SeekOrigin.Begin);
-        await using (var tail = await provider.OpenReadAsync(path, size - TailBytes, ct))
-        {
-            await CopyAsync(tail, output, TailBytes, ct);
-        }
-
-        return target;
     }
 
-    private static async Task CopyAsync(Stream input, Stream output, long count, CancellationToken ct)
+    private static async Task CopyAsync(Stream input, Stream output, long count, long before, Action<long>? copied, CancellationToken ct)
     {
         var buffer = new byte[81920];
+        var done = 0L;
         while (count > 0)
         {
             var read = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, count)), ct);
@@ -434,6 +491,8 @@ public sealed class MediaIndexer(ThumbnailCache cache, VideoTools video, Library
 
             await output.WriteAsync(buffer.AsMemory(0, read), ct);
             count -= read;
+            done += read;
+            copied?.Invoke(before + done);
         }
     }
 }

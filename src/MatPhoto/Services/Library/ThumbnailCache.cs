@@ -149,7 +149,8 @@ public sealed class ThumbnailCache(LibrarySettings settings, StorageConnections 
         return File.Exists(path) ? await File.ReadAllBytesAsync(path, ct) : null;
     }
 
-    private async Task<Storage?> StorageAsync(CancellationToken ct)
+    /// <summary>The storage that holds the cache, or null for the data volume (the renditions of the videos lie beside the thumbnails, <see cref="VideoCache"/>).</summary>
+    internal async Task<Storage?> StorageAsync(CancellationToken ct)
     {
         var id = settings.Current.CacheStorageId;
         if (id is null)

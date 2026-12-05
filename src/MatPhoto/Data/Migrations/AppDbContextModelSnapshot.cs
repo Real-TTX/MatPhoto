@@ -806,6 +806,10 @@ namespace MatPhoto.Data.Migrations
                     b.Property<double?>("Altitude")
                         .HasColumnType("double precision");
 
+                    b.Property<string>("AudioCodec")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
                     b.Property<string>("CameraMake")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -895,6 +899,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<double?>("FocalLength")
                         .HasColumnType("double precision");
 
+                    b.Property<float?>("FrameRate")
+                        .HasColumnType("real");
+
                     b.Property<int>("Height")
                         .HasColumnType("integer");
 
@@ -933,6 +940,26 @@ namespace MatPhoto.Data.Migrations
 
                     b.Property<long?>("PerceptualHash")
                         .HasColumnType("bigint");
+
+                    b.Property<long?>("PlayBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("PlayCodecs")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("PlayError")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<short>("PlayMode")
+                        .HasColumnType("smallint");
+
+                    b.Property<short>("PlayState")
+                        .HasColumnType("smallint");
+
+                    b.Property<DateTime?>("PlayUsedDate")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<short>("Rating")
                         .HasColumnType("smallint");
@@ -1009,6 +1036,8 @@ namespace MatPhoto.Data.Migrations
                     b.HasIndex("FaceState");
 
                     b.HasIndex("PerceptualHash");
+
+                    b.HasIndex("PlayState");
 
                     b.HasIndex("Rating")
                         .HasFilter("\"Rating\" > 0");
@@ -1403,6 +1432,12 @@ namespace MatPhoto.Data.Migrations
 
                     b.Property<long?>("UpdateUserId")
                         .HasColumnType("bigint");
+
+                    b.Property<int>("VideoCacheGb")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("VideoPrepare")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 

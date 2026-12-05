@@ -17,7 +17,8 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # the ffmpeg of the tests is the one of the image (Ubuntu 24.04: 6.1.1 with libx264)
+    runs-on: ubuntu-24.04
 
     # the tests of the business layer run against a real PostgreSQL (each test creates and drops a database of its own)
     services:
@@ -34,6 +35,8 @@ jobs:
           --health-retries 20
     env:
       MATPHOTO_TEST_DB: Host=localhost;Port=5432;Username=postgres;Password=postgres;Database=postgres
+      # the tests of the renditions run the real ffmpeg; without it they fail instead of being skipped
+      MATPHOTO_REQUIRE_FFMPEG: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +71,9 @@ jobs:
           -p:Channel=${{ steps.ver.outputs.channel }}
           -p:BuildNumber=${{ steps.ver.outputs.build }}
           -p:BuildDate=${{ steps.ver.outputs.date }}
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg && ffmpeg -version | head -1
 
       - name: Test
         run: dotnet test MatPhoto.slnx -c Release --no-build --verbosity normal --logger GitHubActions

@@ -13,6 +13,8 @@ storage (the NAS), keyed by the content hash. **Explore** makes automatic albums
 (videos, screenshots, selfies, panoramas, Live Photos, animations, RAW, no date, no place), years, cameras. **Duplicates**: the same file (SHA-256) and similar pictures
 (64-bit dHash). The **smart import** (upload or a folder of a storage) reads every file, marks duplicates and suggests albums by time, place and source folder; the
 person checks the names and MatPhoto copies or moves the files into folders. Nothing is ever deleted for good: "delete" moves into `.matphoto-trash/` of the storage.
+**Videos** play in every browser: what no browser plays (the 3GP of an old phone, AVI, WMV, MTS …) is converted by ffmpeg into an MP4 kept in the cache, in the
+background after a scan or at once when somebody plays it; the viewer has a player of its own.
 
 Part of the Mat family on **MatPlatform 2.4** (MatDesign `docs/APP-MODEL.md`): MatPhoto **consumes** `identity.oidc` (sign-in through **MatIdentity**) and
 `mail.smtp` (**MatSMTP**), both optional; it **contributes** the launcher Photos (quick actions Import, Albums, Explore, Favourites) and two admin widgets. **People**:
@@ -95,6 +97,23 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   develop pipeline (turn, crop, straighten clockwise; every new tool in its direction: golden hour, sky, foliage, glow, grain, noise reduction, texture, split
   toning, Verstärken; a flat photo stays flat to its edges; noise reduction and grain alike at every size, the noise reduction by the whole picture and the grain
   by the part shown, the exact small blur; foliage into orange without an edge).
+  `VideoTests` (unit): the way of each video into the browser by its codecs, never its name (`VideoPlayback.Decide`: 3GP H.263/AMR, AVI MJPEG, WMV, MPEG-4, VP9
+  profile 1, interlaced/10-bit/4:2:2 H.264, HEVC in MKV → Transcode; H.264 with PCM, AMR, AC-3 or in MKV/MTS → Remux; H.264 + AAC/MP3/none in the MP4 family →
+  Direct; HEVC/VP8/VP9 0/AV1 in MP4/MOV/WebM with browser sound → Browser with its RFC 6381 codecs; sound alone; nothing readable → None), the size as shown
+  (pixels of 12:11 made square, the file's turn), the arguments of ffmpeg (input only through `file` and the known demuxers, bwdif only for interlaced, `setsar`,
+  never larger, at most 1920, `-fps_mode vfr -enc_time_base:v 1/90000`, a key frame every 2 s, copied AAC never filtered, a bitrate for openh264, two threads in
+  the background), what a request to play gets (`VideoService.Choose`), the key of a rendition, the index first; **with a real ffmpeg** (`[FfmpegFact]`: skipped
+  without ffmpeg on the PATH, a failure with `MATPHOTO_REQUIRE_FFMPEG=1`, which CI sets – it installs ffmpeg 6.1.1 of Ubuntu 24.04, the image's): the fixtures of
+  `tests/MatPhoto.Tests/Fixtures/Video` (small synthetic files with `SHA256SUMS`, never a real video) – the 3GP made H.264 High 4:2:0 with AAC, the index first,
+  a key frame at most every 2 s, as long as the original ±0.1 s, the first frame at 0 and every frame kept; 12:11 pixels kept (176 × 144 shown 192 × 144, the
+  tile too); a WMV whose video starts at 0.046 s; the times of a variable frame rate; the AVI and the MOV with AAC copied (remux and conversion); an ffconcat
+  list or an HLS playlist under a video's name read as nothing. `VideoDbTests` (PostgreSQL and ffmpeg): the scan decides the ways, the worker makes each
+  rendition once (two records of one file share it), a changed file again; a shared link plays with ranges and without the right to download, a HEAD starts
+  nothing, a GET 202 with `Retry-After`, `?r=1` the rendition of a video whose original plays, 404 outside the link, 422 with the reason; a file no video and a
+  conversion that fails are failed until an administrator retries them, the background leaves them; a remote video is probed from its ends, copied whole only to
+  be converted and the copies go, a storage that fails leaves it waiting (not failed); the cache kept to its size without a rendition played within a day, an
+  evicted video made again when played, a rendition no record has deleted (not one of the last hour). Locally the LGPL build of BtbN (no libx264) converts with
+  libopenh264; its folder on the PATH runs the real-ffmpeg tests.
 - **Run / test the app: always rebuild the container** (`./scripts/redeploy.ps1`, `-Clean` for empty volumes). CSS, JS and cshtml are baked into the image.
 - **Sample photos:** `dotnet run --project tools/SampleData -- sample-data` (48 files with EXIF dates, GPS, cameras, screenshots, a duplicate, a panorama, an inbox).
   The local compose mounts `./sample-data` as `/storage/sample` (Administration → Storages → New → Local folder `/storage/sample`). `sample-data/` is not committed.
@@ -119,11 +138,12 @@ src/MatPhoto
   Infrastructure.cs          HealthCheck (--healthcheck), Database.MigrateWithRetry, SecurityHeaders (CSP), MaintenanceService (InstanceService.CleanUpAsync every 6 h)
   Data/                      Entities.cs (User, UserSession, Storage(+StorageAccess), Album, Media (+ marks, Develop, DevelopHash, SidecarReader, SidecarFailures, Revision),
                              MediaFavorite, Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item,
-                             Activity, SystemSetting (+ DevelopKeys), TrashItem, AppToken, DeviceLink), AppDbContext.cs, Migrations/ (AppApi: the sequence LibraryRevision
+                             Activity, SystemSetting (+ DevelopKeys, VideoPrepare, VideoCacheGb), TrashItem, AppToken, DeviceLink; Media's videos: AudioCodec,
+                             FrameRate, PlayMode, PlayState, PlayCodecs, PlayError, PlayBytes, PlayUsedDate), AppDbContext.cs, Migrations/ (AppApi: the sequence LibraryRevision
                              and its triggers; SidecarReader: every sidecar read again once; MediaRevisionDevelopHash: the trigger of Media also counts DevelopHash;
                              SidecarFailures: the failed reads of a sidecar, the revision of the keys, the trigger also counts a development becoming unconfirmed or confirmed;
                              AlbumNesting: the index IX_Album_StorageId_PathBytes, the paths of the albums in byte order; AlbumTrashedIn: `Album.TrashedInId`, the
-                             album a record the trash of an album deleted lay in)
+                             album a record the trash of an album deleted lay in; Videos: the play of the videos, every video of before Pending for the worker to probe)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
                              collections, the upload), AppAccess (device sign-in, tokens, "Connected apps", AppTokenHandler: the bearer scheme, only for /api/apps/v1)
   Services/Storages/         the providers (like MatFile): IStorageProvider + Local/Smb/Sftp/Ftp/WebDav (RemoveEmptyFolderAsync: a folder alone, refused when not
@@ -144,7 +164,11 @@ src/MatPhoto
                              change holds the storage, the scan leaves out what a change touched while it listed – the places kept while a scan that watches them runs, however long it
                              reads, and not longer; `Touch` a file or folder with everything in it, `TouchAlbum` only the record of the album of a folder); the machinery: LibraryScanner (hosted: sync of the storages; from the start also every library with a
                              sidecar an older reader read, until none is left: again 5, 15, 60 minutes after a failed or incomplete scan, then hourly, at most 5 scans), MediaIndexer (hash, metadata, thumbnails;
-                             large remote videos as head + tail), ImageRenderer (Magick.NET, dHash; a RAW is read by its format: the embedded camera JPEG turned by the EXIF orientation, LibRaw develops only when there is none), VideoTools (ffprobe/ffmpeg), MetadataReader (MetadataExtractor,
+                             large remote videos as head + tail), ImageRenderer (Magick.NET, dHash; a RAW is read by its format: the embedded camera JPEG turned by the EXIF orientation, LibRaw develops only when there is none), VideoTools (ffprobe/ffmpeg: the facts
+                             with the size as shown, a frame, the runs with a timeout, below normal priority and their progress; every input only through `file`
+                             and the known demuxers), VideoPlayback (pure: the way of a video, `Decide`, and the arguments of its rendition), VideoWorker (hosted:
+                             the renditions in two lanes), VideoCache (the renditions beside the thumbnails), VideoService (business layer of the play: what a request
+                             gets, the numbers, retry, eviction, the housekeeping), VideoEndpoints (/media/{id}/play, /s/{token}/media/{id}/play), MetadataReader (MetadataExtractor,
                              dates from names), GeoPlaces (offline towns), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),
                              ImportWorker (hosted: analysis and run), MediaFormats, AlbumNames, MediaScope, LibraryEndpoints (/media/{id}/thumb|preview|original,
                              /import/{token}/thumb|preview|original/{item}: the review page shows the files large, /live/*, /s/{token}/live/timeline|items|media/{id},
@@ -165,7 +189,8 @@ src/MatPhoto
   Pages/                     Photos (timeline), Explore (+View?scope=), People (Index, View/{id} with "who is this?", Edit/{id}), Albums (Index, View/{id}, Edit), Lists (Index, View/{id}, Edit), Shares (Index, Edit: the links of the person), Link (`/s/{token}`, anonymous, `_LayoutShare`), Favorites, Search,
                              Duplicates, Import (Index, Review/{token}, History), Account (+ Apps: "Verbundene Apps", Apps/Link: the code of a device), Admin (Users, Storages: Edit/Access, Scans, System with tabs, Connections,
                              Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _AlbumCards (the album list, the albums inside an album) and _AlbumCard (one card, also of the search), _GridZoom
-  wwwroot/js/                photos.js (grid: buckets, justified rows, virtualisation, selection, the filter by marks, viewer with preload/swipe/zoom/slideshow and the marks;
+  wwwroot/js/                video.js (the player of a video in the viewer: the poster, the way the detail names – the original, or the rendition with a ring while it
+                             is made –, the fallback to a rendition, its own bar and keys), photos.js (grid: buckets, justified rows, virtualisation, selection, the filter by marks, viewer with preload/swipe/zoom/slideshow and the marks;
                              where the year bar and a closed viewer scroll to is measured on the screen against the scroller and its sticky bar – never `offsetTop`, which
                              counts from the grid and leaves out what lies above it), import.js (uploads, the viewer of the review page,
                              folders, progress), scans.js, util.js, offline.js, pwa.js, album-folders.js (the folder field of an album: the suggestions of the
@@ -192,7 +217,8 @@ Administrators manage storages but see their photos only with a role like anybod
 bytes) and sees the album or list through the eyes of the person who made it (`LibraryService.QueryAsync` with their id) – dead when sharing is off
 (`SystemSetting.SharingEnabled`), the link expired (`ExpiresDate`, their time zone) or was withdrawn (soft delete), they are switched off or may not see it any more.
 A photo outside of it answers 404 (`ShareService.FileAsync`, the video of a Live Photo of it included). The visitor's viewer shows no place, folder, album, people,
-lists or favourites; originals of photos and every download only with `AllowDownload` (a video always plays). The endpoints keep an open link 30 s in memory
+lists or favourites; originals of photos and every download only with `AllowDownload` (a video always plays: `/s/{token}/media/{id}/play`, the original or its
+rendition inline). The endpoints keep an open link 30 s in memory
 (`LibraryEndpoints.ForgetShare` after a change); the page counts visits (not those of the person who made it), sends `noindex` and no referrer.
 
 **Apps**: `/api/apps/v1` takes only the bearer token of `AppTokenHandler` (`mpa_…`, its SHA-256 in `AppToken`), never the cookie; the token never opens a page.
@@ -359,8 +385,39 @@ picker's `accept`, `import.js`): they are kept in the staging folder by their fo
 puts the one of the same folder and name (`IMG.JPG.xmp` or `IMG.xmp`) beside the imported file; an uploaded file carries the time of the device
 (`X-File-Modified`, `lastModified` in ms).
 
+**Videos in the browser**: the way of a video is decided by its codecs, never by its name (`VideoPlayback.Decide`, in the indexer – the facts of
+`VideoTools.InfoAsync` – and in the worker for a record of before, `PlayMode.Unknown`): **Direct** (H.264 8 bit 4:2:0 progressive in MP4/MOV/3GP with AAC, MP3 or
+no sound: the original, served as `video/mp4`), **Browser** (HEVC, VP8, VP9 profile 0/2, AV1 in MP4/MOV/WebM with sound a browser plays: the original where
+`canPlayType` knows `Media.PlayCodecs`, else a rendition), **Remux** (H.264 in MKV/MTS/AVI or with PCM, AMR, AC-3 …: the video copied into an MP4), **Transcode**
+(everything else: H.263, MPEG-4, WMV, MJPEG, interlaced or 10-bit H.264, HEVC in MKV, sound alone that is no AAC), **None** (nothing readable: Failed with the
+reason). A rendition is an MP4 with its index first, H.264 High 4:2:0 (libx264 CRF 23 veryfast; openh264 with a bitrate where an LGPL ffmpeg has no x264), a key
+frame every 2 s, AAC (copied when it is AAC-LC of at most two channels – never with a filter then), at most 1920 on the long side and never larger, the shape of
+its pixels written (`setsar`, not resampled: 176 × 144 with 12:11 stays so, shown 192 × 144) and its timing 1:1 (`-fps_mode vfr -enc_time_base:v 1/90000`: a
+phone's frame times exact, the start of a WMV's video too; never `-enc_time_base -1`, which 6.1 gets wrong). **The display size** of a video (`Media.Width/Height`,
+the tile, the grid) is the size with the pixels made square, then turned as the file says. **ffmpeg reads only what it is given**: every input with
+`-protocol_whitelist file -format_whitelist <the demuxers of the known containers>` (`VideoTools.InputArguments`) – an HLS playlist or an ffconcat list under a
+video's name would read other files (another person's, another storage's) into a rendition –, temporary copies named by an id alone. `Media.PlayState`: None (no
+rendition, none wanted now), Pending, Ready, Failed (`PlayError`); a new file, another key or another way sets Pending for Remux/Transcode/Unknown and None
+for the others (`MediaFacts.ApplyTo`). **`VideoWorker`**: one ffmpeg per lane – the interactive lane for a video somebody plays (all threads), the background lane
+(two threads, below normal priority) for what a scan found (`LibraryScanner` wakes it; an import ends with a scan) and a video of more than 10 minutes somebody
+plays: the Unknown first (probed only, of a remote video from a copy of its ends), then the newest Pending of Remux/Transcode while `VideoPrepare` is not None,
+Browser too with All, nothing while the cache is full; a file is made once (by its key; two records of one file share it), a person or a link has at most two
+jobs waiting, a remote file is copied whole into `/data/tmp/video` only to be converted (when the data volume has the copy, twice its size and 1 GB more), the
+check of a rendition (ffprobe reads H.264, as long as the original within 2 s or 2 %, the index first), a storage that fails waits 5, 15, 60 minutes (not
+Failed), ffmpeg failing is Failed until the file changes or an administrator retries (System → Videos). **`VideoCache`**: `v/ab/<key>.mp4` beside the
+thumbnails (data volume or the storage of the cache), the key SHA-256 of `video-play-<EncoderRevision>|ContentHash|Size|FileModified` (the hash of a large video
+is only its ends; raise `VideoPlayback.EncoderRevision` when the renditions are made otherwise); `PlayUsedDate` at most hourly; the cache kept to `VideoCacheGb`
+after every job and every 6 h (`InstanceService.CleanUpAsync` → `VideoService.CleanUpAsync`): the least played first, never one played within 24 h (the limit is
+soft then), an evicted record back to None and made again when played; renditions no ready record has go (not one of the last hour); a new place of the cache
+makes them again. **Play** (`GET|HEAD /media/{id}/play`, `/s/{token}/media/{id}/play` without the right to download): the original (Direct, Browser) or the
+rendition with ranges; while it is made 202 `{ state, phase: queued|copy|convert, progress, queue }` with `Retry-After: 2` – a GET asks the worker, a HEAD never
+does –, 422 `{ state: "failed", error }`; `?r=1` asks for the rendition of a video whose original the browser could not play after all. Without ffmpeg every
+video plays as its original, as before. The viewer (`video.js`) shows the poster at once, polls with `Range: bytes=0-0` (a 206 says it is there) and only
+says it cannot be played when the rendition fails too; the detail of `/live/media/{id}` has `video { durationMs, width, height, frameRate, videoCodec,
+audioCodec, play { state, url, mime, codecs, error } }`. The app API is unchanged (stage B: `durationMs`, `video`, `play`, the edits).
+
 **UI (MatDesign rules)**: CRUD = list page (toolbar above, table/cards, pager under it, actions left below) + separate edit page (Save, Back, space, Delete); a
-storage has **tabs** (General, Access), System has tabs (General, Thumbnails, Import). The grid and the viewer are the special UI of the app (the viewer on black),
+storage has **tabs** (General, Access), System has tabs (General, Thumbnails, Import, Videos, People). The grid and the viewer are the special UI of the app (the viewer on black),
 built on the toolkit. Icons via `Ui.Icon` (toolkit sprite + `wwwroot/img/app-icons.svg`). Every `td` has `data-label`. The version at the foot of the menu links to `/About`. The look is `airy` (`data-look` on `<html>` in every layout, MatDesign rule COLOR-12).
 
 **Code**: Microsoft C# guidelines, file-scoped namespaces, `.editorconfig`. The business layer is static classes taking the `AppDbContext` and the person. No database

@@ -369,6 +369,30 @@ public sealed class Media : SoftEntity
 
     public string? VideoCodec { get; set; }
 
+    /// <summary>The codec of the first sound of a video (ffprobe's name: <c>aac</c>, <c>amr_nb</c> …); null = no sound, or not known yet.</summary>
+    public string? AudioCodec { get; set; }
+
+    /// <summary>The average frames per second of a video.</summary>
+    public float? FrameRate { get; set; }
+
+    /// <summary>How a browser gets the video (<see cref="Services.Library.VideoPlayback.Decide"/>): the original, or a rendition made by ffmpeg.</summary>
+    public PlayMode PlayMode { get; set; }
+
+    /// <summary>Whether the rendition of a video is made (<see cref="Services.Library.VideoWorker"/>); a photo is <see cref="PlayState.None"/>.</summary>
+    public PlayState PlayState { get; set; }
+
+    /// <summary>The codecs of the original as a browser asks for them (RFC 6381: <c>hvc1.1.6.L93.B0,mp4a.40.2</c>), for <see cref="PlayMode.Browser"/>.</summary>
+    public string? PlayCodecs { get; set; }
+
+    /// <summary>Why the rendition could not be made (the last line of ffmpeg, or what MatPhoto says).</summary>
+    public string? PlayError { get; set; }
+
+    /// <summary>The bytes of the rendition in the cache.</summary>
+    public long? PlayBytes { get; set; }
+
+    /// <summary>When the rendition was played last (UTC, written at most hourly): the least used go first when the cache is full.</summary>
+    public DateTime? PlayUsedDate { get; set; }
+
     /// <summary>The video of a Live Photo (a <see cref="MediaTraits.LiveVideo"/> beside it).</summary>
     public long? LiveVideoId { get; set; }
 
@@ -547,6 +571,56 @@ public sealed class DeviceLink : Entity
     public DateTime ExpiresDate { get; set; }
 
     public long? AppTokenId { get; set; }
+}
+
+/// <summary>How a browser gets a video: the original as it is, or a rendition ffmpeg makes (an H.264 MP4 every browser plays).</summary>
+public enum PlayMode : short
+{
+    /// <summary>Not probed yet (a record of before, or ffprobe was missing): the worker probes it.</summary>
+    Unknown = 0,
+
+    /// <summary>The original plays in every browser (H.264 8 bit 4:2:0 in MP4/MOV/3GP with AAC, MP3 or no sound).</summary>
+    Direct = 1,
+
+    /// <summary>The original plays in a browser that knows its codecs (HEVC, VP8/VP9, AV1); another browser gets a rendition.</summary>
+    Browser = 2,
+
+    /// <summary>The video is copied into an MP4 (the sound converted to AAC when needed): H.264 in MKV, MTS, AVI, or with PCM, AC-3, AMR sound.</summary>
+    Remux = 3,
+
+    /// <summary>The video is converted to H.264 (H.263, MPEG-4, WMV, MJPEG, interlaced or 10-bit H.264 …).</summary>
+    Transcode = 4,
+
+    /// <summary>Nothing to play: no video or sound stream, or ffprobe cannot read the file.</summary>
+    None = 5,
+}
+
+/// <summary>The state of the rendition of a video.</summary>
+public enum PlayState : short
+{
+    /// <summary>None is made, and none is wanted now (the original plays, or it was taken out of the full cache).</summary>
+    None = 0,
+
+    /// <summary>Wanted: the worker makes it (in the background, or at once when somebody plays it).</summary>
+    Pending = 1,
+
+    Ready = 2,
+
+    /// <summary>ffmpeg failed (<see cref="Media.PlayError"/>); tried again when the file changes or an administrator asks.</summary>
+    Failed = 3,
+}
+
+/// <summary>Which videos the worker prepares before anybody plays them.</summary>
+public enum VideoPrepare
+{
+    /// <summary>None: a rendition is made when somebody plays the video.</summary>
+    None = 0,
+
+    /// <summary>Those no browser plays (Remux, Transcode).</summary>
+    Unplayable = 1,
+
+    /// <summary>All of them, HEVC, VP9 and AV1 too (for browsers that do not play those).</summary>
+    All = 2,
 }
 
 public enum FaceState : short
@@ -968,6 +1042,12 @@ public sealed class SystemSetting : Entity
 
     /// <summary>People may share an album or a list by a secret link with people without an account (on by default; off: every link stops working).</summary>
     public bool SharingEnabled { get; set; } = true;
+
+    /// <summary>Which videos are converted for the browser before anybody plays them (<see cref="VideoPrepare.Unplayable"/>: those no browser plays).</summary>
+    public VideoPrepare VideoPrepare { get; set; } = VideoPrepare.Unplayable;
+
+    /// <summary>The space the renditions of the videos may take in the cache (GB); the least played go first.</summary>
+    public int VideoCacheGb { get; set; } = 20;
 
     /// <summary>
     /// The revision of the keys of the developed pictures the records have (<see cref="Services.Library.DevelopSettings.KeyRevision"/>); null = never made. Another

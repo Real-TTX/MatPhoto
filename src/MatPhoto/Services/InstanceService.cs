@@ -44,7 +44,9 @@ public sealed record SystemSettings(
     int SimilarThreshold,
     long MaxUploadBytes,
     bool FacesEnabled,
-    bool SharingEnabled);
+    bool SharingEnabled,
+    VideoPrepare VideoPrepare,
+    int VideoCacheGb);
 
 /// <summary>What the housekeeping removed.</summary>
 public sealed record CleanUpResult(int Sessions, int Imports, int Files);
@@ -54,7 +56,8 @@ public sealed record CleanUpResult(int Sessions, int Imports, int Files);
 /// database and the housekeeping. The admin page System, the platform contract (<c>Platform/MatPhotoPlatform</c>) and the background housekeeping go through it.
 /// A broker such as Mattiverse may set the public address (<c>MAT_PUBLIC_URL</c>): then it wins and the stored value stays as it is.
 /// </summary>
-public sealed class InstanceService(AppDbContext db, AccountService accounts, MatPlatformSettings platform, LibrarySettings library, ThumbnailCache cache, IConfiguration configuration)
+public sealed class InstanceService(AppDbContext db, AccountService accounts, MatPlatformSettings platform, LibrarySettings library, ThumbnailCache cache, VideoCache videos,
+    IConfiguration configuration)
 {
     private readonly string _data = configuration["DataDirectory"] ?? "/data";
 
@@ -139,7 +142,7 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
         var s = await accounts.SettingsAsync();
         return new SystemSettings(s.RegistrationOpen, PublicUrlOf(s, platform), platform.AppPublicUrl is not null, s.CacheStorageId, s.CacheFolder, s.ThumbnailHeight, s.PreviewSize,
             s.ThumbnailQuality, s.AlbumDateFormat, s.ImportGapHours, s.ImportDistanceKm, s.ImportStorageId, s.ImportFolder, s.SimilarThreshold, s.MaxUploadBytes, s.FacesEnabled,
-            s.SharingEnabled);
+            s.SharingEnabled, s.VideoPrepare, s.VideoCacheGb);
     }
 
     /// <summary>
@@ -187,6 +190,16 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
         if (change.SimilarThreshold is < 0 or > 12)
         {
             return ("SimilarThreshold", Text.T("System.Range", 0, 12));
+        }
+
+        if (change.VideoCacheGb is < 1 or > 100_000)
+        {
+            return ("VideoCacheGb", Text.T("System.Range", 1, 100_000));
+        }
+
+        if (change.VideoPrepare is { } prepare && !Enum.IsDefined(prepare))
+        {
+            return ("VideoPrepare", Text.T("System.Number.Invalid"));
         }
 
         if (change.MaxUploadBytes < 0)
@@ -255,6 +268,8 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
         s.MaxUploadBytes = change.MaxUploadBytes ?? s.MaxUploadBytes;
         s.FacesEnabled = change.FacesEnabled ?? s.FacesEnabled;
         s.SharingEnabled = change.SharingEnabled ?? s.SharingEnabled;
+        s.VideoPrepare = change.VideoPrepare ?? s.VideoPrepare;
+        s.VideoCacheGb = change.VideoCacheGb ?? s.VideoCacheGb;
         await db.SaveChangesAsync();
         library.Reload(s);
 
@@ -263,6 +278,11 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
         {
             cache.Changed();
             await db.Media.Where(m => m.ThumbState != ThumbState.Pending).ExecuteUpdateAsync(u => u.SetProperty(m => m.ThumbState, ThumbState.Pending));
+            if ((cacheBefore.CacheStorageId, cacheBefore.CacheFolder) != (s.CacheStorageId, s.CacheFolder))
+            {
+                // the renditions of the videos lie in the old place too
+                await VideoService.CacheMovedAsync(db);
+            }
         }
 
         return null;
@@ -283,7 +303,7 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
 
     /// <summary>
     /// The housekeeping: ended sessions go; imports that were cancelled, failed or left waiting for a week go with their uploads; temporary files of the indexer older
-    /// than a day go.
+    /// than a day go; the renditions of the videos are kept to the size of their cache, those no record has go.
     /// </summary>
     public async Task<CleanUpResult> CleanUpAsync(CancellationToken ct = default)
     {
@@ -326,6 +346,16 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
             }
         }
 
+        // the renditions of the videos: the cache kept to its size, and those no record has any more
+        try
+        {
+            files += await VideoService.CleanUpAsync(db, videos, VideoService.LimitBytes(library.Current), ct);
+        }
+        catch (Exception ex) when (ex is Storages.StorageException or IOException)
+        {
+            // the storage of the cache cannot be reached now: next time
+        }
+
         return new CleanUpResult(sessions, old.Count, files);
     }
 }
@@ -347,4 +377,6 @@ public sealed record SettingsChange(
     int? SimilarThreshold = null,
     long? MaxUploadBytes = null,
     bool? FacesEnabled = null,
-    bool? SharingEnabled = null);
+    bool? SharingEnabled = null,
+    VideoPrepare? VideoPrepare = null,
+    int? VideoCacheGb = null);

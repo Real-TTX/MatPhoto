@@ -249,6 +249,10 @@ public static class ShareService
         return m?.Storage is null ? null : new SharedFile(m.Id, m.Storage, m.Path, m.FileName, m.MimeType, m.Size, m.FileModified, m.Type, m.ContentHash);
     }
 
+    /// <summary>The record of a file of a link with its storage (call it after <see cref="FileAsync"/> said the link shows it).</summary>
+    public static Task<Media?> MediaAsync(AppDbContext db, long mediaId, CancellationToken ct = default)
+        => db.Media.AsNoTracking().Include(m => m.Storage).FirstOrDefaultAsync(m => m.Id == mediaId, ct);
+
     /// <summary>Every file of the link for the ZIP (with the videos of the Live Photos), in the order of the grid.</summary>
     public static async Task<IReadOnlyList<SharedFile>> FilesAsync(AppDbContext db, SharedView view, CancellationToken ct = default)
     {
