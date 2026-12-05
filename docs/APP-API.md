@@ -214,8 +214,40 @@ Every Media carries **`contentHash`**: the SHA-256 of the file as MatPhoto's ind
 A collection of ThixPhoto is a MatPhoto list that belongs to the library (`Collection.StorageId`, its id is the GUID of the device, `Collection.Uid`): it shows
 under Lists in the web too; a smart one (`smartFilter`) shows every photo of its library that matches.
 
+## Videos (decided 2026-12-05)
+
+What is set on a video – the range (`thixphoto:TrimStart`, `TrimEnd`), the cover picture (`PosterTime`), the sound removed (`Mute`), the turn and the mirror
+(`Rotation`, `FlipHorizontal`) – lives in its sidecar as ThixPhoto's `docs/FORMAT.md` ("Videos") says: seconds with a point and at most three decimals, read by
+one strict reader in both apps (`XmpSidecar.ParseSeconds`: digits with one point, rounded to the millisecond; a sign, an exponent, a comma, NaN or more than a day
+is absent), in attribute or element form from any description; a change of marks or of the development leaves the four as they are, byte for byte, and only a
+video edit writes them (`XmpSidecar.ReaderVersion` 4 read every sidecar once more). A video reads Adobe's `IMG_0001.xmp` only when no photo of its name lies
+beside it (a Live Photo: it belongs to the photo). The reading rules are ThixPhoto's (`VideoEdit.Range`, `PosterMs`, the same table in both apps' tests).
+
+The contract is ThixPhoto's `docs/MATPHOTO-API.md` ("Videos"); MatPhoto implements:
+
+- **Media**: `durationMs` (null for a photo) and `video` – `{ durationMs, width, height, frameRate, videoCodec, audioCodec, trimStartMs, trimEndMs, posterTimeMs,
+  mute, rotation, flipHorizontal, play }`, `width`/`height` upright (the shape of the pixels and the file's own turn applied), before the turn a person set;
+  `play` is `direct`, `browser`, `ready`, `pending`, `failed` or `none`. A video has no `develop` (its turn and mirror are in `video`). `version` changes with an
+  edit (the change-feed trigger counts `VideoEdit` and `DurationMs`), `pictureVersion` only when the tile changes (the turn, the mirror, the cover picture: the
+  key `VideoEdit.KeyOf`; not the sound, not a trim that leaves the poster).
+- **`PUT …/media/{id}/video`** `{ trimStartMs?, trimEndMs?, posterTimeMs?, mute?, rotation?, flipHorizontal? }`: a field left out keeps its value, `null` clears
+  `trimEndMs` (to the end) and `posterTimeMs` (automatic) and is 400 for any other field; 400 with the field for a time below 0 or above a day, an end less than
+  0.1 s after the start (checked on the merged edit), a turn outside 0–3, a wrong type, a name twice, and a photo (`field: "video"`); a Viewer 403, a video of a
+  Live Photo or of somebody else 404. Answers the media. **`PUT …/develop`** of a video: 400 `{ message: "Videos werden über …/video bearbeitet.", field: "develop" }`.
+- **`GET|HEAD …/media/{id}/play`**: the original (`X-MatPhoto-Play: original`) or its rendition (`rendition`) with ranges; 202 `{ state: "pending", phase,
+  progress, queue }` with `Retry-After` while it is made (a GET asks for it, a HEAD does not); 503 while it waits after a failure of its storage; 422
+  `{ message, field: "play" }`; 404 for a photo.
+- **`GET|HEAD …/media/{id}/render`**: the frame-exact MP4 of the edit as it is now (`… (bearbeitet).mp4`, attachment; without an edit the whole video as an MP4),
+  202 while it is made, 422 `{ message, field: "render" }`, 404 for a photo. Viewers may play and render; only Editors edit.
+
+The server makes the tile of an edited video (its cover picture, turned and mirrored, from the rendition when it has one), the render (from the original, keyed
+by `video-render-1|content|size|time|start|end|mute|rotation|flip|EncoderRevision`) and the pictures of its timeline (`/media/{id}/strip`, the web's seek bar).
+A link of a trimmed or muted video plays its render and never gives its original (the visitor gets nothing that was cut or silenced).
+
 ## In the web
 
 The viewer shows and sets the marks (stars, pick/reject, colour, keywords with suggestions, title, caption; keys 0–5, P, X, U, 6–9 like Lightroom); the selection
 sets stars, flag, colour or a keyword for many photos at once; tiles show the marks; every grid has a filter (stars, flag, colour, kept in the address); the search
-finds keywords, titles and captions. A developed photo is shown developed everywhere and can be downloaded developed.
+finds keywords, titles and captions. A developed photo is shown developed everywhere and can be downloaded developed. A video is edited in the viewer ("Video
+bearbeiten", an Editor: the range with two handles and I/O, the turn, the mirror, the sound, the cover picture with T, back to the original; `POST /live/media/{id}/video`
+sends the fields that changed) and downloaded as the original, edited ("Bearbeitet (MP4)") or – one no browser plays – "Als MP4".

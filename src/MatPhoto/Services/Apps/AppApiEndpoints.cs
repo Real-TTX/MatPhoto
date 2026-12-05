@@ -120,6 +120,57 @@ public static class AppApiEndpoints
             return await LibraryEndpoints.OriginalAsync(http, connections, media.Storage, media.Path, media.FileName, media.MimeType, media.Size, media.FileModified, download: false);
         });
 
+        // ---- videos: the play (the original or the rendition) and the edited render, with 202 while they are made -----------------------------
+        lib.MapMethods("{lib}/media/{id}/play", ["GET", "HEAD"], async (string lib, string id, HttpContext http, AppDbContext db, CurrentUser me, VideoWorker worker, VideoCache cache,
+            VideoTools tools, StorageConnections connections) =>
+        {
+            if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, http.RequestAborted) is not { } found
+                || await AppLibrary.FindAsync(db, found.Storage.Id, id, http.RequestAborted) is not { Storage: not null, Type: MediaType.Video } media)
+            {
+                return NotFound();
+            }
+
+            return await VideoEndpoints.PlayAsync(http, db, media, rendition: false, "a" + me.RequiredId, share: false, worker, cache, tools, connections);
+        });
+
+        lib.MapMethods("{lib}/media/{id}/render", ["GET", "HEAD"], async (string lib, string id, HttpContext http, AppDbContext db, CurrentUser me, VideoWorker worker,
+            VideoCache cache) =>
+        {
+            if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, http.RequestAborted) is not { } found
+                || await AppLibrary.FindAsync(db, found.Storage.Id, id, http.RequestAborted) is not { Storage: not null, Type: MediaType.Video } media)
+            {
+                return NotFound();
+            }
+
+            return await VideoEndpoints.RenderAsync(http, media, "a" + me.RequiredId, download: true, share: false, worker, cache);
+        });
+
+        // what is set on a video: a field left out keeps its value, null clears the end and the cover picture (ThixPhoto's MATPHOTO-API.md)
+        lib.MapPut("{lib}/media/{id}/video", async (string lib, string id, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections,
+            DevelopRenderer renderer) =>
+        {
+            var (change, error) = await BodyAsync<JsonElement>(http);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, http.RequestAborted) is not { } found
+                || !long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var mediaId))
+            {
+                return NotFound();
+            }
+
+            var changed = await MarkService.SetVideoAsync(db, connections, me.RequiredId, mediaId, found.Storage.Id, change, http.RequestAborted);
+            if (changed.Ok)
+            {
+                // the tile of the new cover picture is ready when the app asks for it
+                await renderer.EnsureAsync(changed.Value!, http.RequestAborted);
+            }
+
+            return Result(changed, media => Results.Json(AppLibrary.ToApi(media), Json));
+        });
+
         // ---- marks and development -------------------------------------------------------------------------------------------------------
         lib.MapPut("{lib}/media/{id}/marks", async (string lib, string id, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) =>
         {
@@ -155,6 +206,12 @@ public static class AppApiEndpoints
             {
                 // no object, far too many names, a field named twice, a value of the wrong kind or JSON that is no text: never a 500
                 return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"), ex is JsonException json ? FieldOf(json) : null);
+            }
+
+            // a video is edited through …/video (its turn and mirror are part of that change, its develop is null)
+            if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, http.RequestAborted) is { } library && await AppLibrary.FindAsync(db, library.Storage.Id, id, http.RequestAborted) is { Type: MediaType.Video })
+            {
+                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.VideoDevelop"), "develop");
             }
 
             return await ChangeMediaAsync(lib, id, http, db, me, connections, null, current => DevelopSettings.Merge(current, change).Clamped(), renderer);

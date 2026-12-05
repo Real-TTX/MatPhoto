@@ -45,7 +45,17 @@ public sealed record ApiMedia(
     string Version,
     string PictureVersion,
     bool DevelopRead,
-    string ContentHash);
+    string ContentHash,
+    int? DurationMs = null,
+    ApiVideo? Video = null);
+
+/// <summary>
+/// A video of the API (ThixPhoto's docs/MATPHOTO-API.md): its facts – <see cref="Width"/> and <see cref="Height"/> upright (the shape of its pixels and its own
+/// turn applied), before the turn a person set –, what is set on it (the range, the cover picture, the sound, the turn and the mirror: for a video
+/// <c>develop</c> is null) and how it plays (<c>direct</c>, <c>browser</c>, <c>ready</c>, <c>pending</c>, <c>failed</c>, <c>none</c>).
+/// </summary>
+public sealed record ApiVideo(int? DurationMs, int Width, int Height, double? FrameRate, string? VideoCodec, string? AudioCodec, int TrimStartMs, int? TrimEndMs,
+    int? PosterTimeMs, bool Mute, int Rotation, bool FlipHorizontal, string Play);
 
 /// <summary>What an upload of an app made: the new photo, or the photo of the library with the same content (<paramref name="Duplicate"/>: nothing was written).</summary>
 public sealed record AppUpload(Media Media, bool Duplicate);
@@ -467,11 +477,13 @@ public static class AppLibrary
             m.Longitude,
             new ApiMarks(m.Rating, PhotoMarks.FlagName(m.Flag), PhotoMarks.LabelName(m.Label), m.Keywords ?? [], m.Title ?? string.Empty, m.Caption ?? string.Empty,
                 m.Creator ?? string.Empty, m.Copyright ?? string.Empty, FaceRegion.Parse(m.FaceRegions)),
-            develop.IsDefault ? null : develop,
+            m.Type == MediaType.Video || develop.IsDefault ? null : develop,
             VersionOf(m),
             PictureVersionOf(m),
             MarkService.IsRead(m),
-            m.ContentHash);
+            m.ContentHash,
+            m.DurationMs,
+            m.Type == MediaType.Video ? VideoOf(m, develop) : null);
     }
 
     /// <summary>
@@ -487,6 +499,21 @@ public static class AppLibrary
     /// engine draws a tool otherwise, so the pictures are made again – an app fetches them again); a move does not change it. A photo without a development keeps
     /// the fingerprint it had before the key was part of it.
     /// </summary>
+    /// <summary>The video of a record for the API: its facts, its edit as its sidecar has it, and how it plays.</summary>
+    public static ApiVideo VideoOf(Media m, DevelopSettings develop)
+    {
+        var edit = VideoEdit.FromJson(m.VideoEdit);
+        var play = m.PlayMode switch
+        {
+            PlayMode.Direct => "direct",
+            PlayMode.Browser => "browser",
+            PlayMode.None => "none",
+            _ => m.PlayState switch { PlayState.Ready => "ready", PlayState.Failed => "failed", _ => "pending" },
+        };
+        return new ApiVideo(m.DurationMs, m.Width, m.Height, m.FrameRate, m.VideoCodec, m.AudioCodec, edit.TrimStartMs, edit.TrimEndMs, edit.PosterTimeMs, edit.Mute,
+            develop.Rotation, develop.FlipHorizontal, play);
+    }
+
     public static string VersionOf(Media m)
     {
         var text = string.Join('\n', m.ContentHash, m.Size.ToString(CultureInfo.InvariantCulture), m.FileModified.Ticks.ToString(CultureInfo.InvariantCulture),
@@ -496,6 +523,12 @@ public static class AppLibrary
         if (m.DevelopHash is { } developed)
         {
             text += "\n" + developed;
+        }
+
+        // what is set on a video (one without an edit keeps the fingerprint it had before)
+        if (m.VideoEdit is { } video)
+        {
+            text += "\nvideo " + video;
         }
 
         // the names of the faces (a photo without any keeps the fingerprint it had before they were part of it)
