@@ -21,7 +21,7 @@ public static class TrashService
         var target = $"{MediaFormats.TrashFolder}/{stamp}/{media.Path}";
         await StorageFolders.EnsureAsync(provider, AlbumNames.ParentOf(target), ct);
         await provider.MoveAsync(media.Path, target, overwrite: false, ct);
-        var sidecar = await MarkService.MoveSidecarAsync(provider, media.Path, target, ct);
+        var sidecar = await MarkService.MoveSidecarAsync(provider, media.Path, target, ct, media.Type);
         Record(db, media, target, sidecar);
         media.UpdateState = SoftEntity.Deleted;
     }

@@ -84,6 +84,70 @@ public static class MarkService
         return LibraryChange<Media>.Success(media);
     }
 
+    /// <summary>
+    /// Changes what is set on a video (<see cref="VideoChanges.Merge"/>: the range, the cover picture, the sound, the turn and the mirror; what <paramref name="change"/>
+    /// leaves out keeps the value its sidecar has): the sidecar first – the four video properties and the turn and mirror of its development, every other value
+    /// kept –, then the record (<see cref="Media.VideoEdit"/>, <see cref="Media.Develop"/>, the key of its tile). Needs an Editor; the video of a Live Photo is not
+    /// edited here (404); a photo is refused on the field <c>video</c>.
+    /// </summary>
+    public static async Task<LibraryChange<Media>> SetVideoAsync(AppDbContext db, StorageConnections connections, long userId, long mediaId, long? storageId,
+        System.Text.Json.JsonElement change, CancellationToken ct = default)
+    {
+        var grants = await StorageAccess.ListForPersonAsync(db, userId, ct);
+        var media = await db.Media.Include(m => m.Storage).FirstOrDefaultAsync(m => m.Id == mediaId, ct);
+        var grant = media is null ? null : grants.FirstOrDefault(g => g.Id == media.StorageId && g.IsLibrary);
+        if (media?.Storage is null || grant is null || (storageId is { } only && only != media.StorageId) || (media.Traits & MediaTraits.LiveVideo) != 0)
+        {
+            return LibraryChange<Media>.Fail(ChangeStatus.NotFound);
+        }
+
+        if (media.Type != MediaType.Video)
+        {
+            return LibraryChange<Media>.Fail(ChangeStatus.Invalid, Localization.Text.T("Api.Error.NotVideo"), "video");
+        }
+
+        if (grant.Role < AccessRole.Editor)
+        {
+            return LibraryChange<Media>.Fail(ChangeStatus.Forbidden, Localization.Text.T("Marks.Error.ReadOnly"));
+        }
+
+        try
+        {
+            var provider = connections.Create(media.Storage);
+            var own = XmpSidecar.SidecarOf(media.Path);
+            var adobe = await AdobeSidecarAsync(provider, media.Path, media.Type, ct);
+            var existing = await ReadTextAsync(provider, own, ct) ?? (adobe is null ? null : await ReadTextAsync(provider, adobe, ct));
+            var current = existing is null ? null : XmpSidecar.Read(existing);
+            var marks = (current?.Marks ?? PhotoMarks.Of(media)).Normalized();
+            var develop = current?.Develop ?? DevelopSettings.FromJson(media.Develop);
+            var edit = current?.Video ?? VideoEdit.FromJson(media.VideoEdit);
+            VideoChange merged;
+            try
+            {
+                merged = VideoChanges.Merge(new VideoChange(edit, develop.Rotation, develop.FlipHorizontal), change);
+            }
+            catch (VideoChangeException ex)
+            {
+                return LibraryChange<Media>.Fail(ChangeStatus.Invalid, ex.Message, ex.Field);
+            }
+
+            var newDevelop = Stored(develop with { Rotation = merged.Rotation, FlipHorizontal = merged.FlipHorizontal });
+            if (current is null || merged.Edit != edit || Stored(develop) != newDevelop)
+            {
+                await WriteTextAsync(provider, own, XmpSidecar.Write(existing, marks, newDevelop, media.Width > 0 && media.Height > 0 ? (media.Width, media.Height) : null, merged.Edit), ct);
+            }
+
+            Apply(media, marks, newDevelop, await provider.GetAsync(own, ct), merged.Edit);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return LibraryChange<Media>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex));
+        }
+
+        await db.SaveChangesAsync(ct);
+        return LibraryChange<Media>.Success(media);
+    }
+
     /// <summary>Changes the marks of several photos the same way (the grid: stars, a flag, a colour for the selection). Answers how many changed; photos the person may not change are left.</summary>
     public static async Task<(int Changed, int Refused, IReadOnlyList<string> Errors)> ChangeManyAsync(AppDbContext db, StorageConnections connections, long userId,
         IReadOnlyCollection<long> mediaIds, Func<PhotoMarks, PhotoMarks> change, CancellationToken ct = default)
@@ -132,7 +196,8 @@ public static class MarkService
         IReadOnlyList<FaceRegion>? faces = null)
     {
         var own = XmpSidecar.SidecarOf(media.Path);
-        var existing = await ReadTextAsync(provider, own, ct) ?? await ReadTextAsync(provider, XmpSidecar.AdobeSidecarOf(media.Path), ct);
+        var adobe = await AdobeSidecarAsync(provider, media.Path, media.Type, ct);
+        var existing = await ReadTextAsync(provider, own, ct) ?? (adobe is null ? null : await ReadTextAsync(provider, adobe, ct));
         var current = existing is null ? null : XmpSidecar.Read(existing);
         var newMarks = (marks ?? current?.Marks ?? PhotoMarks.Of(media)).Normalized() with { Faces = faces ?? current?.Marks.Faces ?? PhotoMarks.Of(media).Faces };
         var currentDevelop = current?.Develop ?? DevelopSettings.FromJson(media.Develop);
@@ -143,8 +208,8 @@ public static class MarkService
             await WriteTextAsync(provider, own, XmpSidecar.Write(existing, newMarks, newDevelop, media.Width > 0 && media.Height > 0 ? (media.Width, media.Height) : null), ct);
         }
 
-        var entry = await provider.GetAsync(own, ct) ?? await provider.GetAsync(XmpSidecar.AdobeSidecarOf(media.Path), ct);
-        Apply(media, newMarks, newDevelop, entry);
+        var entry = await provider.GetAsync(own, ct) ?? (adobe is null ? null : await provider.GetAsync(adobe, ct));
+        Apply(media, newMarks, newDevelop, entry, current?.Video);
     }
 
     /// <summary>The development as the sidecar keeps it: in range, the sliders whole numbers, the exposure in hundredths (so the record says what the file says).</summary>
@@ -190,11 +255,12 @@ public static class MarkService
     }
 
     /// <summary>Copies marks and development into a record (with the key of its developed thumbnails and the state of the sidecar: read by the reader of now).</summary>
-    internal static void Apply(Media media, PhotoMarks marks, DevelopSettings develop, StorageEntry? sidecar)
+    internal static void Apply(Media media, PhotoMarks marks, DevelopSettings develop, StorageEntry? sidecar, VideoEdit? video = null)
     {
         marks.ApplyTo(media);
         media.Develop = develop.ToJson();
-        media.DevelopHash = media.Type == MediaType.Photo ? develop.CacheKey(media.ContentHash) : null;
+        media.VideoEdit = media.Type == MediaType.Video ? (video ?? VideoEdit.Empty).ToJson() : null;
+        media.DevelopHash = KeyOf(media);
         media.SidecarSize = sidecar?.Size;
         media.SidecarModified = sidecar is null ? null : DateTime.SpecifyKind(sidecar.Modified, DateTimeKind.Utc);
         media.SidecarReader = sidecar is null ? 0 : XmpSidecar.ReaderVersion;
@@ -238,6 +304,10 @@ public static class MarkService
         var rows = await db.Media.AsNoTracking().Where(m => m.StorageId == storageId)
             .Select(m => new { m.Id, m.Path, m.SidecarSize, m.SidecarModified, m.SidecarReader, m.Revision }).ToListAsync(ct);
         var changed = 0;
+
+        // the names of the files of each folder: a video does not read the Adobe sidecar of a photo of its name (a Live Photo)
+        var folders = rows.GroupBy(r => r.Path.LastIndexOf('/') is var slash && slash >= 0 ? r.Path[..slash] : string.Empty)
+            .ToDictionary(g => g.Key, g => g.Select(r => r.Path[(r.Path.LastIndexOf('/') + 1)..]).ToList(), StringComparer.Ordinal);
         foreach (var row in rows)
         {
             ct.ThrowIfCancellationRequested();
@@ -246,7 +316,9 @@ public static class MarkService
                 continue;
             }
 
-            var entry = sidecars.GetValueOrDefault(XmpSidecar.SidecarOf(row.Path)) ?? sidecars.GetValueOrDefault(XmpSidecar.AdobeSidecarOf(row.Path));
+            var folder = row.Path.LastIndexOf('/') is var at && at >= 0 ? row.Path[..at] : string.Empty;
+            var entry = sidecars.GetValueOrDefault(XmpSidecar.SidecarOf(row.Path))
+                ?? (XmpSidecar.PhotoBeside(row.Path, folders.GetValueOrDefault(folder) ?? []) ? null : sidecars.GetValueOrDefault(XmpSidecar.AdobeSidecarOf(row.Path)));
             if (entry is null)
             {
                 if (row.SidecarSize is null)
@@ -334,7 +406,7 @@ public static class MarkService
         try
         {
             entry = await provider.GetAsync(XmpSidecar.SidecarOf(media.Path), ct) is { IsFolder: false } own ? own
-                : await provider.GetAsync(XmpSidecar.AdobeSidecarOf(media.Path), ct) is { IsFolder: false } adobe ? adobe : null;
+                : await AdobeSidecarAsync(provider, media.Path, media.Type, ct) is { } adobePath && await provider.GetAsync(adobePath, ct) is { IsFolder: false } adobe ? adobe : null;
             if (entry is null)
             {
                 return media; // gone since the scan: the scan records it
@@ -411,15 +483,44 @@ public static class MarkService
         }
         else
         {
-            Apply(media, content.Marks, Stored(content.Develop), entry);
+            Apply(media, content.Marks, Stored(content.Develop), entry, content.Video);
         }
     }
 
-    /// <summary>The key of the developed pictures of a record as the engine of now draws its development (null: shown as it is).</summary>
-    internal static string? KeyOf(Media media) => KeyOf(media.Type, media.Develop, media.ContentHash);
+    /// <summary>
+    /// The key of the developed pictures of a record (null: shown as it is) – of a photo its development as the engine of now draws it, of a video its turn,
+    /// mirror and cover picture (<see cref="VideoEdit.KeyOf"/>). The one place every writer of <see cref="Media.DevelopHash"/> asks: the indexer, a sidecar read,
+    /// a write, a restore and <see cref="RekeyAsync"/>.
+    /// </summary>
+    internal static string? KeyOf(Media media) => KeyOf(media.Type, media.Develop, media.ContentHash, media.VideoEdit, media.DurationMs);
 
-    private static string? KeyOf(MediaType type, string? develop, string contentHash) =>
-        type == MediaType.Photo ? DevelopSettings.FromJson(develop).CacheKey(contentHash) : null;
+    internal static string? KeyOf(MediaType type, string? develop, string contentHash, string? videoEdit, int? durationMs)
+    {
+        if (type != MediaType.Video)
+        {
+            return DevelopSettings.FromJson(develop).CacheKey(contentHash);
+        }
+
+        var settings = DevelopSettings.FromJson(develop);
+        return VideoEdit.KeyOf(contentHash, settings.Rotation, settings.FlipHorizontal, VideoEdit.FromJson(videoEdit), durationMs ?? 0);
+    }
+
+    /// <summary>
+    /// The Adobe sidecar (<c>IMG_0001.xmp</c>) a file may read when it has none of its own – none for a video with a photo of the same name beside it: in a Live
+    /// Photo <c>IMG_0001.HEIC</c> + <c>IMG_0001.MOV</c> it belongs to the photo (the folder is listed only for a video).
+    /// </summary>
+    internal static async Task<string?> AdobeSidecarAsync(IStorageProvider provider, string path, MediaType type, CancellationToken ct)
+    {
+        var adobe = XmpSidecar.AdobeSidecarOf(path);
+        if (type != MediaType.Video)
+        {
+            return adobe;
+        }
+
+        var slash = path.LastIndexOf('/');
+        var entries = await provider.ListAsync(slash < 0 ? string.Empty : path[..slash], ct);
+        return XmpSidecar.PhotoBeside(path, entries.Where(e => !e.IsFolder).Select(e => e.Name)) ? null : adobe;
+    }
 
     /// <summary>
     /// A scan could not read the sidecar of a record an older reader read (a lock of another program, an error of the file, no permission, gone since the
@@ -456,8 +557,8 @@ public static class MarkService
         while (true)
         {
             var rows = await db.Media.IgnoreQueryFilters().AsNoTracking()
-                .Where(m => m.Id > after && (m.Develop != null || m.DevelopHash != null)).OrderBy(m => m.Id).Take(1000)
-                .Select(m => new { m.Id, m.Type, m.Develop, m.ContentHash, m.DevelopHash }).ToListAsync(ct);
+                .Where(m => m.Id > after && (m.Develop != null || m.DevelopHash != null || m.VideoEdit != null)).OrderBy(m => m.Id).Take(1000)
+                .Select(m => new { m.Id, m.Type, m.Develop, m.ContentHash, m.DevelopHash, m.VideoEdit, m.DurationMs }).ToListAsync(ct);
             if (rows.Count == 0)
             {
                 break;
@@ -466,7 +567,7 @@ public static class MarkService
             after = rows[^1].Id;
             foreach (var row in rows)
             {
-                var key = KeyOf(row.Type, row.Develop, row.ContentHash);
+                var key = KeyOf(row.Type, row.Develop, row.ContentHash, row.VideoEdit, row.DurationMs);
                 if (key != row.DevelopHash)
                 {
                     changed += await db.Media.IgnoreQueryFilters().Where(m => m.Id == row.Id).ExecuteUpdateAsync(u => u.SetProperty(m => m.DevelopHash, key), ct);
@@ -483,7 +584,7 @@ public static class MarkService
     /// The sidecar goes with a file that moves (into another album, into the trash and back): its own one is moved; one of Lightroom (<c>IMG_0001.xmp</c>, perhaps of a
     /// RAW and its JPEG both) stays and is copied as the own sidecar of the moved file.
     /// </summary>
-    public static async Task<bool> MoveSidecarAsync(IStorageProvider provider, string from, string to, CancellationToken ct)
+    public static async Task<bool> MoveSidecarAsync(IStorageProvider provider, string from, string to, CancellationToken ct, MediaType type = MediaType.Photo)
     {
         try
         {
@@ -494,7 +595,7 @@ public static class MarkService
                 return true;
             }
 
-            if (await ReadTextAsync(provider, XmpSidecar.AdobeSidecarOf(from), ct) is { } adobe)
+            if (await AdobeSidecarAsync(provider, from, type, ct) is { } adobePath && await ReadTextAsync(provider, adobePath, ct) is { } adobe)
             {
                 await WriteTextAsync(provider, XmpSidecar.SidecarOf(to), adobe, ct);
                 return true;

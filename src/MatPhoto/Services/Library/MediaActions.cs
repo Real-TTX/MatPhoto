@@ -235,7 +235,7 @@ public static class MediaActions
     private static async Task MoveFileAsync(IStorageProvider provider, Media m, string target, long albumId, CancellationToken ct)
     {
         await provider.MoveAsync(m.Path, target, overwrite: false, ct);
-        await MarkService.MoveSidecarAsync(provider, m.Path, target, ct);
+        await MarkService.MoveSidecarAsync(provider, m.Path, target, ct, m.Type);
         m.Path = target;
         m.FileName = AlbumNames.FolderName(target);
         m.AlbumId = albumId;

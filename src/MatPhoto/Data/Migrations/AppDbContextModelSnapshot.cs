@@ -993,6 +993,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<long>("StorageId")
                         .HasColumnType("bigint");
 
+                    b.Property<short>("StripState")
+                        .HasColumnType("smallint");
+
                     b.Property<DateTime?>("TakenDate")
                         .HasColumnType("timestamp without time zone");
 
@@ -1025,6 +1028,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<string>("VideoCodec")
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
+
+                    b.Property<string>("VideoEdit")
+                        .HasColumnType("text");
 
                     b.Property<int>("Width")
                         .HasColumnType("integer");

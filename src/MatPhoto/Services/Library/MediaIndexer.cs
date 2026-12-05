@@ -128,13 +128,14 @@ public sealed class MediaFacts
             m.PlayState = PlayMode == PlayMode.None ? PlayState.Failed : VideoPlayback.NeedsRendition(PlayMode) ? PlayState.Pending : PlayState.None;
             m.PlayError = PlayError is { Length: > 500 } p ? p[..500] : PlayError;
             m.PlayBytes = null;
+            m.StripState = StripState.None;
         }
 
         m.ThumbState = ThumbReady ? ThumbState.Ready : ThumbState.Failed;
         m.ThumbError = ThumbError is { Length: > 500 } e ? e[..500] : ThumbError;
 
         // the developed thumbnails are keyed by the content: another file, another key
-        m.DevelopHash = m.Type == MediaType.Photo && m.Develop is not null ? DevelopSettings.FromJson(m.Develop).CacheKey(m.ContentHash) : null;
+        m.DevelopHash = m.Develop is null && m.VideoEdit is null ? null : MarkService.KeyOf(m);
     }
 }
 

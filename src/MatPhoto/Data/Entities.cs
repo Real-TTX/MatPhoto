@@ -393,6 +393,15 @@ public sealed class Media : SoftEntity
     /// <summary>When the rendition was played last (UTC, written at most hourly): the least used go first when the cache is full.</summary>
     public DateTime? PlayUsedDate { get; set; }
 
+    /// <summary>
+    /// What a person set on a video (<see cref="Services.Library.VideoEdit"/> as JSON: the range, the cover picture, the sound removed), as its sidecar says; null =
+    /// nothing. Its turn and mirror are in <see cref="Develop"/>.
+    /// </summary>
+    public string? VideoEdit { get; set; }
+
+    /// <summary>Whether the timeline pictures of a video are made (<c>b/ab/    /// <summary>The video of a Live Photo (a <see cref="MediaTraits.LiveVideo"/> beside it).</summary>lt;key    /// <summary>The video of a Live Photo (a <see cref="MediaTraits.LiveVideo"/> beside it).</summary>gt;.jpg</c> in the cache, the seek bar of the player).</summary>
+    public StripState StripState { get; set; }
+
     /// <summary>The video of a Live Photo (a <see cref="MediaTraits.LiveVideo"/> beside it).</summary>
     public long? LiveVideoId { get; set; }
 
@@ -611,6 +620,17 @@ public enum PlayState : short
 
     /// <summary>Taken out of the full cache: made again only when somebody plays it (the background never makes it again).</summary>
     Evicted = 4,
+}
+
+/// <summary>The pictures of the timeline of a video (a sprite of small frames).</summary>
+public enum StripState : short
+{
+    None = 0,
+
+    Ready = 1,
+
+    /// <summary>ffmpeg could not make them (made again when the file changes).</summary>
+    Failed = 2,
 }
 
 /// <summary>Which videos the worker prepares before anybody plays them.</summary>

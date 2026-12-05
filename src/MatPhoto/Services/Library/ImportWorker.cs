@@ -486,7 +486,9 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
 
             var name = AlbumNames.FolderName(from);
             var stem = Path.GetFileNameWithoutExtension(name);
-            var sidecar = SidecarIn(entries, name) ?? (stem.Length < name.Length ? SidecarIn(entries, stem) : null);
+            // Adobe's IMG_0001.xmp of a Live Photo belongs to the photo, never to the video of its name
+            var sidecar = SidecarIn(entries, name)
+                ?? (stem.Length < name.Length && !XmpSidecar.PhotoBeside(from, entries.Where(e => !e.IsFolder).Select(e => e.Name)) ? SidecarIn(entries, stem) : null);
             var path = XmpSidecar.SidecarOf(to);
             if (sidecar is null || sidecar.Size > XmpSidecar.MaxBytes || await target.GetAsync(path, ct) is not null)
             {

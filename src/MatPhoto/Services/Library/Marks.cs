@@ -183,9 +183,10 @@ public sealed record DevelopSettings
     /// <summary>
     /// The revision of <see cref="CacheKey"/>: when it differs from the one the installation stored (<c>SystemSetting.DevelopKeys</c>), the start makes the key
     /// of every development again from what the record has (<see cref="MarkService.RekeyAsync"/>, also of photos in the trash), apart from the sidecars read
-    /// again. Raise it (or <see cref="EngineRevision"/>) whenever a development stored before gets another key.
+    /// again. Raise it (or <see cref="EngineRevision"/>) whenever a development stored before gets another key. <c>video-1</c>: videos have a key of their own
+    /// (<see cref="VideoEdit.KeyOf"/>: the turn, the mirror and the cover picture).
     /// </summary>
-    public const string KeyRevision = "develop-1/" + EngineRevision;
+    public const string KeyRevision = "develop-1/" + EngineRevision + "/video-1";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { NumberHandling = JsonNumberHandling.AllowReadingFromString };
 

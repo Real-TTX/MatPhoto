@@ -484,15 +484,17 @@ public sealed class MarksTests
     {
         // The sidecar owns these properties. Another one: raise XmpSidecar.ReaderVersion (the next scan reads every sidecar again, else the records of unchanged
         // sidecars never get it, and a write drops it from the file) and write the new list here. 3: mwg-rs:Regions (the faces) – read with the marks, written
-        // only when the faces change (PeopleSidecars), so it is no owned property.
+        // only when the faces change (PeopleSidecars), so it is no owned property. 4: the video properties (thixphoto:TrimStart, TrimEnd, PosterTime, Mute) – owned
+        // by a video edit only (XmpSidecar.VideoProperties), a change of marks leaves them.
         var owned = string.Join(' ', XmpSidecar.OwnedProperties.Select(name => $"{(name.Namespace == XmpSidecar.Thix ? "thixphoto" : name.Namespace == XmpSidecar.Crs ? "crs" : "other")}:{name.LocalName}"));
-        Assert.Equal((3, "other:Rating other:Label other:subject other:hierarchicalSubject other:title other:description other:creator other:rights crs:ConvertToGrayscale "
+        Assert.Equal((4, "other:Rating other:Label other:subject other:hierarchicalSubject other:title other:description other:creator other:rights crs:ConvertToGrayscale "
             + "thixphoto:Flag thixphoto:Rotation thixphoto:FlipHorizontal crs:Exposure2012 crs:Contrast2012 crs:Highlights2012 crs:Shadows2012 crs:Whites2012 "
             + "crs:Blacks2012 crs:IncrementalTemperature crs:IncrementalTint crs:Vibrance crs:Saturation crs:Clarity2012 crs:Dehaze crs:Sharpness "
             + "crs:PostCropVignetteAmount crs:Texture crs:GrainAmount crs:LuminanceSmoothing crs:ColorNoiseReduction crs:SplitToningShadowHue "
             + "crs:SplitToningShadowSaturation crs:SplitToningHighlightHue crs:SplitToningHighlightSaturation crs:SplitToningBalance thixphoto:Enhance thixphoto:Sky "
             + "thixphoto:GoldenHour thixphoto:Foliage thixphoto:Glow thixphoto:Angle thixphoto:CropLeft thixphoto:CropTop thixphoto:CropRight thixphoto:CropBottom"),
             (XmpSidecar.ReaderVersion, owned));
+        Assert.Equal("TrimStart TrimEnd PosterTime Mute", string.Join(' ', XmpSidecar.VideoProperties.Select(name => name.LocalName)));
     }
 
     [Fact]
