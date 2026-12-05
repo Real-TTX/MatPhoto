@@ -17,6 +17,7 @@ PostgreSQL, part of the Mat family.
 | **The grid** | Every photo and video month by month and day by day in justified rows, endless scrolling (only what is near the screen is in the page), a year bar, selection of ranges and whole days. |
 | **The viewer** | Full screen on black, the next photos loaded ahead, keys and swipes, zoom, slideshow, Live Photos, the info (date, camera, exposure, place, album). |
 | **Videos in every browser** | A player of its own (timeline, sound, speed, loop, picture in picture, full screen, frame by frame, keys). What no browser plays – the 3GP of an old phone (H.263 + AMR), AVI, WMV, MTS, MPEG-4, HEVC where the browser has no HEVC – is converted by ffmpeg into an MP4 every browser plays: in the background after a scan, or at once when you play it (with how far it is). The original stays as it is; the conversions lie in the cache, least played go first (*System → Videos*). |
+| **Edit videos** | Trim a video (two handles, "start here" and "end here"), turn and mirror it, remove its sound, choose its cover picture – non-destructively in the XMP sidecar beside it, as ThixPhoto writes it, so both apps show the same. Download the original, the edited MP4 or an MP4 of a video no browser plays. A shared link of a trimmed or muted video shows only the edited clip. |
 | **Thumbnails and cache** | Made once with ImageMagick (JPEG, HEIC, PNG, WebP, AVIF, TIFF) and ffmpeg (videos); a camera RAW (DNG, CR2, CR3, NEF, ARW, ORF, RW2, RAF and older ones like CRW or RAW) shows the picture the camera put into it, developed with LibRaw only when it has none – kept in the data volume or a folder of a storage (your NAS), keyed by the content. |
 | **People** | Faces are found and grouped into people on the server itself (YuNet and SFace of the OpenCV model zoo, ONNX Runtime on the CPU – no cloud, no graphics card): name them ("who is this?"), join two groups of the same person, take a face away or split a group by naming the faces ticked, search by name; the viewer shows who is on a photo and names a single face ("nobody" hides one in the background). Off until an administrator switches it on (*System → People*). |
 | **Explore** | Automatic albums: places (found offline from the positions), videos, screenshots, selfies, panoramas, Live Photos, animations, RAW, years, cameras. |
@@ -33,6 +34,8 @@ PostgreSQL, part of the Mat family.
 | ![Duplicates: the same file, side by side](docs/images/duplicates.png) | ![On a phone in dark mode](docs/images/phone-viewer.png) |
 
 ![A camera AVI (MJPEG with PCM sound) converted for the browser, playing in its own player](docs/images/video.png)
+
+![Editing a video: the clip trimmed, turned, its sound removed and a cover picture chosen](docs/images/video-edit.png)
 
 ## Run it
 
@@ -80,7 +83,7 @@ connected by **Mattiverse** or by their variables), the launcher *Photos* with q
 
 ## Not yet
 
-- Editing videos (trim, turn, sound off, cover picture) and the videos in the API for apps.
+- Crop, straighten, light and colour for videos; a still picture of a video saved as a photo.
 
 ## Credits
 
