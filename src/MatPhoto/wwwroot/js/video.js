@@ -287,12 +287,24 @@ export class VideoPlayer {
 
   /** The pictures of the timeline (the detail's video.strip): one above the pointer on the seek bar, as it would be shown there. */
   setStrip(strip) {
-    this.strip = strip || null;
+    this.strip = strip ? { ...strip } : null;
     if (this.strip) {
       const frame = this.tip.firstChild;
+      const size = () => {
+        frame.style.width = `${this.strip.width}px`;
+        frame.style.height = `${this.strip.height}px`;
+      };
       frame.style.backgroundImage = `url("${this.strip.url}")`;
-      frame.style.width = `${this.strip.width}px`;
-      frame.style.height = `${this.strip.height}px`;
+      size();
+      // the size of a tile as the JPEG has it (ten in a row): ffmpeg's rounding, whatever the server reckoned
+      const current = this.strip;
+      const image = new Image();
+      image.onload = () => {
+        if (this.strip !== current || !image.naturalWidth) return;
+        current.width = image.naturalWidth / current.columns;
+        size();
+      };
+      image.src = current.url;
     }
   }
 
@@ -479,7 +491,9 @@ export class VideoEditor {
     this.id = id;
     this.onSaved = onSaved;
     this.onClose = onClose;
-    this.duration = video.durationMs || 0;
+    // a video without a length in its file (a WebM): the handles go by what the browser found
+    this.lengthKnown = new AbortController();
+    player.video.addEventListener('durationchange', () => { if (!this.video.durationMs) { this.player.setEdit(this.draft, this.duration); this.paint(); } }, { signal: this.lengthKnown.signal });
     this.original = { ...DEFAULT_EDIT, ...video.edit };
     this.draft = { ...this.original };
     this.node = this.build();
@@ -487,7 +501,22 @@ export class VideoEditor {
     this.paint();
   }
 
+  /** The length in ms: the detail's, else what the browser found in the file (0 while it is not known). */
+  get duration() {
+    if (this.video.durationMs) return this.video.durationMs;
+    const seconds = this.player.video.duration;
+    return Number.isFinite(seconds) ? Math.round(seconds * 1000) : 0;
+  }
+
   get dirty() { return EDIT_FIELDS.some(f => this.draft[f] !== this.original[f]); }
+
+  /** The edit mode goes (its listeners with it). */
+  destroy() { this.lengthKnown.abort(); }
+
+  /** Whether unsaved changes may go: none, or the person says so. */
+  async mayLeave() {
+    return !this.dirty || await window.MatUi.confirm(t('Viewer.DiscardChanges'), { danger: true, ok: t('Viewer.Discard') });
+  }
 
   build() {
     const button = (label, ico, onclick, extra = {}) => el('button', { type: 'button', class: 'mat-btn mat-btn--secondary mat-btn--sm', onclick, ...extra }, icon(ico), el('span', { text: label }));
@@ -644,7 +673,7 @@ export class VideoEditor {
   }
 
   async cancel() {
-    if (this.dirty && !(await window.MatUi.confirm(t('Viewer.DiscardChanges'), { danger: true, ok: t('Viewer.Discard') }))) return;
+    if (!(await this.mayLeave())) return;
     this.player.setEdit(this.original, this.duration);
     this.onClose(null);
   }
@@ -695,7 +724,7 @@ export async function downloadRendered(url, stage) {
         await new Promise(r => setTimeout(r, Math.max(1, Number(response.headers.get('Retry-After')) || 2) * 1000));
         continue;
       }
-      window.MatUi?.toast?.(response.status === 503 ? t('Viewer.VideoUnreachable') : t('Viewer.VideoFailed'), { tone: 'danger' });
+      window.MatUi?.toast?.(response.status === 503 ? t('Viewer.VideoUnreachable') : t('Viewer.RenderFailed'), { tone: 'danger' });
       return;
     }
   } finally {

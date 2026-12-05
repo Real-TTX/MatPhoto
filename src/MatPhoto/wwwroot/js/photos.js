@@ -519,8 +519,14 @@ class PhotoGrid {
     if (match) this.open(Number(match[1]), true);
   }
 
-  open(id, fromHash) {
+  async open(id, fromHash) {
     if (!this.viewer) this.viewer = new Viewer(this);
+    // back or forward to another photo while a video is edited: its changes go only when the person says so
+    const shown = this.viewer.node.hidden ? null : this.viewer.id;
+    if (fromHash && shown !== null && shown !== id && !(await this.viewer.mayLeave())) {
+      history.pushState({ viewer: shown }, '', `#m${shown}`);
+      return;
+    }
     if (!fromHash) history.pushState({ viewer: id }, '', `#m${id}`);
     this.viewer.show(id);
   }
@@ -1085,6 +1091,12 @@ class Viewer {
       case 'download': {
         // a video edited, or one no browser plays as it is: the original or the MP4 MatPhoto makes
         const video = this.detail?.video;
+        // a link of a trimmed or muted video gives only its edited MP4 (its whole file is not the visitor's)
+        if (this.grid.share && video?.linkRenders) {
+          if (video.developed) downloadRendered(video.developed, this.stage);
+          else toast(t('Viewer.RenderFailed'), 'danger');
+          break;
+        }
         if (video?.developed && (video.edited || video.convertible)) { this.downloadMenu(video); break; }
         this.downloadOriginal();
         break;
@@ -1148,21 +1160,23 @@ class Viewer {
     if (!video?.canEdit || !this.player || this.editor) return;
     const id = this.id;
     this.infoWasHidden = this.info.hidden;
-    this.editor = new VideoEditor({
+    const editor = new VideoEditor({
       player: this.player, video, id,
-      onClose: () => this.closeEditor(),
+      // only its own edit mode: a save that answers late never closes the edit mode of another video
+      onClose: () => { if (this.editor === editor) this.closeEditor(); },
       onSaved: detail => {
-        if (this.id !== id) return;
-        this.detail = detail;
-        this.describe(detail);
         const v = detail.video;
         const turned = (v.edit.rotation || 0) % 2 === 1;
         this.grid.setItem?.(id, { k: detail.hash, w: turned ? detail.height : detail.width, h: turned ? detail.width : detail.height, v: Math.max(1, v.trimmedMs || 1) });
+        if (this.id !== id) return;
+        this.detail = detail;
+        this.describe(detail);
         this.player.setEdit(v.edit, v.durationMs);
         toast(t('Viewer.VideoSaved'), 'success');
       },
     });
-    this.info.replaceChildren(this.editor.node);
+    this.editor = editor;
+    this.info.replaceChildren(editor.node);
     this.info.hidden = false;
     this.node.classList.add('is-editing');
     this.editor.node.querySelector('.md-vedit__handle')?.focus();
@@ -1170,6 +1184,7 @@ class Viewer {
 
   closeEditor() {
     if (!this.editor) return;
+    this.editor.destroy();
     this.editor = null;
     this.node.classList.remove('is-editing');
     this.info.hidden = this.infoWasHidden;
@@ -1177,7 +1192,18 @@ class Viewer {
     this.node.focus({ preventScroll: true });
   }
 
-  close(fromHistory) {
+  /** Whether the viewer may leave what it shows: no edit mode with changes, or the person drops them ("Änderungen verwerfen?"). */
+  async mayLeave() {
+    return !this.editor || await this.editor.mayLeave();
+  }
+
+  async close(fromHistory) {
+    if (this.node.hidden) return;
+    if (!(await this.mayLeave())) {
+      // the back button took the address of the viewer: it gets it again
+      if (fromHistory) history.pushState({ viewer: this.id }, '', `#m${this.id}`);
+      return;
+    }
     if (this.node.hidden) return;
     this.stopSlideshow();
     this.closeEditor();
