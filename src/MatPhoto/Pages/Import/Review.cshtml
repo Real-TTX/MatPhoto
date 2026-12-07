@@ -170,7 +170,7 @@ else
                 <ul class="mat-alert__list">@foreach (var i in v.Unreadable.Take(10)) { <li>@i.FileName: @i.Error</li> }</ul></div></div>
         }
 
-        <md-buttons save="@L["Import.Run"]" save-icon="import" back="/Import/History" delete-handler="Cancel" delete-label="@L["Import.Cancel"]" delete-confirm="@L["Import.CancelConfirm"]">
+        <md-buttons save="@L["Import.Run"]" save-icon="import" back="/Import/History" delete-handler="Cancel" delete-label="@L["Import.Cancel"]" delete-confirm="@L[v.Inbox ? "Import.CancelConfirmInbox" : "Import.CancelConfirm"]">
             <button type="submit" class="mat-btn mat-btn--secondary md-btn-collapse" asp-page-handler="Save" aria-label="@L["Import.SaveForLater"]" data-tip="@L["Import.SaveForLater"]">@Ui.Icon("save")<span>@L["Import.SaveForLater"]</span></button>
         </md-buttons>
     </form>

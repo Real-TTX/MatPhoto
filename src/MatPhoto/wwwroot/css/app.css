@@ -94,6 +94,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
 /* ---- Small helpers -------------------------------------------------------------------------------------------------- */
 .md-mt { margin-top: var(--mat-gap, 16px); }
+.md-mb { margin-bottom: var(--mat-gap, 16px); }
 @media (max-width: 599px) {
   /* the row under an edit page (Save, Back, Test, Delete) stays one line: every button but the first shows its icon only, as md-buttons says */
   .md-btn-row .md-btn-collapse > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

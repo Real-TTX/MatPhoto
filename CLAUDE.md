@@ -12,7 +12,9 @@ are made once (ImageMagick via Magick.NET: JPEG, HEIC, PNG, WebP, AVIF, TIFF, RA
 storage (the NAS), keyed by the content hash. **Explore** makes automatic albums: places (offline reverse geocoding with GeoNames, `Resources/Geo`), types
 (videos, screenshots, selfies, panoramas, Live Photos, animations, RAW, no date, no place), years, cameras. **Duplicates**: the same file (SHA-256) and similar pictures
 (64-bit dHash). The **smart import** (upload or a folder of a storage) reads every file, marks duplicates and suggests albums by time, place and source folder; the
-person checks the names and MatPhoto copies or moves the files into folders. Nothing is ever deleted for good: "delete" moves into `.matphoto-trash/` of the storage.
+person checks the names and MatPhoto copies or moves the files into folders. Every library has an **import folder** (`Imports`, never scanned): web uploads and the
+**backups of phones** (MatMobile, `docs/DEVICE-BACKUP.md`) lie there on the storage until the smart import sorts them into albums (moving within the storage).
+Nothing is ever deleted for good: "delete" moves into `.matphoto-trash/` of the storage.
 **Videos** play in every browser: what no browser plays (the 3GP of an old phone, AVI, WMV, MTS …) is converted by ffmpeg into an MP4 kept in the cache, in the
 background after a scan or at once when somebody plays it; the viewer has a player of its own.
 
@@ -21,7 +23,7 @@ Part of the Mat family on **MatPlatform 2.4** (MatDesign `docs/APP-MODEL.md`): M
 faces are found and grouped into people on the server itself (YuNet + SFace of the OpenCV model zoo with ONNX Runtime, CPU only; off until an administrator switches
 it on); the names are MWG face regions in the sidecars, shared with ThixPhoto, Lightroom and digiKam (`PeopleSidecars`, `docs/APP-API.md`). Other AI features are not part of it yet. **Apps**: the desktop app **ThixPhoto** works on MatPhoto libraries through the API for apps
 (`/api/apps/v1`, device sign-in, bearer tokens; contract: ThixPhoto's `docs/MATPHOTO-API.md`, notes in `docs/APP-API.md`), and so does the iOS app
-**MatMobile** with its additions (the heart, the people, the smart import of a storage folder, Explore: `docs/APP-API.md` "MatMobile"). **Marks** (stars, pick/reject,
+**MatMobile** with its additions (the heart, the people, the smart import of a storage folder, Explore, the backup of the phone: `docs/APP-API.md` "MatMobile"). **Marks** (stars, pick/reject,
 colour, keywords, title, caption) and a non-destructive **development** live in the XMP sidecar beside each file and are shown, set and filtered in the web too.
 
 Stack: ASP.NET Core on **.NET 10**, C#, **Razor Pages**, EF Core + **PostgreSQL**, the **MatUi** toolkit of MatDesign (`wwwroot/matui`, release **0.13.0**,
@@ -66,6 +68,10 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   upload, a restore or a photo moved into an album while a scan writes or reads leaves none of the photos of the NAS in it out, a
   trash lets go of each photo once saved, and one the person leaves is finished with the numbers of its albums, a
   folder where another storage begins by another name of the NAS or through a link stays, and so does one where it may begin in the home of an SFTP/FTP account),
+  the import folder (never scanned – no album, no move, not in the folder picker of the import –, a folder nobody owns offered to an administrator alone,
+  left alone by an import of the library in place, its folders grouped by time and place and moved, the folders left empty gone; a web upload into it – on the
+  storage at once with its sidecar and the time of the device, the same folder the same day, waiting after its import left a file and `(2)` then, nobody
+  else's, chosen again and gone with its record –, the data volume for a library without one; named anew with its records and switched off),
   duplicates, lists, shared links (what a link shows, expiry, withdrawal), an import with the sidecars – own, Lightroom's in another case – and the times of
   the files (copied; moved: the sidecars leave the source; an upload with a sidecar of its folder and the time of the device), people (grouping, naming, joining, "not this person", forgetting; names through the
   sidecars both ways: regions ThixPhoto wrote read by the scan, a face the grouping puts to a named person named in its sidecar, a name given in MatPhoto in
@@ -96,8 +102,16 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   to the review with its groups, duplicates and album choices, the thumbnail, the refusals of the decision on `target.library`, `target.folder`, `group:<id>`
   and `groups`, saved, then started into an album there and a new one, the run to done with the files moved, 409 for a decision or a cancel while it runs, a
   cancelled import, the history newest first, another account's 404) and Explore (the cards with their covers, the people while the recognition is on, the
-  photos of a year, a camera, a type, the favourites and a person newest first, 400 on `scope` for albums, lists, searches and what cannot be read). The host
-  of these tests runs no background service (they scan, analyse and import when they mean to).
+  photos of a year, a camera, a type, the favourites and a person newest first, 400 on `scope` for albums, lists, searches and what cannot be read) and the
+  backup of a device (the header X-Mat-Device – 400 `device` without it –, the device made at its first call and kept by its id after a new sign-in, another
+  person's of the same id another and invisible, `PUT`/`PATCH` and their 400/403/404/409 on their fields with nothing changed; `files` stored once – hashed,
+  `YYYY/YYYY.MM` in the person's zone, the time of the file, `(2)`, the video of a Live Photo under the photo's base name, `there` for a photo of the library
+  and for a waiting twin, a retry the same item –, its refusals, 409 without a library, 403 for a Viewer; `known` by the ids, by the hash in any case and the
+  size, a second app of the person, nothing for another person, its 400s; the waiting files newest first a page at a time, their thumbnails and 404s;
+  `discard` into the trash, `there` and never written again; removing a device with its folder kept – disconnected, waiting under `import/waiting`; `import/waiting`;
+  `sort` → review → moved into its album within the storage, the device folder kept and its month folders gone, `imported` with its photo after a scan, the
+  400/409s; the automatic sorting – not before 30 minutes, once, decided as suggested, `automatic` in the history). The host of these tests runs no background
+  service (they scan, analyse and import when they mean to).
   `StorageProviderTests`: the local folder as a location, an empty folder removed alone (one with a hidden file stays), the pool, the words of every error, a lock (SMB, WebDAV) is `Locked`, an FTP 550 is AccessDenied
   only when it says so – and always to RETR of a file SIZE found (a small FTP server on the loopback, vsftpd's "Failed to open file.").
   `MarksTests`: the sidecar format (names of FORMAT.md, the face regions as Lightroom writes them read and as ThixPhoto writes them written – the centre,
@@ -171,17 +185,23 @@ src/MatPhoto
   Infrastructure.cs          HealthCheck (--healthcheck), Database.MigrateWithRetry, SecurityHeaders (CSP), MaintenanceService (InstanceService.CleanUpAsync every 6 h)
   Data/                      Entities.cs (User, UserSession, Storage(+StorageAccess), Album, Media (+ marks, Develop, DevelopHash, SidecarReader, SidecarFailures, Revision),
                              MediaFavorite, Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item,
-                             Activity, SystemSetting (+ DevelopKeys, VideoPrepare, VideoCacheGb), TrashItem, AppToken, DeviceLink; Media's videos: AudioCodec,
+                             Activity, SystemSetting (+ DevelopKeys, VideoPrepare, VideoCacheGb), TrashItem, AppToken, DeviceLink, ImportFolder (a folder of the
+                             import folder of a library and whose it is: web | device), Device (a phone of a person by its X-Mat-Device id: library, selection,
+                             AutoSort), BackupItem (a file of a device: asset + resource, hash, size, path, Waiting | Imported | There | Discarded, MediaId);
+                             Storage.ImportPath (the import folder, `Imports`), ImportSession.Inbox/Automatic; Media's videos: AudioCodec,
                              FrameRate, PlayMode, PlayState, PlayCodecs, PlayError, PlayBytes, PlayUsedDate), AppDbContext.cs, Migrations/ (AppApi: the sequence LibraryRevision
                              and its triggers; SidecarReader: every sidecar read again once; MediaRevisionDevelopHash: the trigger of Media also counts DevelopHash;
                              SidecarFailures: the failed reads of a sidecar, the revision of the keys, the trigger also counts a development becoming unconfirmed or confirmed;
                              AlbumNesting: the index IX_Album_StorageId_PathBytes, the paths of the albums in byte order; AlbumTrashedIn: `Album.TrashedInId`, the
                              album a record the trash of an album deleted lay in; Videos: the play of the videos, every video of before Pending for the worker to probe;
                              VideoEdits: `Media.VideoEdit`, `StripState`, the trigger also counts `VideoEdit` and `DurationMs`; FavoriteRevision: a row of
-                             `MediaFavorite` coming or going gives its photo the next revision)
+                             `MediaFavorite` coming or going gives its photo the next revision; DeviceBackup: ImportFolder, Device, BackupItem, the import folder
+                             `Imports` for every library that is not read-only – not where albums lie in `Imports` or the default import folder is there)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
-                             the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore: MatMobile's people, smart import and
-                             Explore over PeopleService, ImportService and LibraryService), AppAccess (device sign-in, tokens, "Connected apps", AppTokenHandler: the bearer scheme, only for /api/apps/v1)
+                             the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore/Backup: MatMobile's people, smart import,
+                             Explore and the backup of a device – `backup/*` with the header X-Mat-Device, `import/waiting` – over PeopleService, ImportService,
+                             LibraryService, BackupService and ImportFolders), AppAccess (device sign-in, tokens, the connections of Settings → Geräte,
+                             AppTokenHandler: the bearer scheme, only for /api/apps/v1)
   Services/Storages/         the providers (like MatFile): IStorageProvider + Local/Smb/Sftp/Ftp/WebDav (RemoveEmptyFolderAsync: a folder alone, refused when not
                              empty – rmdir, RMDIR, RMD, SMB; WebDAV has none), PathGuard (every path), ConnectionPool, StorageConnections
                              (providers, secrets, reachability), StorageMonitor (check every 5 min), StorageAdmin (administrators: list, save with secrets encrypted – the administrator who adds a storage becomes its Editor –,
@@ -195,8 +215,11 @@ src/MatPhoto
                              ThixPhoto; ReaderVersion), DevelopEngine (ThixPhoto's develop pipeline on Magick pixels, with its constants: geometry, noise reduction
                              with radii by the long edge of the whole picture before the crop and Lightroom's colour noise 25 as its zero, Verstärken, tone and colour
                              with sky/foliage/golden hour/split toning, texture, clarity, glow, sharpening, grain with cells by the long edge of the part shown),
-                             DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads,
-                             Suggest, decisions), ActivityLog, LibraryChanges (a change of files and records of a library and its scan kept apart: the
+                             DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads – into the import folder of
+                             the library chosen –, Suggest, decisions), ImportFolders (the import folder of a library: never scanned, `Holds`, its folders – the web
+                             folder of a person and day, the folder of a device –, what waits for a person, the folders nobody owns, held files, the tab Import's
+                             rename), BackupService (devices, `known`, a file stored once – hashed, `there`, `YYYY/YYYY.MM`, Live Photo pairs –, the waiting files,
+                             sort, discard, the automatic sorting, removing a device), ActivityLog, LibraryChanges (a change of files and records of a library and its scan kept apart: the
                              change holds the storage, the scan leaves out what a change touched while it listed – the places kept while a scan that watches them runs, however long it
                              reads, and not longer; `Touch` a file or folder with everything in it, `TouchAlbum` only the record of the album of a folder); the machinery: LibraryScanner (hosted: sync of the storages; from the start also every library with a
                              sidecar an older reader read, until none is left: again 5, 15, 60 minutes after a failed or incomplete scan, then hourly, at most 5 scans), MediaIndexer (hash, metadata, thumbnails;
@@ -207,7 +230,7 @@ src/MatPhoto
                              VideoEdit (what is set on a video, its reading rules and key; `VideoChanges.Merge`), VideoPosters (the tiles of edited videos), VideoService (business layer of the play: what a request
                              gets, the numbers, retry, eviction, the housekeeping), VideoEndpoints (/media/{id}/play, /s/{token}/media/{id}/play), MetadataReader (MetadataExtractor,
                              dates from names), GeoPlaces (offline towns), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),
-                             ImportWorker (hosted: analysis and run), MediaFormats, AlbumNames, MediaScope, LibraryEndpoints (/media/{id}/thumb|preview|original,
+                             ImportWorker (hosted: analysis and run; every minute the automatic sorting of the devices), MediaFormats, AlbumNames, MediaScope, LibraryEndpoints (/media/{id}/thumb|preview|original,
                              /import/{token}/thumb|preview|original/{item}: the review page shows the files large, /live/*, /s/{token}/live/timeline|items|media/{id},
                              /s/{token}/media/{id}/thumb|preview|original, /s/{token}/zip: the page of a link, without an account; a developed picture that cannot be
                              made now is answered undeveloped with `X-MatPhoto-Picture: undeveloped` and `no-store`, the API's pictures too)
@@ -224,8 +247,10 @@ src/MatPhoto
   Platform/                  MatPhotoPlatform (tiles, settings, actions scanAll/checkStorages/cleanUp, launcher, widgets, health), MatPhotoIdentityUsers
   Controls/                  ONE code base per control: <md-field>, <md-buttons>, <md-table>, <md-tabs>/<md-tab>
   Pages/                     Photos (timeline), Explore (+View?scope=), People (Index, View/{id} with "who is this?", Edit/{id}), Albums (Index, View/{id}, Edit), Lists (Index, View/{id}, Edit), Shares (Index, Edit: the links of the person), Link (`/s/{token}`, anonymous, `_LayoutShare`), Favorites, Search,
-                             Duplicates, Import (Index, Review/{token}, History), Account (+ Apps: "Verbundene Apps", Apps/Link: the code of a device), Admin (Users, Storages: Edit/Access, Scans, System with tabs, Connections,
-                             Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _AlbumCards (the album list, the albums inside an album) and _AlbumCard (one card, also of the search), _GridZoom
+                             Duplicates, Import (Index with "Wartet auf dich" on top and the library of an upload, Review/{token}, History), Account (+ Devices: the
+                             phones that back up and the connected apps, Devices/Remove: what becomes of the folder, Apps: the old address, Apps/Link: the code of a
+                             device), Admin (Users, Storages: Edit/Access/Import, Devices: every device and the folders nobody owns, Scans, System with tabs,
+                             Connections, Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _AlbumCards (the album list, the albums inside an album) and _AlbumCard (one card, also of the search), _GridZoom
   wwwroot/js/                video.js (the player of a video in the viewer: the poster, the way the detail names – the original, or the rendition with a ring while it
                              is made –, the fallback to a rendition, its own bar and keys; the range held, the turn by CSS, the sound removed, the pictures of the
                              timeline over the seek bar; `VideoEditor`, the edit mode; `downloadRendered`, the edited MP4), photos.js (grid: buckets, justified rows, virtualisation, selection, the filter by marks, viewer with preload/swipe/zoom/slideshow and the marks;
@@ -424,6 +449,29 @@ picker's `accept`, `import.js`): they are kept in the staging folder by their fo
 puts the one of the same folder and name (`IMG.JPG.xmp` or `IMG.xmp`) beside the imported file; an uploaded file carries the time of the device
 (`X-File-Modified`, `lastModified` in ms).
 
+**The import folder and the backup of devices** (`docs/DEVICE-BACKUP.md`, `ImportFolders`, `BackupService`): a library that is not read-only has an import folder
+(`Storage.ImportPath`, `Imports`; empty = none; `ImportFolders.PathOf` is the only place that decides) that is **never scanned** (`LibraryScanner` leaves its path
+out, compared without the case) and that nothing of the library goes into – `ImportFolders.Holds(storage, path)` refuses it for a new album (web and apps), a
+move of an album or of photos, an upload of the apps, the target folder of an import and the default import folder of the installation; the folder picker of
+the import never offers it, and an import of a library folder above it never lists it. Below it, a folder per source with a record (`ImportFolder`: whose it is,
+web | device): `Imports/<date> <first name> Web` (the uploads of a person on a day in their time zone; the same folder until an import of it ran, then
+`… (2)`) and `Imports/Backup <first name> <device>` (made when a device chooses the library). A folder without a record belongs to nobody and is offered only to
+administrators; a person sees only their own (`WaitingAsync`: the devices' folders counted from `BackupItem`, the others by a listing; never the files an
+import that has not ended holds – `HeldAsync`). An import of a folder in it (`ImportSession.Inbox`: `CreateFromStorageAsync` with a path there – the owner, or an
+administrator for one nobody owns –, `BackupService.SortAsync` with exactly the waiting files of a device, a web upload into it) is always moved within the
+library and never "in place" (`IsInPlace` is false): the worker lists its files without the folders (`SourceFolder` null: grouped by time and place) and without
+the held ones; after the run the files the library had already go into the trash (`FinishInboxAsync`), the backup items learn what became of their files
+(`ImportedAsync`: imported where the import put them, `there`), the folders left empty go into the trash (the folder of a connected device stays, a web
+folder goes) and a web folder counts as imported (`ClosedAsync`). A web upload with an import folder writes each file at once into the web folder (below it the
+folder it came from; a name taken gets `(2)`, the time of the device; a sidecar under its own name beside it) – the data volume only without one. A device
+(`Device`, by person and `X-Mat-Device`) is made at its first call of `backup/*`; a file is hashed with the indexer's rule (`MediaIndexer.HashFileAsync`) and not
+written when a photo the person sees or a waiting file of their devices has it; else into `<device folder>/<YYYY>/<YYYY.MM>/` of `takenDate` in the person's
+zone, the photo and video of a Live Photo under one base name; the same asset + resource again answers its item and writes nothing. Discarding moves a file
+into `.matphoto-trash/<stamp>/…` (`ImportFolders.TrashTargetAsync`: `<stamp>-2` when something of that path went there in the same second) and marks it; the
+automatic sorting (`ImportWorker.AutoSortAsync` every minute, `BackupService.AutoSortAsync`) starts an import of a device 30 minutes after its last upload, at most
+hourly, `Automatic`, and the worker decides it as suggested after the analysis. Removing a device (Settings → Geräte) disconnects it and sorts, keeps (the folder
+stays the person's, without a device) or trashes its folder.
+
 **Videos in the browser**: the way of a video is decided by its codecs, never by its name (`VideoPlayback.Decide`, in the indexer – the facts of
 `VideoTools.InfoAsync` – and in the worker for a record of before, `PlayMode.Unknown`): **Direct** (H.264 8 bit 4:2:0 progressive in MP4/MOV/3GP with AAC, MP3 or
 no sound: the original, served as `video/mp4`), **Browser** (HEVC, VP8, VP9 profile 0/2, AV1 in MP4/MOV/WebM with sound a browser plays: the original where
@@ -499,7 +547,7 @@ stores (thumbnails, renditions, renders, strips) is moved into place with a retr
 what ffmpeg says when it is asked whether it is there and asks again after a timeout (never keeps a false of a busy start).
 
 **UI (MatDesign rules)**: CRUD = list page (toolbar above, table/cards, pager under it, actions left below) + separate edit page (Save, Back, space, Delete); a
-storage has **tabs** (General, Access), System has tabs (General, Thumbnails, Import, Videos, People). The grid and the viewer are the special UI of the app (the viewer on black),
+storage has **tabs** (General, Access, Import), System has tabs (General, Thumbnails, Import, Videos, People). The grid and the viewer are the special UI of the app (the viewer on black),
 built on the toolkit. Icons via `Ui.Icon` (toolkit sprite + `wwwroot/img/app-icons.svg`). Every `td` has `data-label`. The version at the foot of the menu links to `/About`. The look is `airy` (`data-look` on `<html>` in every layout, MatDesign rule COLOR-12).
 
 **Code**: Microsoft C# guidelines, file-scoped namespaces, `.editorconfig`. The business layer is static classes taking the `AppDbContext` and the person. No database

@@ -125,7 +125,7 @@ public static class MediaActions
             return LibraryChange<IReadOnlyList<Media>>.Fail(ChangeStatus.Forbidden, Localization.Text.T("Marks.Error.ReadOnly"));
         }
 
-        if (AlbumService.CleanPath(albumPath, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { } folder)
+        if (AlbumService.CleanPath(albumPath, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { } folder || ImportFolders.Holds(found.Value.Storage, folder))
         {
             return LibraryChange<IReadOnlyList<Media>>.Fail(ChangeStatus.Invalid, Localization.Text.T("Albums.Error.Folder"), "albumPath");
         }

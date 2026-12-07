@@ -15,6 +15,9 @@ public sealed record IdsRequest(long[]? Ids, bool On = true);
 
 public sealed record NameRequest(string? Name);
 
+/// <summary>The start of an upload of the web: the library chosen (its id; none: the default one).</summary>
+public sealed record UploadRequest(string? Library);
+
 /// <summary>The marks of one photo as the viewer sends them (every part).</summary>
 public sealed record MarksRequest(int? Rating, string? Flag, string? Label, string[]? Keywords, string? Title, string? Caption, string? Creator, string? Copyright);
 
@@ -412,25 +415,41 @@ public static class LibraryEndpoints
         });
 
         // ---- the import -----------------------------------------------------------------------------------------------------------
-        live.MapPost("/import", async (AppDbContext db, CurrentUser me, CancellationToken ct) =>
+        // an upload: into the import folder of the library chosen ({ "library": "<id>" }, else the default one), where it has one
+        live.MapPost("/import", async (HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
         {
             if ((await AlbumService.TargetsAsync(db, me.RequiredId, ct)).Count == 0)
             {
                 return Results.NotFound();
             }
 
-            var token = await ImportService.CreateUploadAsync(db, me.RequiredId, ct);
+            long? library = null;
+            if (http.Request.ContentLength > 0 || http.Request.HasJsonContentType())
+            {
+                try
+                {
+                    var body = await http.Request.ReadFromJsonAsync<UploadRequest>(Json, ct);
+                    library = long.TryParse(body?.Library, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;
+                }
+                catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+                {
+                    // no library chosen: the default one
+                }
+            }
+
+            var token = await ImportService.CreateUploadAsync(db, connections, me.RequiredId, library, ct);
             return Results.Json(new { token }, Json);
         });
 
-        live.MapPost("/import/{token:guid}/files", async (Guid token, HttpContext http, AppDbContext db, CurrentUser me, LibrarySettings settings, IConfiguration configuration) =>
+        live.MapPost("/import/{token:guid}/files", async (Guid token, HttpContext http, AppDbContext db, CurrentUser me, LibrarySettings settings, StorageConnections connections,
+            IConfiguration configuration) =>
         {
             var name = Uri.UnescapeDataString(http.Request.Headers["X-File-Name"].ToString());
             var relative = Uri.UnescapeDataString(http.Request.Headers["X-Relative-Path"].ToString());
             DateTimeOffset? modified = long.TryParse(http.Request.Headers["X-File-Modified"].ToString(), out var ms) && ms > 0 && ms < 253402300799999
                 ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null; // the time of the file on the device (lastModified)
             var error = await ImportService.AddUploadAsync(db, me.RequiredId, token, configuration["DataDirectory"] ?? "/data", name, relative, http.Request.Body, http.Request.ContentLength,
-                settings.Current, modified, http.RequestAborted);
+                settings.Current, modified, connections, http.RequestAborted);
             return error is null ? Results.Json(new { ok = true }, Json) : Problem(error);
         }).WithMetadata(new Microsoft.AspNetCore.Mvc.DisableRequestSizeLimitAttribute());
 

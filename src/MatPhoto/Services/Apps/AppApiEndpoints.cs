@@ -392,6 +392,268 @@ public static class AppApiEndpoints
         MapPeople(api, policy);
         MapImport(api, policy);
         MapExplore(api, policy);
+        MapBackup(api, policy);
+    }
+
+    /// <summary>
+    /// The backup of a phone or tablet (docs/DEVICE-BACKUP.md): every call names the device by the header <c>X-Mat-Device</c> (400, field <c>device</c>, without it);
+    /// the device is made at its first call. Its files go into its folder below the import folder of its library and are sorted by the smart import.
+    /// </summary>
+    private static void MapBackup(RouteGroupBuilder api, AuthorizationPolicy policy)
+    {
+        var backup = api.MapGroup("backup").RequireAuthorization(policy);
+        backup.MapGet("device", (HttpContext http, AppDbContext db, CurrentUser me) =>
+            WithDeviceAsync(http, db, me, async device => Results.Json(await AppLibrary.DeviceAsync(db, me.RequiredId, device, http.RequestAborted), Json)));
+        backup.MapPut("device", (HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) => ChangeDeviceAsync(http, db, me, connections));
+        backup.MapPatch("device", (HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) => ChangeDeviceAsync(http, db, me, connections));
+        backup.MapGet("devices", (HttpContext http, AppDbContext db, CurrentUser me) =>
+            WithDeviceAsync(http, db, me, async device => Results.Json(await AppLibrary.DevicesAsync(db, me.RequiredId, device, http.RequestAborted), Json)));
+
+        // what the server knows of files of the device (by its ids of them, by their content): a reinstalled app or a second app uploads nothing twice
+        backup.MapPost("known", (HttpContext http, AppDbContext db, CurrentUser me) => WithDeviceAsync(http, db, me, async device =>
+        {
+            var (input, error) = await BodyAsync<ApiKnownInput>(http, named: true);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            if (AppLibrary.ReadKnown(input!) is not { } questions)
+            {
+                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.BackupKnown", AppLibrary.MaxKnown), "items");
+            }
+
+            return Results.Json(AppLibrary.ToApi(await BackupService.KnownAsync(db, me.RequiredId, device, questions, http.RequestAborted)), Json);
+        }));
+
+        backup.MapPost("files", (HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections, LibrarySettings settings, IConfiguration configuration) =>
+            WithDeviceAsync(http, db, me, device => BackupFileAsync(http, db, me, device, connections, settings, configuration["DataDirectory"] ?? "/data")))
+            .WithMetadata(new Microsoft.AspNetCore.Mvc.DisableRequestSizeLimitAttribute());
+
+        backup.MapGet("waiting", (string? cursor, int? limit, HttpContext http, AppDbContext db, CurrentUser me) =>
+            WithDeviceAsync(http, db, me, async device => Results.Json(await AppLibrary.WaitingAsync(db, device, cursor, limit, http.RequestAborted), Json)));
+
+        backup.MapGet("waiting/{id}/thumb", (string id, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache, MediaIndexer indexer, StorageConnections connections) =>
+            WithDeviceAsync(http, db, me, async device =>
+            {
+                if (await AppLibrary.WaitingThumbAsync(db, cache, indexer, connections, me.RequiredId, device, id, http.RequestAborted) is not { } data)
+                {
+                    return Error(StatusCodes.Status404NotFound, Text.T("Api.Error.NoPicture"));
+                }
+
+                http.Response.Headers.CacheControl = "private, max-age=3600";
+                return Results.Bytes(data, "image/jpeg");
+            }));
+
+        // the import of the waiting files (all, or those named): its review is import/{token}, as every import
+        backup.MapPost("sort", (HttpContext http, AppDbContext db, CurrentUser me, ImportWorker worker) => WithDeviceAsync(http, db, me, async device =>
+        {
+            var (body, error) = await OptionalBodyAsync(http);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            if (AppLibrary.IdsOf(body, "items", optional: true) is not { } ids)
+            {
+                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.BackupItems"), "items");
+            }
+
+            var sorted = await BackupService.SortAsync(db, me.RequiredId, device, ids.Length == 0 ? null : ids, automatic: false, http.RequestAborted);
+            if (sorted.Ok)
+            {
+                worker.Wake(); // the analysis starts now
+            }
+
+            return Result(sorted, token => Results.Json(new ApiImportStarted(token.ToString("n")), Json));
+        }));
+
+        backup.MapPost("discard", (HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) => WithDeviceAsync(http, db, me, async device =>
+        {
+            var (body, error) = await BodyAsync<JsonElement>(http);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            if (AppLibrary.IdsOf(body, "items", optional: false) is not { } ids)
+            {
+                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.BackupItems"), "items");
+            }
+
+            return Result(await BackupService.DiscardAsync(db, connections, me.RequiredId, device, ids, http.RequestAborted),
+                discarded => Results.Json(new { ok = true, discarded }, Json));
+        }));
+    }
+
+    /// <summary>The header that names the device of a request of the backup.</summary>
+    public const string DeviceHeader = "X-Mat-Device";
+
+    /// <summary>Runs a request of the backup with its device (made at its first call); 400 (field <c>device</c>) without a header that names one.</summary>
+    private static async Task<IResult> WithDeviceAsync(HttpContext http, AppDbContext db, CurrentUser me, Func<Device, Task<IResult>> work)
+    {
+        var key = http.Request.Headers[DeviceHeader].ToString().Trim();
+        if (!BackupService.IsKey(key))
+        {
+            return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Device"), "device");
+        }
+
+        var token = long.TryParse(http.User.FindFirst("app")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : (long?)null;
+        return await work(await BackupService.DeviceAsync(db, me.RequiredId, key, token, http.RequestAborted));
+    }
+
+    private static Task<IResult> ChangeDeviceAsync(HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) => WithDeviceAsync(http, db, me, async device =>
+    {
+        var (body, error) = await BodyAsync<JsonElement>(http);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var (change, field) = AppLibrary.ReadDevice(body);
+        if (change is null)
+        {
+            return Error(StatusCodes.Status400BadRequest, field is null ? Text.T("Api.Error.Body") : AppLibrary.BackupFieldText(field), field);
+        }
+
+        return await ResultAsync(await BackupService.ChangeAsync(db, connections, me.RequiredId, device, change, http.RequestAborted),
+            async changed => Results.Json(await AppLibrary.DeviceAsync(db, me.RequiredId, changed, http.RequestAborted), Json));
+    });
+
+    /// <summary>
+    /// One file of a backup (multipart: the text fields <c>asset</c>, <c>resource</c>, <c>takenDate</c>, <c>modified</c> and the file part <c>file</c>, in any
+    /// order): answers its record – <c>waiting</c> with its path, or <c>there</c> (nothing was written).
+    /// </summary>
+    private static async Task<IResult> BackupFileAsync(HttpContext http, AppDbContext db, CurrentUser me, Device device, StorageConnections connections, LibrarySettings settings,
+        string dataDirectory)
+    {
+        var ct = http.RequestAborted;
+        if (device.LibraryId is null)
+        {
+            return Error(StatusCodes.Status409Conflict, Text.T("Api.Error.BackupNoLibrary"), "library");
+        }
+
+        if (!MediaTypeHeaderValue.TryParse(http.Request.ContentType, out var type) || !type.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase)
+            || HeaderUtilities.RemoveQuotes(type.Boundary).Value is not { Length: > 0 and <= 200 } boundary)
+        {
+            return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.BackupMultipart"), "file");
+        }
+
+        var max = settings.Current.MaxUploadBytes;
+        if (max > 0 && http.Request.ContentLength > max + 64 * 1024)
+        {
+            return Error(StatusCodes.Status413PayloadTooLarge, Text.T("Api.Error.TooLarge", Ui.Bytes(max)), "file");
+        }
+
+        string? asset = null, resource = null, taken = null, modified = null, fileName = null, temp = null;
+        try
+        {
+            var reader = new MultipartReader(boundary, http.Request.Body) { HeadersLengthLimit = 16 * 1024 };
+            while (await reader.ReadNextSectionAsync(ct) is { } section)
+            {
+                if (!ContentDispositionHeaderValue.TryParse(section.ContentDisposition, out var disposition))
+                {
+                    continue;
+                }
+
+                var name = HeaderUtilities.RemoveQuotes(disposition.Name).Value;
+                if (disposition.IsFileDisposition() || name == "file")
+                {
+                    if (temp is not null)
+                    {
+                        continue; // one file per request
+                    }
+
+                    fileName = HeaderUtilities.RemoveQuotes(disposition.FileNameStar.HasValue ? disposition.FileNameStar : disposition.FileName).Value;
+                    var folder = Path.Combine(dataDirectory, "tmp");
+                    Directory.CreateDirectory(folder);
+                    temp = Path.Combine(folder, $"{Guid.NewGuid():N}{Path.GetExtension(fileName ?? string.Empty).ToLowerInvariant()}");
+                    if (!await CopyLimitedAsync(section.Body, temp, max, ct))
+                    {
+                        return Error(StatusCodes.Status413PayloadTooLarge, Text.T("Api.Error.TooLarge", Ui.Bytes(max)), "file");
+                    }
+                }
+                else
+                {
+                    using var text = new StreamReader(section.Body);
+                    var buffer = new char[4096];
+                    var read = await text.ReadBlockAsync(buffer, ct);
+                    var value = new string(buffer, 0, read).Trim();
+                    switch (name)
+                    {
+                        case "asset":
+                            asset = value;
+                            break;
+                        case "resource":
+                            resource = value;
+                            break;
+                        case "takenDate":
+                            taken = value;
+                            break;
+                        case "modified":
+                            modified = value;
+                            break;
+                    }
+                }
+            }
+
+            if (asset is not { Length: > 0 and <= BackupService.AssetMax })
+            {
+                return Error(StatusCodes.Status400BadRequest, AppLibrary.BackupFieldText("asset"), "asset");
+            }
+
+            if (resource is null || !BackupService.Resources.Contains(resource))
+            {
+                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.BackupResource"), "resource");
+            }
+
+            var original = Path.GetFileName((fileName ?? string.Empty).Replace('\\', '/'));
+            if (temp is null || original.Length == 0 || !MediaFormats.IsMedia(original))
+            {
+                return Error(StatusCodes.Status400BadRequest, temp is null ? Text.T("Api.Error.BackupMultipart") : Text.T("Api.Error.FileType"), "file");
+            }
+
+            DateTimeOffset? takenDate = null, modifiedDate = null;
+            if (!string.IsNullOrEmpty(taken) && (takenDate = AppLibrary.MomentOf(taken)) is null)
+            {
+                return Error(StatusCodes.Status400BadRequest, AppLibrary.BackupFieldText("takenDate"), "takenDate");
+            }
+
+            if (!string.IsNullOrEmpty(modified) && (modifiedDate = AppLibrary.MomentOf(modified)) is null)
+            {
+                return Error(StatusCodes.Status400BadRequest, AppLibrary.BackupFieldText("modified"), "modified");
+            }
+
+            var stored = await BackupService.StoreAsync(db, connections, me.RequiredId, device, new BackupUpload(asset, resource, original, takenDate, modifiedDate), temp, ct);
+            return Result(stored, item => Results.Json(AppLibrary.ToApi(item), Json));
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException && !ct.IsCancellationRequested)
+        {
+            return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.BackupMultipart"), "file");
+        }
+        finally
+        {
+            if (temp is not null && File.Exists(temp))
+            {
+                File.Delete(temp);
+            }
+        }
+    }
+
+    /// <summary>The JSON of a request that may have none (an empty body is <c>{}</c>); 400 for one that is no JSON.</summary>
+    private static async Task<(JsonElement Body, IResult? Error)> OptionalBodyAsync(HttpContext http)
+    {
+        using var reader = new StreamReader(http.Request.Body);
+        var text = await reader.ReadToEndAsync(http.RequestAborted);
+        try
+        {
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text);
+            return (document.RootElement.Clone(), null);
+        }
+        catch (JsonException)
+        {
+            return (default, Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body")));
+        }
     }
 
     /// <summary>
@@ -477,6 +739,10 @@ public static class AppApiEndpoints
 
         import.MapGet("history", async (AppDbContext db, CurrentUser me, CancellationToken ct) =>
             Results.Json(await AppLibrary.ImportHistoryAsync(db, me.RequiredId, ct), Json));
+
+        // what waits in the import folders of the person (the top of the page Import): started with POST import { storage, path } (a device: backup/sort)
+        import.MapGet("waiting", async (AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+            Results.Json(await AppLibrary.WaitingFoldersAsync(db, connections, me.RequiredId, ct), Json));
 
         import.MapGet("{token}", async (string token, AppDbContext db, CurrentUser me, CancellationToken ct) =>
             await AppLibrary.ImportAsync(db, me.RequiredId, token, ct) is { } view ? Results.Json(view, Json) : NotFound());
@@ -756,7 +1022,7 @@ public static class AppApiEndpoints
     private static IResult Result<T>(LibraryChange<T> change, Func<T, IResult> ok) => change.Status switch
     {
         ChangeStatus.Ok => ok(change.Value!),
-        ChangeStatus.NotFound => NotFound(),
+        ChangeStatus.NotFound => change.Field is null ? NotFound() : Error(StatusCodes.Status404NotFound, change.Message ?? Text.T("Api.Error.NotFound"), change.Field),
         ChangeStatus.Forbidden => Error(StatusCodes.Status403Forbidden, change.Message ?? Text.T("Api.Error.Forbidden"), change.Field),
         ChangeStatus.Invalid => Error(StatusCodes.Status400BadRequest, change.Message ?? Text.T("Common.CheckForm"), change.Field),
         ChangeStatus.Conflict => Error(StatusCodes.Status409Conflict, change.Message ?? Text.T("Api.Error.Conflict"), change.Field),

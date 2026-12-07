@@ -9,10 +9,12 @@ using Microsoft.AspNetCore.Mvc;
 namespace MatPhoto.Pages.Import;
 
 /// <summary>
-/// The start of an import: files of this device (chosen, a whole folder, or dropped; <c>import.js</c> sends them one by one and starts the analysis), or a folder of a
-/// storage (the inbox the phone syncs to, a card reader), copied or moved. Either way the next page is the review of the suggested albums.
+/// The start of an import: on top what waits for the person in the import folders of the libraries (their web uploads and the backups of their devices; for an
+/// administrator also the folders nobody owns) – choosing one starts its import –, then files of this device (chosen, a whole folder, or dropped; <c>import.js</c>
+/// sends them one by one into the import folder of the library chosen and starts the analysis), or a folder of a storage (the inbox the phone syncs to, a card
+/// reader), copied or moved. Either way the next page is the review of the suggested albums.
 /// </summary>
-public sealed class IndexModel(AppDbContext db, LibrarySettings settings) : AppPageModel
+public sealed class IndexModel(AppDbContext db, LibrarySettings settings, StorageConnections connections, ImportWorker worker) : AppPageModel
 {
     [BindProperty] public string SourceStorageId { get; set; } = string.Empty;
 
@@ -24,6 +26,14 @@ public sealed class IndexModel(AppDbContext db, LibrarySettings settings) : AppP
 
     /// <summary>The storages a source may be moved out of (the person is Editor there).</summary>
     public string MovableSources { get; private set; } = string.Empty;
+
+    /// <summary>What waits in the import folders for the person (Wartet auf dich).</summary>
+    public IReadOnlyList<WaitingFolder> Waiting { get; private set; } = [];
+
+    /// <summary>The libraries an upload may go into (offered when there are several), and the one chosen at first: the default of the installation.</summary>
+    public List<Choice> Libraries { get; private set; } = [];
+
+    public string UploadLibrary { get; private set; } = string.Empty;
 
     /// <summary>The files the picker offers: photos, videos and their XMP sidecars (they go beside their files).</summary>
     public string Accept => MediaFormats.AcceptList + ",.xmp";
@@ -47,7 +57,7 @@ public sealed class IndexModel(AppDbContext db, LibrarySettings settings) : AppP
         var outcome = await ImportService.CreateFromStorageAsync(db, UserId, long.TryParse(SourceStorageId, out var id) ? id : 0, SourcePath, MoveFiles, HttpContext.RequestAborted);
         if (outcome.Ok)
         {
-            HttpContext.RequestServices.GetRequiredService<ImportWorker>().Wake();
+            worker.Wake();
             return LocalRedirect($"/Import/Review/{outcome.Value:n}");
         }
 
@@ -56,10 +66,31 @@ public sealed class IndexModel(AppDbContext db, LibrarySettings settings) : AppP
         return Page();
     }
 
+    /// <summary>A folder of Wartet auf dich: its import starts (the files that wait there, moved within the library).</summary>
+    public async Task<IActionResult> OnPostWaitingAsync(long storage, string? path)
+    {
+        var outcome = await ImportService.CreateFromStorageAsync(db, UserId, storage, path, move: true, HttpContext.RequestAborted);
+        if (!outcome.Ok)
+        {
+            FlashError(outcome.Error ?? Text.T("Import.Error.Waiting"));
+            return RedirectToPage();
+        }
+
+        worker.Wake();
+        return LocalRedirect($"/Import/Review/{outcome.Value:n}");
+    }
+
     private async Task LoadAsync()
     {
-        var sources = (await ImportService.SourcesAsync(db, UserId, HttpContext.RequestAborted)).Sources;
-        Sources = sources.Select(s => new Choice(s.Storage.Id.ToString(CultureInfo.InvariantCulture), s.Storage.Name, StorageAdmin.KindName(s.Storage.Kind))).ToList();
-        MovableSources = string.Join(",", sources.Where(s => s.CanMove).Select(s => s.Storage.Id.ToString(CultureInfo.InvariantCulture)));
+        var ct = HttpContext.RequestAborted;
+        var choices = await ImportService.SourcesAsync(db, UserId, ct);
+        Sources = choices.Sources.Select(s => new Choice(s.Storage.Id.ToString(CultureInfo.InvariantCulture), s.Storage.Name, StorageAdmin.KindName(s.Storage.Kind))).ToList();
+        MovableSources = string.Join(",", choices.Sources.Where(s => s.CanMove).Select(s => s.Storage.Id.ToString(CultureInfo.InvariantCulture)));
+        Libraries = choices.Targets.Select(t => new Choice(t.Id.ToString(CultureInfo.InvariantCulture), t.Name)).ToList();
+        var fixedId = (await InstanceSettingsAsync()).ImportStorageId?.ToString(CultureInfo.InvariantCulture);
+        UploadLibrary = Libraries.FirstOrDefault(l => l.Value == fixedId)?.Value ?? Libraries.FirstOrDefault()?.Value ?? string.Empty;
+        Waiting = await ImportFolders.WaitingAsync(db, connections, UserId, ct);
     }
+
+    private Task<SystemSetting> InstanceSettingsAsync() => Services.SettingsStore.LoadAsync(db, HttpContext.RequestAborted);
 }

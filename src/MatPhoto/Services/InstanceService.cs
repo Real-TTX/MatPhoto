@@ -235,6 +235,15 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
         }
 
         var s = await accounts.SettingsAsync();
+
+        // the albums of the imports never go into the import folder of their library (it is never scanned)
+        var into = change.ImportStorageId is { } chosen ? (chosen > 0 ? chosen : (long?)null) : s.ImportStorageId;
+        if (into is { } intoId && (importFolder ?? s.ImportFolder) is { Length: > 0 } folder
+            && await db.Storages.AsNoTracking().FirstOrDefaultAsync(x => x.Id == intoId) is { } target && ImportFolders.Holds(target, folder))
+        {
+            return ("ImportFolder", Text.T("Import.Error.IntoInbox"));
+        }
+
         var cacheBefore = (s.CacheStorageId, s.CacheFolder, s.ThumbnailHeight, s.PreviewSize, s.ThumbnailQuality);
         if (change.RegistrationOpen is { } open)
         {
@@ -328,8 +337,12 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
         await db.DeviceLinks.Where(d => d.ExpiresDate < now.AddDays(-1)).ExecuteDeleteAsync(ct);
         await db.AppTokens.Where(t => t.IsRevoked && t.UpdateDate < now.AddDays(-30)).ExecuteDeleteAsync(ct);
         var weekAgo = now.AddDays(-7);
+        var dayAgo = now.AddDays(-1);
+
+        // an upload into an import folder left unfinished a day (the page closed while it sent) lets go of its files: they wait under "Wartet auf dich"
         var old = await db.ImportSessions
-            .Where(s => (s.State == ImportState.Cancelled || s.State == ImportState.Failed || s.State == ImportState.Collecting || s.State == ImportState.Review) && s.UpdateDate < weekAgo)
+            .Where(s => ((s.State == ImportState.Cancelled || s.State == ImportState.Failed || s.State == ImportState.Collecting || s.State == ImportState.Review) && s.UpdateDate < weekAgo)
+                || (s.Inbox && s.State == ImportState.Collecting && s.UpdateDate < dayAgo))
             .ToListAsync(ct);
         foreach (var session in old)
         {

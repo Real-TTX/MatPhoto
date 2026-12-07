@@ -4,8 +4,8 @@
 @*
     The menus (SHELL-01 .. SHELL-19): one panel per menu of the switcher at the foot (SHELL-15), the one of the page shown.
     - photos:   Import (the main action), Photos, Explore, People (when the recognition is on), Albums, Favourites, Duplicates, Imports, Shared links (when sharing is on), the lists of the person
-    - settings: profile, password, my data
-    - admin:    users, storages, scans, connections, activity, system (administrators only)
+    - settings: profile, password, devices (the phones that back up and the connected apps), my data
+    - admin:    users, storages, devices, scans, connections, activity, system (administrators only)
     A page names what it shows: ViewData["NavKey"] ("photos", "explore", "people", "albums", "favorites", "duplicates", "imports", "shares", "list-4").
 *@
 @{
@@ -66,7 +66,7 @@
     <ul class="mat-nav__list">
         <li><a class="@Cls(path.Equals("/Account", StringComparison.OrdinalIgnoreCase))" href="/Account" aria-current="@Cur(path.Equals("/Account", StringComparison.OrdinalIgnoreCase))">@Ui.Icon("user")<span>@L["Settings.Profile"]</span></a></li>
         <li><a class="@Cls(Under("/Account/Password"))" href="/Account/Password" aria-current="@Cur(Under("/Account/Password"))">@Ui.Icon("lock")<span>@L["Password.Title"]</span></a></li>
-        <li><a class="@Cls(Under("/Account/Apps"))" href="/Account/Apps" aria-current="@Cur(Under("/Account/Apps"))">@Ui.Icon("monitor")<span>@L["Apps.Title"]</span></a></li>
+        <li><a class="@Cls(Under("/Account/Devices") || Under("/Account/Apps"))" href="/Account/Devices" aria-current="@Cur(Under("/Account/Devices") || Under("/Account/Apps"))">@Ui.Icon("smartphone")<span>@L["Devices.Title"]</span></a></li>
         <li><a class="@Cls(Under("/Account/Data"))" href="/Account/Data" aria-current="@Cur(Under("/Account/Data"))">@Ui.Icon("database")<span>@L["Data.Title"]</span></a></li>
     </ul>
 </nav>
@@ -77,6 +77,7 @@
         <ul class="mat-nav__list">
             <li><a class="@Cls(Under("/Admin/Users"))" href="/Admin/Users" aria-current="@Cur(Under("/Admin/Users"))">@Ui.Icon("user-circle")<span>@L["Users.Title"]</span></a></li>
             <li><a class="@Cls(Under("/Admin/Storages"))" href="/Admin/Storages" aria-current="@Cur(Under("/Admin/Storages"))">@Ui.Icon("server")<span>@L["Storages.Title"]</span></a></li>
+            <li><a class="@Cls(Under("/Admin/Devices"))" href="/Admin/Devices" aria-current="@Cur(Under("/Admin/Devices"))">@Ui.Icon("smartphone")<span>@L["Devices.Title"]</span></a></li>
             <li><a class="@Cls(Under("/Admin/Scans"))" href="/Admin/Scans" aria-current="@Cur(Under("/Admin/Scans"))">@Ui.Icon("refresh")<span>@L["Scans.Title"]</span></a></li>
             <li><a class="@Cls(Under("/Admin/Connections"))" href="/Admin/Connections" aria-current="@Cur(Under("/Admin/Connections"))">@Ui.Icon("plug")<span>@L["Connections.Title"]</span></a></li>
             <li><a class="@Cls(Under("/Admin/Activity"))" href="/Admin/Activity" aria-current="@Cur(Under("/Admin/Activity"))">@Ui.Icon("activity")<span>@L["Activity.Title"]</span></a></li>

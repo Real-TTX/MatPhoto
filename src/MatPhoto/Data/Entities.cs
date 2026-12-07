@@ -180,6 +180,16 @@ public sealed class Storage : SoftEntity
 
     public string? Note { get; set; }
 
+    /// <summary>The import folder a library gets unless an administrator names another or switches it off.</summary>
+    public const string DefaultImportPath = "Imports";
+
+    /// <summary>
+    /// The import folder of a library (relative, <c>Imports</c>): the uploads of the web and the backups of devices lie there until they are sorted into albums
+    /// (<see cref="ImportFolder"/>, <c>Services.Library.ImportFolders</c>). It is never scanned. Empty = none: the uploads of the web wait in the data volume.
+    /// A storage that is no library or is read-only has none, whatever this says.
+    /// </summary>
+    public string? ImportPath { get; set; } = DefaultImportPath;
+
     public ICollection<StorageAccessEntry> Access { get; set; } = [];
 }
 
@@ -888,6 +898,15 @@ public sealed class ImportSession : Entity
 
     public DateTime? FinishedDate { get; set; }
 
+    /// <summary>
+    /// The files lie in the import folder of the library (<see cref="Storage.ImportPath"/>): an upload of the web, a backup of a device, a folder somebody put there.
+    /// They are new – grouped by time and place (their folders name no album), moved within the storage, never sorted "in place".
+    /// </summary>
+    public bool Inbox { get; set; }
+
+    /// <summary>Started by the automatic sorting of a device: its suggestions are imported unchanged.</summary>
+    public bool Automatic { get; set; }
+
     public ICollection<ImportGroup> Groups { get; set; } = [];
 
     public ICollection<ImportItem> Items { get; set; } = [];
@@ -991,6 +1010,138 @@ public sealed class ImportItem : Entity
     public string? TargetPath { get; set; }
 
     public bool HasThumb { get; set; }
+}
+
+/// <summary>What an import folder holds: the uploads of a person in the web on one day, or the backup of one of their devices.</summary>
+public enum ImportFolderKind : short
+{
+    Web = 1,
+    Device = 2,
+}
+
+/// <summary>
+/// A folder below the import folder of a library that MatPhoto made and manages, and whose it is: <c>Imports/2026.12.07 Anna Web</c> (the uploads of a person
+/// on a day), <c>Imports/Backup Anna iPhone</c> (the backup of a device). Only its person sees it and sorts it; a folder somebody made there by hand has no
+/// record and belongs to nobody (only administrators are offered it).
+/// </summary>
+public sealed class ImportFolder : Entity
+{
+    public long StorageId { get; set; }
+
+    public Storage? Storage { get; set; }
+
+    /// <summary>The folder relative to the storage (<c>Imports/Backup Anna iPhone</c>).</summary>
+    public string Path { get; set; } = string.Empty;
+
+    public long UserId { get; set; }
+
+    public User? User { get; set; }
+
+    public ImportFolderKind Kind { get; set; }
+
+    /// <summary>The device it is the backup of (null for the web, and for the folder of a device that was removed and kept).</summary>
+    public long? DeviceId { get; set; }
+
+    public Device? Device { get; set; }
+
+    /// <summary>The day of the uploads of a web folder (in the time zone of its person).</summary>
+    public DateOnly? Day { get; set; }
+
+    /// <summary>An import of it ran: a later upload of the same day goes into a new folder (<c>… (2)</c>).</summary>
+    public bool Imported { get; set; }
+}
+
+/// <summary>
+/// A phone or tablet of a person that backs up its photos into a library (one installation of an app, signed in with the device sign-in): it names itself by a
+/// stable id it made once (<see cref="Key"/>, the header <c>X-Mat-Device</c>), so connecting it again keeps it. Its files lie in its folder below the import
+/// folder of the library (<see cref="ImportFolder"/>) until they are sorted into albums; what became of each is a <see cref="BackupItem"/>.
+/// </summary>
+public sealed class Device : Entity
+{
+    public long UserId { get; set; }
+
+    public User? User { get; set; }
+
+    /// <summary>The id the device made for itself (kept in its keychain).</summary>
+    public string Key { get; set; } = string.Empty;
+
+    /// <summary>The name it gave itself (<c>iPhone</c>).</summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>The app (<c>matmobile</c>).</summary>
+    public string App { get; set; } = string.Empty;
+
+    /// <summary>The library it backs up into (its import folder); null = none chosen yet.</summary>
+    public long? LibraryId { get; set; }
+
+    public Storage? Library { get; set; }
+
+    /// <summary>What it backs up, as the device chose it (JSON: albums, videos, screenshots, since, wifiOnly) – kept to be shown.</summary>
+    public string? Selection { get; set; }
+
+    /// <summary>Its new files are sorted into albums by themselves, with the suggestions unchanged (30 minutes after its last upload, at most hourly).</summary>
+    public bool AutoSort { get; set; }
+
+    /// <summary>When it uploaded a file last (UTC).</summary>
+    public DateTime? LastBackupDate { get; set; }
+
+    /// <summary>When the automatic sorting started an import of it last (UTC).</summary>
+    public DateTime? AutoSortDate { get; set; }
+
+    /// <summary>The connection it called with last (<see cref="AppToken"/>): removing the device disconnects it.</summary>
+    public long? AppTokenId { get; set; }
+}
+
+/// <summary>What became of a file a device backed up.</summary>
+public enum BackupState : short
+{
+    /// <summary>It lies in the folder of the device and waits to be sorted.</summary>
+    Waiting = 0,
+
+    /// <summary>An import moved it into an album (<see cref="BackupItem.MediaId"/>).</summary>
+    Imported = 1,
+
+    /// <summary>The person's libraries had it already: nothing was written (<see cref="BackupItem.MediaId"/>), or an import found it twice.</summary>
+    There = 2,
+
+    /// <summary>The person discarded it: it went into the trash of the storage and the device never sends it again.</summary>
+    Discarded = 3,
+}
+
+/// <summary>A file a device backed up: the device's own ids of it (the asset and its resource), its content, where it lies and what became of it.</summary>
+public sealed class BackupItem : Entity
+{
+    public long DeviceId { get; set; }
+
+    public Device? Device { get; set; }
+
+    /// <summary>The device's id of the photo or video (<c>PHAsset.localIdentifier</c>).</summary>
+    public string Asset { get; set; } = string.Empty;
+
+    /// <summary><c>photo</c>, <c>video</c> or <c>pairedVideo</c> (the video of a Live Photo).</summary>
+    public string Resource { get; set; } = string.Empty;
+
+    /// <summary>The content hash with MatPhoto's rule (<see cref="Media.ContentHash"/>).</summary>
+    public string ContentHash { get; set; } = string.Empty;
+
+    public long Size { get; set; }
+
+    /// <summary>The library it was written into or found in (null when it was found nowhere the person may see any more).</summary>
+    public long? StorageId { get; set; }
+
+    /// <summary>Where it lies (waiting: in the folder of the device) or where an import put it; null when nothing was written.</summary>
+    public string? Path { get; set; }
+
+    /// <summary>The name it came with.</summary>
+    public string FileName { get; set; } = string.Empty;
+
+    /// <summary>When it was taken, as the device said (UTC).</summary>
+    public DateTime? TakenDate { get; set; }
+
+    public BackupState State { get; set; }
+
+    /// <summary>The photo of the library it became or was already (looked up by its path or content once a scan recorded it).</summary>
+    public long? MediaId { get; set; }
 }
 
 /// <summary>What happened: a scan, an import, an album renamed, a photo moved into the trash … (the log of the administration).</summary>

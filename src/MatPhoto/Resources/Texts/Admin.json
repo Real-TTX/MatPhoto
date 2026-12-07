@@ -122,6 +122,7 @@
   "Activity.Action.share": { "en": "Shared link", "de": "Geteilter Link" },
   "Activity.Action.app": { "en": "App", "de": "App" },
   "Activity.Action.move": { "en": "Moved", "de": "Verschoben" },
+  "Activity.Action.device": { "en": "Device", "de": "Gerät" },
   "Connections.Title": { "en": "Connections", "de": "Verbindungen" },
   "Connections.Sub": { "en": "What MatPhoto uses from other apps and adds to a home screen", "de": "Was MatPhoto von anderen Apps nutzt und einem Home-Screen hinzufügt" },
   "Roles.Viewer": { "en": "Viewer", "de": "Betrachter" },

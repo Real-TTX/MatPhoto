@@ -42,10 +42,10 @@ public sealed class AppLinkModel(AppDbContext db) : AppPageModel
         if (!allow)
         {
             Flash(Text.T("Apps.Link.Denied", request.DeviceName));
-            return LocalRedirect("/Account/Apps");
+            return LocalRedirect("/Account/Devices");
         }
 
         Flash(Text.T("Apps.Link.Allowed", request.DeviceName));
-        return LocalRedirect("/Account/Apps");
+        return LocalRedirect("/Account/Devices");
     }
 }

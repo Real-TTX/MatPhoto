@@ -1,6 +1,7 @@
 /* MatPhoto – the import.
    The start page: files of the device (chosen, a whole folder, or dropped; folders that are dropped are walked) are sent one after the other, three at a time, to
-   /live/import/{token}/files with their folder (it helps to name the album); then the analysis starts and the review page follows. A folder of a storage is chosen
+   /live/import/{token}/files with their folder (it helps to name the album) – into the import folder of the library chosen –; then the analysis starts and the
+   review page follows. A folder of a storage is chosen
    by its path with a small browser of its folders. The review page: while the import works, its progress (asked every two seconds), then the page again. */
 import { t, el, icon, request, token, toast, debounce } from './util.js';
 
@@ -47,7 +48,9 @@ if (upload) {
     errors.replaceChildren();
     let session;
     try {
-      session = (await request('POST', '/live/import')).token;
+      // into the import folder of the library chosen (several: the radios; one: the hidden field)
+      const library = (upload.querySelector('[name="UploadLibrary"]:checked') || upload.querySelector('input[type="hidden"][name="UploadLibrary"]'))?.value || null;
+      session = (await request('POST', '/live/import', { library })).token;
     } catch (e) {
       fail(e);
       return;

@@ -13,10 +13,10 @@ public sealed record ImportGroupView(long Id, int Position, string Name, DateTim
 
 public sealed record ImportView(long Id, Guid Token, ImportSource Source, string? SourceName, string? SourcePath, bool MoveFiles, ImportState State, long? TargetStorageId, string TargetFolder,
     int TotalCount, int DoneCount, int ImportedCount, int SkippedCount, int FailedCount, string? Message, DateTime CreateDate, DateTime? FinishedDate, IReadOnlyList<ImportGroupView> Groups,
-    IReadOnlyList<ImportItemView> Duplicates, IReadOnlyList<ImportItemView> Unreadable, bool InPlace, int Stayed, long? SourceStorageId = null);
+    IReadOnlyList<ImportItemView> Duplicates, IReadOnlyList<ImportItemView> Unreadable, bool InPlace, int Stayed, long? SourceStorageId = null, bool Inbox = false, bool Automatic = false);
 
 public sealed record ImportRow(Guid Token, ImportSource Source, string? SourceName, ImportState State, int TotalCount, int ImportedCount, int SkippedCount, int FailedCount, DateTime CreateDate,
-    DateTime? FinishedDate);
+    DateTime? FinishedDate, bool Automatic = false, string? SourcePath = null);
 
 /// <summary>What the person decided on the review page: the target and, per group, its name, whether it is imported and into which album.</summary>
 public sealed record ImportDecision(long? TargetStorageId, string? TargetFolder, IReadOnlyList<ImportGroupDecision> Groups);
@@ -57,15 +57,73 @@ public static class ImportService
     public static string UploadedSidecarFile(string staging, string? folder, string name) =>
         Path.Combine(staging, "sidecars", Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{folder}\n{name}"))) + ".xmp");
 
-    public static async Task<Guid> CreateUploadAsync(AppDbContext db, long userId, CancellationToken ct = default)
+    /// <summary>An upload of the web into the default library (see the other overload; without the storages it waits in the data volume, as before).</summary>
+    public static Task<Guid> CreateUploadAsync(AppDbContext db, long userId, CancellationToken ct = default) => CreateUploadAsync(db, null, userId, null, ct);
+
+    /// <summary>
+    /// An upload of the web. The library is the one chosen (<paramref name="libraryId"/>, one the person may import into), else the default of the installation,
+    /// else the one library the person may import into. When it has an import folder the files go there, into <c>Imports/&lt;date&gt; &lt;person&gt; Web</c>
+    /// (<see cref="ImportFolders.WebFolderAsync"/>: the folder of that day until it was imported) and wait there until they are imported, also when the import is
+    /// cancelled; else – no import folder, no library chosen, the storage fails now – into the data volume as before (gone with a cancel).
+    /// </summary>
+    public static async Task<Guid> CreateUploadAsync(AppDbContext db, StorageConnections? connections, long userId, long? libraryId, CancellationToken ct = default)
+    {
+        var settings = await SettingsStore.LoadAsync(db, ct);
+        var targets = await AlbumService.TargetsAsync(db, userId, ct);
+        long? chosen = libraryId is { } asked && targets.Any(t => t.Id == asked) ? asked
+            : settings.ImportStorageId is { } fixedId && targets.Any(t => t.Id == fixedId) ? fixedId
+            : targets.Count == 1 ? targets[0].Id : null;
+        ImportSession? session = null;
+        if (connections is not null && chosen is { } id && await db.Storages.AsNoTracking().FirstOrDefaultAsync(s => s.Id == id, ct) is { } library
+            && ImportFolders.PathOf(library) is not null && await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct) is { } user)
+        {
+            try
+            {
+                var folder = await ImportFolders.WebFolderAsync(db, connections.Create(library), library, user, Dates.Today(user.TimeZone),
+                    LibraryOptions.From(settings).AlbumDateFormat, ct);
+                session = new ImportSession
+                {
+                    UserId = userId, Source = ImportSource.Upload, SourceStorageId = id, SourcePath = folder.Path, MoveFiles = true, Inbox = true, State = ImportState.Collecting,
+                    TargetStorageId = id, TargetFolder = ImportFolders.TargetFolderFor(settings, library),
+                };
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                StorageErrors.Log?.LogInformation("The uploads wait in the data volume: the import folder of {Storage} could not be looked at ({Message}).", library.Name,
+                    StorageErrors.Message(ex));
+            }
+        }
+
+        session ??= new ImportSession
+        {
+            UserId = userId, Source = ImportSource.Upload, State = ImportState.Collecting, TargetStorageId = chosen ?? settings.ImportStorageId,
+            TargetFolder = chosen is null || chosen == settings.ImportStorageId ? settings.ImportFolder : string.Empty,
+        };
+        db.ImportSessions.Add(session);
+        await db.SaveChangesAsync(ct);
+        return session.Token;
+    }
+
+    /// <summary>
+    /// An import of files of an import folder of a library (<see cref="ImportSession.Inbox"/>): those the worker lists below <paramref name="path"/> (no
+    /// <paramref name="items"/>), or exactly the files given (the waiting files of a device). Always moved, into the library itself.
+    /// </summary>
+    internal static async Task<ImportSession> CreateInboxAsync(AppDbContext db, long userId, Storage library, string path, IReadOnlyList<ImportItem>? items, bool automatic,
+        CancellationToken ct)
     {
         var settings = await SettingsStore.LoadAsync(db, ct);
         var session = db.ImportSessions.Add(new ImportSession
         {
-            UserId = userId, Source = ImportSource.Upload, State = ImportState.Collecting, TargetStorageId = settings.ImportStorageId, TargetFolder = settings.ImportFolder,
+            UserId = userId, Source = ImportSource.Storage, SourceStorageId = library.Id, SourcePath = path, MoveFiles = true, Inbox = true, Automatic = automatic,
+            State = ImportState.Analyzing, TargetStorageId = library.Id, TargetFolder = ImportFolders.TargetFolderFor(settings, library), TotalCount = items?.Count ?? 0,
         }).Entity;
+        foreach (var item in items ?? [])
+        {
+            session.Items.Add(item);
+        }
+
         await db.SaveChangesAsync(ct);
-        return session.Token;
+        return session;
     }
 
     /// <summary>An import of a folder of a storage (moving the files needs the role Editor on it).</summary>
@@ -90,6 +148,27 @@ public static class ImportService
             return Outcome<Guid>.Fail(Text.T("Import.Error.Folder"), "path");
         }
 
+        // the import folder of a library: a folder in it is the person's own (or, for an administrator, one nobody owns) and is always moved, as new files
+        if (ImportFolders.Holds(found.Value.Storage, folder))
+        {
+            if (ImportFolders.TopOf(found.Value.Storage, folder) is not { } top)
+            {
+                return Outcome<Guid>.Fail(Text.T("Import.Error.InboxRoot"), "path");
+            }
+
+            if (!await ImportFolders.MayImportAsync(db, userId, storageId, top, ct))
+            {
+                return Outcome<Guid>.Fail(Text.T("Import.Error.InboxOther"), "path");
+            }
+
+            if (found.Value.Role < AccessRole.Editor)
+            {
+                return Outcome<Guid>.Fail(Text.T("Import.Error.SourceMove"), "move");
+            }
+
+            return Outcome<Guid>.Success((await CreateInboxAsync(db, userId, found.Value.Storage, folder, null, automatic: false, ct)).Token);
+        }
+
         // a library sorted in place: the albums go to its top, not into the import folder of the settings
         var settings = await SettingsStore.LoadAsync(db, ct);
         var target = settings.ImportStorageId ?? (found.Value.Storage.IsLibrary && found.Value.Role >= AccessRole.Editor ? storageId : null);
@@ -102,9 +181,14 @@ public static class ImportService
         return Outcome<Guid>.Success(session.Token);
     }
 
-    /// <summary>Takes one uploaded file into the import (only while it collects files). Answers an error in words, or null.</summary>
+    /// <summary>
+    /// Takes one uploaded file into the import (only while it collects files). Answers an error in words, or null. An upload into an import folder
+    /// (<see cref="CreateUploadAsync(AppDbContext, StorageConnections?, long, long?, CancellationToken)"/>) writes the file there at once – in the folder it came
+    /// from below the web folder (<c>Imports/2026.12.07 Anna Web/Sommer/IMG.JPG</c>), a name taken gets <c>(2)</c>, with the time the device had – and a sidecar
+    /// beside it under the name it came with; else into the data volume.
+    /// </summary>
     public static async Task<string?> AddUploadAsync(AppDbContext db, long userId, Guid token, string dataDirectory, string? fileName, string? relativePath, Stream content, long? length,
-        LibraryOptions options, DateTimeOffset? modified = null, CancellationToken ct = default)
+        LibraryOptions options, DateTimeOffset? modified = null, StorageConnections? connections = null, CancellationToken ct = default)
     {
         var session = await db.ImportSessions.FirstOrDefaultAsync(s => s.Token == token && s.UserId == userId && s.State == ImportState.Collecting, ct);
         if (session is null)
@@ -115,6 +199,11 @@ public static class ImportService
         var name = Path.GetFileName((fileName ?? string.Empty).Replace('\\', '/'));
         var relative = (relativePath ?? string.Empty).Replace('\\', '/').Trim('/');
         var from = AlbumNames.ParentOf(relative);
+        if (session.SourceStorageId is { } storageId && session.SourcePath is { } root)
+        {
+            return await AddToInboxAsync(db, connections, userId, session, storageId, root, dataDirectory, name, from, content, length, options, modified, ct);
+        }
+
         if (name.Length > 4 && XmpSidecar.IsSidecar(name))
         {
             // a sidecar: kept by its folder and name, no item; the run puts it beside the file of that name (ImportWorker)
@@ -176,6 +265,96 @@ public static class ImportService
         return null;
     }
 
+    /// <summary>An uploaded file (or its sidecar) written into the web folder of an import folder; its item points at it there.</summary>
+    private static async Task<string?> AddToInboxAsync(AppDbContext db, StorageConnections? connections, long userId, ImportSession session, long storageId, string root,
+        string dataDirectory, string name, string from, Stream content, long? length, LibraryOptions options, DateTimeOffset? modified, CancellationToken ct)
+    {
+        var sidecar = name.Length > 4 && XmpSidecar.IsSidecar(name);
+        if (!sidecar && (name.Length == 0 || !MediaFormats.IsMedia(name)))
+        {
+            return Text.T("Import.Error.Type", name);
+        }
+
+        var max = sidecar ? XmpSidecar.MaxBytes : options.MaxUploadBytes;
+        if (max > 0 && length > max)
+        {
+            return Text.T("Import.Error.TooLarge", name, Ui.Bytes(max));
+        }
+
+        if (connections is null || await StorageAccess.FindAsync(db, userId, storageId, AccessRole.Editor, ct) is not { } found || ImportFolders.PathOf(found.Storage) is null)
+        {
+            return Text.T("Import.Error.Target");
+        }
+
+        // the folder it came from below the web folder (its parts as a file system takes them, none a scan skips)
+        var parts = from.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(p => AlbumNames.Clean(p, AlbumNames.MaxFileName))
+            .Where(p => p.Length > 0 && MediaFormats.IsScanned(p)).ToList();
+        var folder = parts.Count == 0 ? root : $"{root}/{string.Join('/', parts)}";
+        var temp = Path.Combine(dataDirectory, "tmp", $"{Guid.NewGuid():n}{Path.GetExtension(name).ToLowerInvariant()}");
+        Directory.CreateDirectory(Path.GetDirectoryName(temp)!);
+        try
+        {
+            long written;
+            await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                var buffer = new byte[81920];
+                int read;
+                while ((read = await content.ReadAsync(buffer, ct)) > 0)
+                {
+                    if (max > 0 && output.Length + read > max)
+                    {
+                        return Text.T("Import.Error.TooLarge", name, Ui.Bytes(max));
+                    }
+
+                    await output.WriteAsync(buffer.AsMemory(0, read), ct);
+                }
+
+                written = output.Length;
+            }
+
+            var provider = connections.Create(found.Storage);
+            if (sidecar)
+            {
+                // beside its file under the name it came with (IMG.JPG.xmp or Adobe's IMG.xmp): the run takes it along; one there already stays
+                try
+                {
+                    await using var input = File.OpenRead(temp);
+                    await provider.WriteAsync($"{folder}/{AlbumNames.Clean(name, AlbumNames.MaxFileName)}", input, written, overwrite: false, ct);
+                }
+                catch (StorageException ex) when (ex.Code == StorageError.Conflict)
+                {
+                    // a sidecar of that name lies there: it stays
+                }
+
+                return null;
+            }
+
+            var path = await ImportFolders.WriteFreeAsync(provider, folder, name, temp, ct);
+            var time = modified is { } m && m.Year > 1970 && m < DateTimeOffset.UtcNow.AddDays(1) ? m.UtcDateTime : DateTime.UtcNow;
+            if (provider.LocalPathOf(path) is { } local)
+            {
+                File.SetLastWriteTimeUtc(local, time);
+            }
+
+            db.ImportItems.Add(new ImportItem
+            {
+                ImportSessionId = session.Id, SourcePath = path, FileName = name.Length > 255 ? name[..255] : name, Size = written, FileModified = time,
+                SourceFolder = from.Length == 0 ? null : (from.Length > 2000 ? from[..2000] : from),
+            });
+            session.TotalCount++;
+            await db.SaveChangesAsync(ct);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return StorageErrors.Message(ex);
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+    }
+
     /// <summary>The uploads are complete: the analysis starts (in the background).</summary>
     public static async Task<bool> StartAnalysisAsync(AppDbContext db, long userId, Guid token, CancellationToken ct = default)
     {
@@ -209,15 +388,16 @@ public static class ImportService
             groups.Select(g => new ImportGroupView(g.Id, g.Position, g.Name, g.StartDate, g.EndDate, g.Place, g.Reason, g.Include, g.ExistingAlbumId, byGroup[g.Id].Select(View).ToList())).ToList(),
             items.Where(i => i.DuplicateOfMediaId != null || i.DuplicateOfItemId != null).Select(View).ToList(),
             items.Where(i => i.ImportGroupId == null && i.DuplicateOfMediaId == null && i.DuplicateOfItemId == null && i.State is ImportItemState.Failed).Select(View).ToList(),
-            inPlace, inPlace ? items.Count(i => i.State == ImportItemState.Imported && i.TargetPath == i.SourcePath) : 0, s.SourceStorageId);
+            inPlace, inPlace ? items.Count(i => i.State == ImportItemState.Imported && i.TargetPath == i.SourcePath) : 0, s.SourceStorageId, s.Inbox, s.Automatic);
     }
 
     /// <summary>
     /// Whether an import sorts a storage in place: a folder of a library imported into the same library (a NAS connected anew). The files are moved there, never
-    /// copied (that would put every photo twice into the library); a file in its album already stays, the folders left empty go into the trash.
+    /// copied (that would put every photo twice into the library); a file in its album already stays, the folders left empty go into the trash. Not the files of
+    /// an import folder (<see cref="ImportSession.Inbox"/>): they are new, moved into the albums like an upload.
     /// </summary>
     public static bool IsInPlace(ImportSession session)
-        => session.Source == ImportSource.Storage && session.SourceStorageId is { } source && session.TargetStorageId == source;
+        => session.Source == ImportSource.Storage && !session.Inbox && session.SourceStorageId is { } source && session.TargetStorageId == source;
 
     /// <summary>The content hash of a file of an import of the person (its thumbnail and preview in the cache), or null.</summary>
     public static async Task<string?> ItemHashAsync(AppDbContext db, long userId, Guid token, long itemId, CancellationToken ct = default)
@@ -245,7 +425,7 @@ public static class ImportService
         var (storageId, path) = item.State == ImportItemState.Imported && item.TargetPath is { } target && row.TargetStorageId is { } into
             ? (into, target)
             : (row.SourceStorageId, item.SourcePath);
-        if (row.Source == ImportSource.Upload && item.State != ImportItemState.Imported)
+        if (row.Source == ImportSource.Upload && row.SourceStorageId is null && item.State != ImportItemState.Imported)
         {
             var file = Path.Combine(StagingFolder(dataDirectory, token), item.SourcePath);
             return File.Exists(file) ? new ImportFile(item.FileName, mime, item.Size, item.FileModified, null, null, file) : null;
@@ -263,12 +443,12 @@ public static class ImportService
     public static async Task<IReadOnlyList<ImportRow>> HistoryAsync(AppDbContext db, long userId, int take, CancellationToken ct = default)
     {
         var rows = await db.ImportSessions.AsNoTracking().Where(s => s.UserId == userId).OrderByDescending(s => s.CreateDate).Take(take)
-            .Select(s => new { s.Token, s.Source, s.SourceStorageId, s.State, s.TotalCount, s.ImportedCount, s.SkippedCount, s.FailedCount, s.CreateDate, s.FinishedDate })
+            .Select(s => new { s.Token, s.Source, s.SourceStorageId, s.SourcePath, s.State, s.TotalCount, s.ImportedCount, s.SkippedCount, s.FailedCount, s.CreateDate, s.FinishedDate, s.Automatic })
             .ToListAsync(ct);
         var ids = rows.Where(r => r.SourceStorageId != null).Select(r => r.SourceStorageId!.Value).Distinct().ToList();
         var names = await db.Storages.IgnoreQueryFilters().Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.Name, ct);
         return rows.Select(r => new ImportRow(r.Token, r.Source, r.SourceStorageId is { } id ? names.GetValueOrDefault(id) : null, r.State, r.TotalCount, r.ImportedCount, r.SkippedCount,
-            r.FailedCount, r.CreateDate, r.FinishedDate)).ToList();
+            r.FailedCount, r.CreateDate, r.FinishedDate, r.Automatic, r.SourcePath)).ToList();
     }
 
     /// <summary>The albums an import could go into: those of the storages the person may write, with the dates near the import first.</summary>
@@ -320,8 +500,10 @@ public static class ImportService
 
         try
         {
+            // never the import folder of a library: its folders are offered to their people on top of the page (ImportFolders.WaitingAsync)
             var entries = await connections.Create(found.Value.Storage).ListAsync(folder, ct);
-            var folders = entries.Where(e => e.IsFolder && MediaFormats.IsScanned(e.Name)).OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
+            var folders = entries.Where(e => e.IsFolder && MediaFormats.IsScanned(e.Name) && !ImportFolders.Holds(found.Value.Storage, e.Path))
+                .OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
                 .Select(e => new StorageFolder(e.Name, e.Path)).ToList();
             return LibraryChange<StorageFolderList>.Success(new StorageFolderList(folder, folders, entries.Count(e => !e.IsFolder && MediaFormats.IsMedia(e.Name))));
         }
@@ -394,11 +576,19 @@ public static class ImportService
             errors.Add(new FieldError("TargetStorageId", Text.T("Import.Error.Target")));
         }
 
+        // never into the import folder of the target: the albums would never be scanned
+        if (decision.TargetStorageId is { } into && folder.Length > 0 && await db.Storages.AsNoTracking().FirstOrDefaultAsync(s => s.Id == into, ct) is { } library
+            && ImportFolders.Holds(library, folder))
+        {
+            errors.Add(new FieldError("TargetFolder", Text.T("Import.Error.IntoInbox")));
+        }
+
         session.TargetStorageId = decision.TargetStorageId;
         session.TargetFolder = folder;
         if (errors.Count == 0 && start)
         {
-            if (!groups.Any(g => g.Include))
+            // the files of an import folder that are all in the library already: the run takes them out of it (nothing to choose)
+            if (!groups.Any(g => g.Include) && !(session.Inbox && groups.Count == 0))
             {
                 errors.Add(new FieldError("Groups", Text.T("Import.Error.Nothing")));
             }

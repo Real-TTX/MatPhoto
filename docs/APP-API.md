@@ -3,7 +3,7 @@
 MatPhoto serves the API that the desktop app **ThixPhoto** codes against: `<MatPhoto>/api/apps/v1/`. The contract is ThixPhoto's
 `docs/MATPHOTO-API.md` (repository Real-TTX/ThixPhoto); this note says how MatPhoto implements it and what it adds to the web. The iOS app **MatMobile**
 (MatPhoto) uses the same API and the additions of the section [MatMobile](#matmobile-favourites-people-the-import-explore-decided-2026-12-07): the heart, the
-people, the smart import and Explore.
+people, the smart import and Explore – and the backup of the phone ([below](#matmobile-the-backup-of-a-device-built-2026-12-07), `docs/DEVICE-BACKUP.md`).
 
 ## Signing in a device
 
@@ -15,8 +15,8 @@ people, the smart import and Explore.
 
 The token (`mpa_…`) is a bearer token for `/api/apps/v1` only (never for the pages or `/live`), with the rights of the person: a library is a library storage they
 may see, `canWrite` is the role Editor (a read-only storage is never writable), every change of a Viewer is **403**, what they may not see is **404**. Only the
-SHA-256 of the token is kept. **Settings → Verbundene Apps** (`/Account/Apps`) lists the devices with the time they were last used and disconnects them at once.
-Errors are `{ "message", "field" }` in German.
+SHA-256 of the token is kept. **Settings → Geräte** (`/Account/Devices`; the old address `/Account/Apps` leads there) lists the phones that back up with their
+connection and the other connected apps with the time they were last used, and disconnects them at once. Errors are `{ "message", "field" }` in German.
 
 ## Where things are
 
@@ -24,7 +24,8 @@ Errors are `{ "message", "field" }` in German.
 |---|---|
 | Endpoints | `Services/Apps/AppApiEndpoints.cs` (thin), business layer `Services/Apps/AppLibrary.cs` (+ `AppLibrary.People.cs`, `AppLibrary.Import.cs`, `AppLibrary.Explore.cs`) |
 | Favourites, people, import, Explore | `LibraryService.SetFavoriteAsync`/`ExploreAsync`/`IdsAsync`, `Faces/PeopleService.cs`, `Faces/FaceCrops.cs`, `ImportService.cs` + `ImportWorker.cs`; the trigger of the migration `FavoriteRevision` |
-| Sign-in, tokens, the bearer authentication | `Services/Apps/AppAccess.cs` (`AppAccess`, `AppTokenHandler`), pages `Pages/Account/Apps`, `Pages/Account/AppLink` |
+| The backup of a device, the import folders | `Services/Apps/AppLibrary.Backup.cs` (the shapes), `Services/Library/BackupService.cs` (devices, files, sorting, discarding, the automatic sorting), `Services/Library/ImportFolders.cs` (the import folder of a library and its folders); migration `DeviceBackup` |
+| Sign-in, tokens, the bearer authentication | `Services/Apps/AppAccess.cs` (`AppAccess`, `AppTokenHandler`), pages `Pages/Account/Devices` (+ `DeviceRemove`), `Pages/Account/AppLink` |
 | Marks and development | `Services/Library/Marks.cs` (`PhotoMarks`, `DevelopSettings`, `MarkFilter`), `MarkService.cs`, `XmpSidecar.cs` |
 | Developed pictures | `Services/Library/DevelopEngine.cs` (ThixPhoto's pipeline on ImageMagick pixels), `DevelopRenderer.cs` (cache, on demand) |
 | Trash, moves, albums by path | `TrashService.cs`, `MediaActions.MoveAsync`, `AlbumService.CreateAtAsync/RenameAtAsync/TrashAtAsync` (a rename is `AlbumService.MoveAsync`, the move of the web too) |
@@ -347,8 +348,18 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   The decisions of a refused request are saved as far as the page saves them (the names, include, the target); nothing starts.
 - **`POST import/{token}/cancel`** → `{ "ok": true }`; the import is `cancelled` (an upload's files go). **409** while it runs or when it is done, 404 for
   another account's.
-- **`GET import/history`** → `[{ "token", "source", "state", "total", "imported", "skipped", "failed", "createDate", "finishedDate" | null }]`, newest first
-  (at most 1000, as the page) – `source` is the name of the storage, or "Dieses Gerät" for an upload of the web.
+- **`GET import/history`** → `[{ "token", "source", "state", "total", "imported", "skipped", "failed", "createDate", "finishedDate" | null, "automatic" }]`,
+  newest first (at most 1000, as the page) – `source` is the name of the storage, or "Dieses Gerät" for an upload of the web; `automatic`: started by the
+  automatic sorting of a device (an older MatPhoto sends none).
+- **`GET import/waiting`** → `[{ "library": "1", "libraryName": "Familie", "path": "Imports/Backup Anna iPhone", "name": "Backup Anna iPhone", "kind":
+  "web|device|other", "device": "7" | null, "deviceName": "iPhone" | null, "count": 128, "bytes": 51234567, "owned": true }]` – what waits for the account in
+  the import folders of the libraries it may import into (Editor), the top of the page Import ("Wartet auf dich"): its web uploads (`web`), the backups of its
+  devices (`device`; a device removed and its folder kept: `device` with `device` null) and – for an administrator – the folders nobody owns (`other`, `owned`
+  false). `count`/`bytes`: the photos and videos no import that has not ended holds; only folders with some, by library and name. A device's folder is
+  counted from its records, the others by a look at the storage (a storage known to be unreachable is left out). **Starting one** is `POST import`
+  `{ "storage": "<library>", "path": "<path>" }` (always moved, whatever `move` says; a device may use `backup/sort`): a path in the import folder of a library
+  is refused on `path` when it is the import folder itself (`Der Importordner selbst ist keine Quelle …`) or a folder of somebody else (`… gehört jemand
+  anderem.`), on `move` for a Viewer; its files are grouped by time and place (its folders name no album) and moved within the library.
 
 ### Explore
 
@@ -363,6 +374,83 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   (`MediaScope.Parse`, `LibraryService.QueryAsync`), in one array (ids only): the scopes of the cards, **`favorites`** (the account's hearts) and
   `person:<id>`. **400** `{ field: "scope" }` for a scope that cannot be read (`year:abc`) or is none of these (`album:…`, `list:…`, `search:…`, `all`, none);
   **404** for `person:<id>` of a person the account sees no photo of. A place or camera nobody has answers `[]`.
+
+## MatMobile: the backup of a device (built 2026-12-07)
+
+The concept is `docs/DEVICE-BACKUP.md`. Every library that is not read-only has an **import folder** (`Storage.ImportPath`, `Imports` by default; Administration
+→ Storages → a library → tab Import): MatPhoto never scans it (nothing of it in the timeline, Explore, the search, the duplicates; no album, move, upload or
+import target may lie in it: 400 on the field, as for a folder a scan skips). Below it MatPhoto makes one folder per source and keeps whose it is
+(`ImportFolder`): `Imports/2026.12.07 Anna Web` (the web uploads of a person on a day) and `Imports/Backup Anna iPhone` (a device). A phone backs up into its
+folder; sorting it is the smart import above (`import/{token}`), moving the files within the storage. Code: `AppLibrary.Backup.cs`, `BackupService.cs`,
+`ImportFolders.cs`; tests: `AppApiTests` (the last three), `LibraryDbTests` (the import folder).
+
+**Every `backup/*` call names the device by the header `X-Mat-Device: <deviceId>`** (the id the app made once and keeps in its keychain: 1 to 100 visible
+ASCII characters, no spaces). Without it, or with another text: **400** `{ message, field: "device" }`. The device is made at its first call of any
+`backup/*` (named and with the app of its connection – `deviceName`/`client` of the sign-in –, no library); the same id keeps the same device, also after a
+new sign-in (it takes the connection it calls with). A device is the person's: the same id of another person is another device, and nobody sees another
+person's device or files (404 / 400 `items`). Ids are strings (an id of a request may also be a number), times ISO 8601 UTC with the zone. Errors
+`{ message, field }` in German.
+
+- **Device** = `{ "id": "7", "name": "iPhone", "app": "matmobile", "library": "1" | null, "folder": "Imports/Backup Anna iPhone" | null, "counts": {
+  "backedUp": 130, "waiting": 8, "imported": 100 }, "lastBackup": "2026-12-07T10:15:00+00:00" | null, "autoSort": false, "selection": { … } | null,
+  "current": true }` – `folder` is its folder in its library (made when the library is set; renaming the device keeps it), `counts.backedUp` = the files the
+  server has of it (waiting + imported + there already), `lastBackup` its last `files`; besides the concept `app`, `selection` (as the device sent it) and
+  `current` (the device of the header).
+- **`GET backup/device`** → the Device (made at the first call).
+- **`PUT backup/device`** and **`PATCH backup/device`** `{ "name"?, "app"?, "library"?, "selection"?, "autoSort"? }` → the Device. Both alike: a part left out
+  keeps what the device has (so PUT, too, never clears what it does not send). `name` 1–120 characters, `app` 1–40 (control characters taken out, trimmed),
+  `library` the id of a library (a string or a number; `null`: none), `selection` an object or `null` – `albums` null (all photos) or a list (of strings or
+  objects, at most 1000), `videos`, `screenshots`, `wifiOnly` true/false, `since` null or a date (`2024-01-01` or a moment), other names kept as sent, at
+  most 16,000 characters –, `autoSort` true/false. **400** with the field for a value of the wrong kind (`name`, `app`, `library`, `autoSort`,
+  `selection`, `selection.videos`, `selection.since` …) or a name sent twice in any case; **404** `{ field: "library" }` for a library the account may not
+  see, **403** `{ field: "library" }` without the role Editor on it (or a read-only one), **409** `{ field: "library" }` when it has no import folder –
+  nothing is changed then. Another library makes the device's folder there; the files waiting in the one before stay there (Import → Wartet auf dich).
+- **`GET backup/devices`** → `[Device]`, the person's devices by name (`current` marks the one of the header).
+- **`POST backup/known`** `{ "items": [{ "asset": "…", "resource": "photo|video|pairedVideo", "hash": "<64 hex>"?, "size": 123? }] }` (at most 1000; `[]`
+  answers `[]`) → `[{ "asset", "resource", "state": "unknown|waiting|imported|there", "mediaId": "47" | null, "library": "1" | null }]` in the order asked.
+  Looked up by the device's ids first (this device, then another device of the person: a second app on the same phone), else by the content hash (any case)
+  and the size when sent: a photo of the libraries the person sees (`there` with its photo – the photo of a Live Photo for its video – and its library), a
+  file of their devices (its state). A discarded file answers `there` (never asked for again); `imported` has its `mediaId` once a scan recorded the photo
+  (by where the import put it, else by its content), and so has a file that was `there` as the twin of a waiting file once that one is in the library. **400** `{ field: "items" }` for more than 1000, an item without asset (1–200 characters) or with
+  another resource, a hash that is not 64 hex digits, a size below 0; a body of the wrong kind names its field too.
+- **`POST backup/files`** multipart, the text fields **`asset`**, **`resource`** (`photo`, `video`, `pairedVideo`), **`takenDate`**, **`modified`** (ISO 8601,
+  both optional; without a zone they count as UTC) and the file part **`file`** (its file name is the name it keeps; one file per request, the parts in any
+  order) → the backup item **`{ "id", "asset", "resource", "fileName", "state": "waiting|there", "path": "Imports/Backup Anna iPhone/2026/2026.12/IMG_1234.HEIC"
+  | null, "library": "1" | null, "mediaId": "47" | null, "size", "hash", "takenDate" | null }`** (200). The file is hashed with MatPhoto's rule
+  (`contentHash` of a Media): a photo of the person's libraries with that hash and size is **not written** (`there`, `mediaId`, `path` null), nor a file
+  waiting at one of their devices (`there`, the `path` of that file); else it goes into the device's folder, `<YYYY>/<YYYY.MM>/` of `takenDate` (else
+  `modified`, else now) in the time zone of the person, under its name (a name taken: `IMG_1234 (2).HEIC`), the photo and the `pairedVideo` of one asset under
+  one base name in one folder (the one that came first names both: `IMG_1234 (2).HEIC` + `IMG_1234 (2).MOV`), with `takenDate` (else `modified`) as the time
+  of the file where the storage lets MatPhoto set it (a local folder). **The same asset and resource sent again** (a retry of the background upload) answers
+  its item as it is now – also `imported` or `discarded` – and writes nothing. **400**: `asset` (none, more than 200 characters), `resource`, `file` (no
+  file part, a name MatPhoto takes no photo or video of, not multipart), `takenDate`/`modified` (not a moment); **409** `{ field: "library" }`: the device has
+  no library, or it has no import folder; **403** without the role Editor on it; **413** `{ field: "file" }` above the largest upload of the installation;
+  **500** `{ field: "file" }` with the words of the storage.
+- **`GET backup/waiting?cursor=&limit=`** → `{ "items": [BackupItem], "next": "<cursor>" | null, "total": 128 }` – the waiting files of the device, newest first
+  (by `takenDate`, else when they came; then by id), `limit` 1–1000 (200), `next` the cursor of the next page, `total` all waiting.
+- **`GET backup/waiting/{id}/thumb`** → the JPEG thumbnail (`Cache-Control: private, max-age=3600`; from the cache by the hash, else made once from the file
+  as the analysis makes it); **404** for a file that is not waiting at this device or has no picture (a video without ffmpeg).
+- **`POST backup/sort`** `{ "items"?: ["12", 13] }` (an empty body: all) → **`{ "token": "<32 hex>" }`** of an import of exactly those waiting files (all:
+  those of the device's library, else of the library where most wait) that no import that has not ended holds; then `import/{token}` as every import
+  (`source.kind` `storage`, `source.path` the device's folder, `move` true; the target the library, its top – or the default folder of the imports when it is
+  the default library of the installation). **400** `{ field: "items" }`: an id that is no waiting file of the device, files of two libraries, an empty
+  list; **409** `{ field: "items" }`: nothing waits, or an import holds all of them (finish or cancel it); **403** without the role Editor on the library.
+- **`POST backup/discard`** `{ "items": ["12"] }` → `{ "ok": true, "discarded": 2 }` – each file (and a sidecar beside it) goes into `.matphoto-trash/<stamp>/…`
+  of its storage and is marked: `known` answers `there`, `files` writes it never again. **400** `{ field: "items" }` for no list or an id that is no waiting
+  file of the device, **409** `{ field: "items" }` when an import holds one, **403** without the role Editor; the month and year folders left empty go.
+
+**After an import of an import folder** the device's files it imported are `imported` (their `mediaId` once a scan recorded them), the files the library
+had already (a duplicate of the library, or twice in the import and the other imported) go into the trash of the storage and are `there`, the files
+switched off stay `waiting`; the month and year folders left empty go into the trash, the folder of a device stays (a web upload's folder goes once empty).
+
+**Automatic sorting** (`autoSort`, off by default): the background worker looks every minute and starts an import of each device whose last `files` is 30
+minutes ago and whose last automatic import is an hour ago or more (one that could not start – its files held – waits for the next hour too); its
+suggestions are imported as they are (`ImportService.DecideAsync`; refused, it waits for the person in its review). The history marks it (`automatic`).
+
+**The web** (the same import folders): an upload of the page Import goes into `Imports/<date> <person> Web` of the library chosen (the default library of the
+installation preselected; the files are on the storage at once, with the time of the device and their folder below the web folder, a sidecar beside its
+file), then the analysis and the review as before (a folder of the upload still names its album); a cancelled upload's files stay and wait, and after its
+import ran a later upload of the day goes into `… (2)`. A library without an import folder takes the uploads into the data volume as before.
 
 ## In the web
 

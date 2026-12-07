@@ -47,8 +47,12 @@ public sealed record ApiAlbumChoice(string Id, string Library, string Path, stri
 public sealed record ApiImport(string Token, string State, ApiImportFrom Source, int Total, int Done, int Imported, int Skipped, int Failed, string? Message, ApiImportInto Target,
     IReadOnlyList<ApiImportGroup> Groups, IReadOnlyList<ApiAlbumChoice> AlbumChoices, IReadOnlyList<ApiImportItem> Duplicates, IReadOnlyList<ApiImportItem> Unreadable, bool InPlace);
 
-/// <summary>An import of the history: <c>source</c> is the name of the storage (or the words for an upload of the web).</summary>
-public sealed record ApiImportRow(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate);
+/// <summary>
+/// An import of the history: <c>source</c> is the name of the storage (or the words for an upload of the web); <c>automatic</c>: started by the automatic sorting
+/// of a device (its suggestions unchanged).
+/// </summary>
+public sealed record ApiImportRow(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate,
+    bool Automatic = false);
 
 /// <summary>What an app sends to start an import of a folder of a storage.</summary>
 public sealed record ApiImportInput(string? Storage, string? Path, bool? Move);
@@ -242,7 +246,7 @@ public static partial class AppLibrary
     public static async Task<IReadOnlyList<ApiImportRow>> ImportHistoryAsync(AppDbContext db, long userId, CancellationToken ct = default)
         => (await ImportService.HistoryAsync(db, userId, HistoryTaken, ct)).Select(r => new ApiImportRow(r.Token.ToString("n"),
             r.Source == ImportSource.Upload ? Text.T("Import.Source.Upload") : r.SourceName ?? string.Empty, StateName(r.State), r.TotalCount, r.ImportedCount, r.SkippedCount,
-            r.FailedCount, Utc(r.CreateDate), r.FinishedDate is { } finished ? Utc(finished) : null)).ToList();
+            r.FailedCount, Utc(r.CreateDate), r.FinishedDate is { } finished ? Utc(finished) : null, r.Automatic)).ToList();
 
     /// <summary>The field of a group of the review in an error: <c>group:&lt;id&gt;</c>.</summary>
     public static string GroupField(long groupId) => "group:" + IdText(groupId);

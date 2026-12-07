@@ -1,0 +1,98 @@
+@page "/Admin/Devices"
+@model MatPhoto.Pages.Admin.DevicesModel
+@{
+    ViewData["Title"] = L["Devices.Title"].Value;
+    ViewData["PageSub"] = L["Devices.Admin.Sub"].Value;
+    ViewData["Crumbs"] = new List<(string, string?)> { (L["Admin.Title"].Value, null), (L["Devices.Title"].Value, null) };
+}
+
+<div class="mat-list">
+    @if (Model.Devices.Count == 0)
+    {
+        <partial name="_Empty" model="@(new EmptyStateModel("smartphone", L["Devices.Admin.Empty"].Value, L["Devices.Admin.EmptyText"].Value, true))" />
+    }
+    else
+    {
+        <md-table caption="@L["Devices.Title"]">
+            <thead>
+                <tr>
+                    <th scope="col">@L["Devices.Col.Device"]</th>
+                    <th scope="col">@L["Devices.Col.Person"]</th>
+                    <th scope="col" class="mat-hide-sm">@L["Devices.Col.Library"]</th>
+                    <th scope="col" class="mat-num">@L["Devices.Col.BackedUp"]</th>
+                    <th scope="col" class="mat-num">@L["Devices.Col.Waiting"]</th>
+                    <th scope="col" class="mat-num mat-hide-sm">@L["Devices.Col.Space"]</th>
+                    <th scope="col" class="mat-hide-sm">@L["Devices.Col.LastBackup"]</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var d in Model.Devices)
+                {
+                    <tr>
+                        <td data-label="@L["Devices.Col.Device"]" class="mat-table__primary">
+                            <div class="mat-table__name">
+                                <span class="md-thumb">@Ui.Icon("smartphone")</span>
+                                <span><strong>@d.Name</strong><small class="md-muted">@(d.App == "matmobile" ? "MatMobile" : d.App)</small></span>
+                            </div>
+                        </td>
+                        <td data-label="@L["Devices.Col.Person"]">@d.UserName<small class="md-muted mat-mono md-block-line">@d.UserEmail</small></td>
+                        <td data-label="@L["Devices.Col.Library"]" class="mat-hide-sm">
+                            @if (d.LibraryName is null)
+                            {
+                                <span class="md-muted">@L["Devices.NoLibrary"]</span>
+                            }
+                            else
+                            {
+                                <span>@d.LibraryName</span>
+                                @if (d.Folder is { } folder)
+                                {
+                                    <small class="md-muted mat-mono md-block-line">@folder</small>
+                                }
+                            }
+                        </td>
+                        <td data-label="@L["Devices.Col.BackedUp"]" class="mat-num mat-mono">@d.BackedUp</td>
+                        <td data-label="@L["Devices.Col.Waiting"]" class="mat-num mat-mono">@d.Waiting</td>
+                        <td data-label="@L["Devices.Col.Space"]" class="mat-num mat-mono mat-hide-sm">@Ui.Bytes(d.WaitingBytes) / @Ui.Bytes(d.BackedUpBytes)</td>
+                        <td data-label="@L["Devices.Col.LastBackup"]" class="mat-mono mat-hide-sm">@(d.LastBackupDate is { } last ? Dates.Stamp(last, Model.Zone) : L["Devices.Never"].Value)</td>
+                    </tr>
+                }
+            </tbody>
+        </md-table>
+    }
+</div>
+
+<section class="md-section" aria-labelledby="devices-unowned">
+    <h2 class="md-section__title" id="devices-unowned">@Ui.Icon("folder")@L["Devices.Unowned"]</h2>
+    <p class="mat-hint">@L["Devices.Unowned.Text"]</p>
+    @if (Model.Unowned.Count == 0)
+    {
+        <p class="md-muted">@L["Devices.Unowned.Empty"]</p>
+    }
+    else
+    {
+        <md-table caption="@L["Devices.Unowned"]">
+            <thead>
+                <tr>
+                    <th scope="col">@L["Devices.Col.Folder"]</th>
+                    <th scope="col">@L["Devices.Col.Library"]</th>
+                    <th scope="col" class="mat-num">@L["Devices.Col.Files"]</th>
+                    <th scope="col" class="mat-num">@L["Devices.Col.Space"]</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var f in Model.Unowned)
+                {
+                    <tr>
+                        <td data-label="@L["Devices.Col.Folder"]" class="mat-table__primary mat-mono">@f.Path</td>
+                        <td data-label="@L["Devices.Col.Library"]">@f.StorageName</td>
+                        <td data-label="@L["Devices.Col.Files"]" class="mat-num mat-mono">@f.Count</td>
+                        <td data-label="@L["Devices.Col.Space"]" class="mat-num mat-mono">@Ui.Bytes(f.Bytes)</td>
+                    </tr>
+                }
+            </tbody>
+        </md-table>
+        <div class="mat-actions">
+            <a class="mat-btn mat-btn--primary" href="/Import">@Ui.Icon("import")<span>@L["Import.Title"]</span></a>
+        </div>
+    }
+</section>

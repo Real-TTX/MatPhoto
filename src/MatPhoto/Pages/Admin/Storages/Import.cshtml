@@ -1,0 +1,34 @@
+@page "/Admin/Storages/Import"
+@model MatPhoto.Pages.Admin.Storages.ImportModel
+@{
+    ViewData["Title"] = Model.Info.Name;
+    ViewData["Tab"] = "import";
+    ViewData["Width"] = "narrow";
+    ViewData["Crumbs"] = new List<(string, string?)> { (L["Admin.Title"].Value, null), (L["Storages.Title"].Value, "/Admin/Storages"), (Model.Info.Name, null) };
+}
+<partial name="_StorageTabs" model="(long?)Model.Id" />
+
+@if (!Model.Info.IsLibrary)
+{
+    <div class="mat-alert mat-alert--info md-mb" role="status">@Ui.Icon("info")<div class="mat-alert__body">@L["Storages.Import.NotLibrary"]</div></div>
+}
+else if (Model.Info.IsReadOnly)
+{
+    <div class="mat-alert mat-alert--info md-mb" role="status">@Ui.Icon("lock")<div class="mat-alert__body">@L["Storages.Import.ReadOnly"]</div></div>
+}
+else if (Model.Info.Path is null)
+{
+    <div class="mat-alert mat-alert--warning md-mb" role="status">@Ui.Icon("alert")<div class="mat-alert__body">@L["Storages.Import.Off"]</div></div>
+}
+
+<form class="mat-form" method="post" asp-route-id="@Model.Id" novalidate>
+    <partial name="_FormSummary" model="ViewData.ModelState" />
+    <div class="mat-card">
+        <div class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("archive")@L["Storages.Import.Title"]</h2></div>
+        <div class="mat-card__body mat-form">
+            <md-field name="ImportPath" label="@L["Storages.Import.Field"]" value="@Model.ImportPath" maxlength="500" optional mono placeholder="Imports" hint="@L["Storages.Import.Hint"]" autocomplete="off" />
+            <p class="mat-hint">@L["Storages.Import.Rename"]</p>
+        </div>
+    </div>
+    <md-buttons save="@L["Common.Save"]" back="/Admin/Storages" />
+</form>

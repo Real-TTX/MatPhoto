@@ -1,7 +1,7 @@
 @model long?
 @*
-    The areas of a storage location (UI rule: an entity with several areas has tabs), each a page of its own: General (the connection) and Access (who may use it).
-    A new location has only General: who may use it is decided after it was created.
+    The areas of a storage location (UI rule: an entity with several areas has tabs), each a page of its own: General (the connection), Access (who may use it) and
+    Import (the import folder of a library). A new location has only General: who may use it is decided after it was created.
 *@
 @{
     var active = ViewData["Tab"] as string ?? "general";
@@ -11,5 +11,6 @@
     @if (Model is { } id2)
     {
         <md-tab href="/Admin/Storages/Access?id=@id2" active="@(active == "access")">@L["Storages.Tab.Access"]</md-tab>
+        <md-tab href="/Admin/Storages/Import?id=@id2" active="@(active == "import")">@L["Storages.Tab.Import"]</md-tab>
     }
 </md-tabs>
