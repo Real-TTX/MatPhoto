@@ -160,7 +160,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   tests use them). The Dockerfile downloads them itself (`ADD --checksum`, readable for the app user). `FaceTests.Probe` with `MATPHOTO_FACE_PROBE=<folder of JPEGs>`
   draws the faces it finds into `out/` and prints how alike they are.
 - **Places:** `node scripts/geonames.js <folder with the GeoNames dumps>` writes `Resources/Geo` (towns of 15,000+, without the parts of a town).
-- **Logo:** `node scripts/logo.js` writes the SVGs (mark, favicon, maskable, mono, logo, logo-dark), `scripts/icons.ps1` the PNGs with Edge headless.
+- **Logo:** the ONE mark of the photo family (ThixPhoto, MatPhoto, the MatPhoto iOS app): the iris of a lens on a tile from evening orange to orchid – `scripts/logo.js` is a port of ThixPhoto's `tools/logo.js` (change both together). `node scripts/logo.js` writes the SVGs (mark, favicon, maskable, mono, logo, logo-dark), `cd scripts && npm install` once, then `node scripts/icons.js` the PNGs with resvg (never a browser: a headless Edge with a fresh profile locks the Windows account). The app's line glyph `mat-i-matphoto` in `wwwroot/img/app-icons.svg` is the aperture too; a new icon raises `VERSION` of `sw.js` (the shell cache holds them).
 - Write files with the editor tools, not with shell heredocs that contain apostrophes or backslashes.
 
 ## Map

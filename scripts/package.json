@@ -1,0 +1,8 @@
+{
+  "name": "matphoto-scripts",
+  "private": true,
+  "description": "Helpers of MatPhoto: icons.js draws the PNG icons from the SVG logo with resvg, without a browser.",
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2"
+  }
+}
