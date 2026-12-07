@@ -412,7 +412,7 @@ public static partial class AppLibrary
             return LibraryChange<AppUpload>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
         }
 
-        if (AlbumService.CleanPath(albumPath, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { } folder)
+        if (AlbumService.CleanPath(albumPath, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { } folder || ImportFolders.Holds(found.Value.Storage, folder))
         {
             return LibraryChange<AppUpload>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "albumPath");
         }

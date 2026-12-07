@@ -2,7 +2,7 @@
 @model MatPhoto.Pages.Account.AppLinkModel
 @{
     ViewData["Title"] = L["Apps.Link.Title"].Value;
-    ViewData["Crumbs"] = new List<(string, string?)> { (L["Settings.Title"].Value, "/Account"), (L["Apps.Title"].Value, "/Account/Apps"), (L["Apps.Link.Title"].Value, null) };
+    ViewData["Crumbs"] = new List<(string, string?)> { (L["Settings.Title"].Value, "/Account"), (L["Devices.Title"].Value, "/Account/Devices"), (L["Apps.Link.Title"].Value, null) };
     ViewData["Width"] = "narrow";
     var r = Model.Device;
 }
@@ -37,7 +37,7 @@ else
         </div>
         <div class="mat-btn-row">
             <button type="submit" class="mat-btn mat-btn--primary">@Ui.Icon("arrow-right")<span>@L["Apps.Link.Next"]</span></button>
-            <a class="mat-btn mat-btn--secondary" href="/Account/Apps">@L["Common.Back"]</a>
+            <a class="mat-btn mat-btn--secondary" href="/Account/Devices">@L["Common.Back"]</a>
         </div>
     </form>
 }

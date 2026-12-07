@@ -412,6 +412,22 @@ public sealed class MediaIndexer(ThumbnailCache cache, VideoTools video, Library
     /// <summary>The size as shown: turned by 90 degrees for the orientations 5 to 8.</summary>
     private static (int Width, int Height) Shown(MediaMetadata meta) => meta.Orientation is >= 5 and <= 8 ? (meta.Height, meta.Width) : (meta.Width, meta.Height);
 
+    /// <summary>
+    /// The content hash of a file of the data volume with the rule of the indexer (<see cref="Media.ContentHash"/>), without reading anything else of it: a photo is the
+    /// SHA-256 of its bytes, a video up to 64 MB too, a larger one of its size, its first and its last 4 MB.
+    /// </summary>
+    public static async Task<string> HashFileAsync(string file, MediaType type, CancellationToken ct)
+    {
+        var size = new FileInfo(file).Length;
+        if (type == MediaType.Video)
+        {
+            return await HashVideoAsync(file, size, ct);
+        }
+
+        await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+        return Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct));
+    }
+
     private static async Task<string> HashVideoAsync(string file, long size, CancellationToken ct)
     {
         await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);

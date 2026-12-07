@@ -291,6 +291,12 @@ public static class AlbumService
         }
 
         var path = parent!.Length == 0 ? name : $"{parent}/{name}";
+        if (ImportFolders.Holds(found.Value.Storage, path))
+        {
+            // the import folder of the library is never scanned: the album would never be seen
+            return (null, [new FieldError(nameof(AlbumInput.ParentFolder), Text.T("Albums.Error.Inbox"))]);
+        }
+
         if (await db.Albums.AnyAsync(a => a.StorageId == input.StorageId && a.Path == path, ct))
         {
             return (null, [new FieldError(nameof(AlbumInput.Title), Text.T("Albums.Error.Exists"))]);
@@ -722,7 +728,7 @@ public static class AlbumService
             return LibraryChange<Album>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
         }
 
-        if (CleanPath(path, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { Length: > 0 } folder)
+        if (CleanPath(path, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { Length: > 0 } folder || ImportFolders.Holds(found.Value.Storage, folder))
         {
             return LibraryChange<Album>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "path");
         }
@@ -1087,6 +1093,11 @@ public static class AlbumService
 
         var moving = !string.Equals(folder, AlbumNames.ParentOf(old), StringComparison.Ordinal);
         var part = moving ? ParentPart : NamePart;
+        if (ImportFolders.Holds(storage, target))
+        {
+            // the import folder of the library is never scanned: the album and its photos would be gone after the next scan
+            return LibraryChange<Album>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Inbox"), part);
+        }
 
         // the nearest album the folder named lies in or is, as the records say now: a move of it that holds the storage meanwhile may have moved its folder
         // already (the folder above is not found and would be made anew) – read again once the storage is held, it says where that folder went. Read in one look

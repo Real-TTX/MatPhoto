@@ -1,0 +1,136 @@
+@page "/Account/Devices"
+@model MatPhoto.Pages.Account.DevicesModel
+@{
+    ViewData["Title"] = L["Devices.Title"].Value;
+    ViewData["PageSub"] = L["Devices.Sub"].Value;
+    ViewData["Crumbs"] = new List<(string, string?)> { (L["Settings.Title"].Value, "/Account"), (L["Devices.Title"].Value, null) };
+}
+
+<div class="mat-list">
+    @if (Model.Devices.Count == 0 && Model.Apps.Count == 0)
+    {
+        <partial name="_Empty" model="@(new EmptyStateModel("smartphone", L["Devices.Empty"].Value, L["Devices.EmptyText"].Value, true))" />
+    }
+    else
+    {
+        <md-table caption="@L["Devices.Title"]">
+            <thead>
+                <tr>
+                    <th scope="col">@L["Devices.Col.Device"]</th>
+                    <th scope="col">@L["Devices.Col.Library"]</th>
+                    <th scope="col" class="mat-hide-sm">@L["Devices.Col.LastBackup"]</th>
+                    <th scope="col" class="mat-num">@L["Devices.Col.BackedUp"]</th>
+                    <th scope="col" class="mat-num">@L["Devices.Col.Waiting"]</th>
+                    <th scope="col">@L["Devices.Col.Auto"]</th>
+                    <th scope="col"><span class="mat-sr-only">@L["Common.Actions"]</span></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var d in Model.Devices)
+                {
+                    var connection = d.AppTokenId is { } token ? Model.Connections.GetValueOrDefault(token) : null;
+                    var selection = MatPhoto.Pages.Account.DevicesModel.SelectionText(d.Selection);
+                    <tr>
+                        <td data-label="@L["Devices.Col.Device"]" class="mat-table__primary">
+                            <div class="mat-table__name">
+                                <span class="md-thumb">@Ui.Icon("smartphone")</span>
+                                <span>
+                                    <strong>@d.Name</strong>
+                                    <small class="md-muted">@(d.App == "matmobile" ? "MatMobile" : d.App)@(selection.Length > 0 ? " · " + selection : "")</small>
+                                    <small class="md-muted md-block-line">
+                                        @if (connection is null)
+                                        {
+                                            @L["Devices.NotConnected"]
+                                        }
+                                        else
+                                        {
+                                            @L["Devices.Connected", Dates.Stamp(connection.CreateDate, Model.Zone)]
+                                            @if (connection.LastUsedDate is { } used)
+                                            {
+                                                @(" · ")@L["Devices.LastUsed", Dates.Stamp(used, Model.Zone)]
+                                            }
+                                        }
+                                    </small>
+                                </span>
+                            </div>
+                        </td>
+                        <td data-label="@L["Devices.Col.Library"]">
+                            @if (d.LibraryName is null)
+                            {
+                                <span class="md-muted">@L["Devices.NoLibrary"]</span>
+                            }
+                            else
+                            {
+                                <span>@d.LibraryName</span>
+                                @if (d.Folder is { } folder)
+                                {
+                                    <small class="md-muted mat-mono md-block-line">@folder</small>
+                                }
+                            }
+                        </td>
+                        <td data-label="@L["Devices.Col.LastBackup"]" class="mat-mono mat-hide-sm">@(d.LastBackupDate is { } last ? Dates.Stamp(last, Model.Zone) : L["Devices.Never"].Value)</td>
+                        <td data-label="@L["Devices.Col.BackedUp"]" class="mat-num mat-mono">@d.BackedUp</td>
+                        <td data-label="@L["Devices.Col.Waiting"]" class="mat-num mat-mono">@d.Waiting</td>
+                        <td data-label="@L["Devices.Col.Auto"]">
+                            <form method="post" asp-page-handler="Auto" asp-route-id="@d.Id" class="md-loc-inline">
+                                <div class="mat-seg" role="group" aria-label="@L["Devices.AutoOf", d.Name]">
+                                    <button type="submit" class="mat-seg__btn" name="on" value="false" aria-pressed="@(d.AutoSort ? "false" : "true")">@L["Devices.Auto.Off"]</button>
+                                    <button type="submit" class="mat-seg__btn" name="on" value="true" aria-pressed="@(d.AutoSort ? "true" : "false")" data-tip="@L["Devices.Auto.Hint"]">@L["Devices.Auto.On"]</button>
+                                </div>
+                            </form>
+                        </td>
+                        <td class="mat-table__cell-actions">
+                            <div class="mat-table__actions">
+                                @if (d.Waiting > 0)
+                                {
+                                    <form method="post" asp-page-handler="Sort" asp-route-id="@d.Id" class="md-loc-inline">
+                                        <button type="submit" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" aria-label="@L["Devices.SortNamed", d.Name]" data-tip="@L["Devices.Sort"]">@Ui.Icon("wand")</button>
+                                    </form>
+                                }
+                                <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm md-danger" href="/Account/Devices/Remove?id=@d.Id" aria-label="@L["Devices.RemoveNamed", d.Name]" data-tip="@L["Devices.Remove"]">@Ui.Icon("trash")</a>
+                            </div>
+                        </td>
+                    </tr>
+                }
+                @foreach (var a in Model.Apps)
+                {
+                    <tr>
+                        <td data-label="@L["Devices.Col.Device"]" class="mat-table__primary">
+                            <div class="mat-table__name">
+                                <span class="md-thumb">@Ui.Icon("monitor")</span>
+                                <span>
+                                    <strong>@a.DeviceName</strong>
+                                    <small class="md-muted">@(a.Client == "thixphoto" ? "ThixPhoto" : a.Client) · @L["Devices.OnlyConnection"]</small>
+                                    <small class="md-muted md-block-line">
+                                        @L["Devices.Connected", Dates.Stamp(a.CreateDate, Model.Zone)]
+                                        @if (a.LastUsedDate is { } used)
+                                        {
+                                            @(" · ")@L["Devices.LastUsed", Dates.Stamp(used, Model.Zone)]
+                                            @if (a.LastIpAddress is { } ip)
+                                            {
+                                                <span class="mat-mono"> (@ip)</span>
+                                            }
+                                        }
+                                    </small>
+                                </span>
+                            </div>
+                        </td>
+                        <td data-label="@L["Devices.Col.Library"]"><span class="md-muted">–</span></td>
+                        <td data-label="@L["Devices.Col.LastBackup"]" class="mat-hide-sm"><span class="md-muted">–</span></td>
+                        <td data-label="@L["Devices.Col.BackedUp"]" class="mat-num"><span class="md-muted">–</span></td>
+                        <td data-label="@L["Devices.Col.Waiting"]" class="mat-num"><span class="md-muted">–</span></td>
+                        <td data-label="@L["Devices.Col.Auto"]"><span class="md-muted">–</span></td>
+                        <td class="mat-table__cell-actions">
+                            <div class="mat-table__actions">
+                                <form method="post" asp-page-handler="Revoke" asp-route-id="@a.Id" class="md-loc-inline">
+                                    <button type="submit" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm md-danger" aria-label="@L["Apps.RevokeNamed", a.DeviceName]" data-tip="@L["Apps.Revoke"]"
+                                            data-confirm="@L["Apps.RevokeConfirm", a.DeviceName]" data-confirm-ok="@L["Apps.Revoke"]" data-confirm-danger>@Ui.Icon("x-circle")</button>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </md-table>
+    }
+</div>

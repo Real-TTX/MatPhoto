@@ -172,7 +172,25 @@ public sealed class AppApiTests : IAsyncLifetime
     private sealed record ImportDto(string Token, string State, ImportFromDto Source, int Total, int Done, int Imported, int Skipped, int Failed, string? Message, ImportIntoDto Target,
         IReadOnlyList<ImportGroupDto> Groups, IReadOnlyList<AlbumChoiceDto> AlbumChoices, IReadOnlyList<ImportItemDto>? Duplicates = null);
 
-    private sealed record ImportRowDto(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate);
+    private sealed record ImportRowDto(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate,
+        bool Automatic = false);
+
+    // ---- the shapes of MatMobile's backup (docs/DEVICE-BACKUP.md) ----------------------------------------------------------------------------
+
+    private sealed record BackupCountsDto(int BackedUp, int Waiting, int Imported);
+
+    private sealed record DeviceDto(string Id, string Name, string App, string? Library, string? Folder, BackupCountsDto Counts, DateTimeOffset? LastBackup, bool AutoSort,
+        JsonElement? Selection, bool Current);
+
+    private sealed record KnownDto(string Asset, string Resource, string State, string? MediaId, string? Library);
+
+    private sealed record BackupItemDto(string Id, string Asset, string Resource, string FileName, string State, string? Path, string? Library, string? MediaId, long Size,
+        string Hash, DateTimeOffset? TakenDate);
+
+    private sealed record BackupPageDto(IReadOnlyList<BackupItemDto> Items, string? Next, int Total);
+
+    private sealed record WaitingFolderDto(string Library, string LibraryName, string Path, string Name, string Kind, string? Device, string? DeviceName, int Count, long Bytes,
+        bool Owned);
 
     private sealed record ExploreCardDto(string Scope, string Title, string? Subtitle, int Count, string Icon, MediaRefDto? Cover);
 
@@ -2500,5 +2518,321 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Empty(empty.Years);
         Assert.Empty(empty.Cameras);
         Assert.Empty(await ReadAsync<List<MediaRefDto>>(await carl.GetAsync(url("year:2024"))));
+    }
+
+    // ---- the backup of devices (docs/DEVICE-BACKUP.md) ---------------------------------------------------------------------------------------
+
+    /// <summary>A client of a device: the token of the account and the id the device made for itself (the header X-Mat-Device).</summary>
+    private HttpClient Device(string token, string key)
+    {
+        var client = Client(token);
+        client.DefaultRequestHeaders.Add(AppApiEndpoints.DeviceHeader, key);
+        return client;
+    }
+
+    /// <summary>A JPEG of a phone with the time it was taken.</summary>
+    private static byte[] Jpeg(string colours, DateTime taken)
+    {
+        using var image = new MagickImage($"plasma:{colours}", 320, 240);
+        var exif = new ExifProfile();
+        exif.SetValue(ExifTag.DateTimeOriginal, taken.ToString("yyyy:MM:dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture));
+        image.SetProfile(exif);
+        image.Format = MagickFormat.Jpeg;
+        return image.ToByteArray();
+    }
+
+    private static string Hash(byte[] bytes) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+
+    /// <summary>One file of a backup as MatMobile sends it (multipart: asset, resource, takenDate, modified, file).</summary>
+    private static MultipartFormDataContent BackupFile(string asset, string resource, byte[] bytes, string fileName, string? taken = null, string? modified = null)
+    {
+        var content = new MultipartFormDataContent { { new StringContent(asset), "asset" }, { new StringContent(resource), "resource" } };
+        if (taken is not null)
+        {
+            content.Add(new StringContent(taken), "takenDate");
+        }
+
+        if (modified is not null)
+        {
+            content.Add(new StringContent(modified), "modified");
+        }
+
+        var file = new ByteArrayContent(bytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        content.Add(file, "file", fileName);
+        return content;
+    }
+
+    private Task<long> SessionIdAsync(string token) => WithDbAsync(db => db.ImportSessions.Where(s => s.Token == Guid.Parse(token)).Select(s => s.Id).SingleAsync());
+
+    [DbFact]
+    public async Task A_device_is_made_at_its_first_call_and_kept_by_its_id()
+    {
+        var token = await SignInAsync(_anna);
+        using var bare = Client(token);
+        Assert.Equal("device", (await ErrorAsync(await bare.GetAsync("backup/device"), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("device", (await ErrorAsync(await bare.PostAsJsonAsync("backup/known", new { items = Array.Empty<object>() }, Json), HttpStatusCode.BadRequest)).Field);
+        using (var spaces = Device(token, "a b"))
+        {
+            Assert.Equal("device", (await ErrorAsync(await spaces.GetAsync("backup/device"), HttpStatusCode.BadRequest)).Field);
+        }
+
+        // made at its first call, named as its connection named itself, without a library
+        using var api = Device(token, "6F1C2A80-anna-iphone");
+        var made = await ReadAsync<DeviceDto>(await api.GetAsync("backup/device"));
+        Assert.Equal(("ThixPhoto auf ANNA-PC", "thixphoto", null, null, new BackupCountsDto(0, 0, 0), null, false, true),
+            (made.Name, made.App, made.Library, made.Folder, made.Counts, made.LastBackup, made.AutoSort, made.Current));
+
+        // it names itself, its library (its folder there) and what it backs up
+        var put = await ReadAsync<DeviceDto>(await api.PutAsync("backup/device", JsonBody($$$"""
+            {"name":"iPhone","app":"matmobile","library":"{{{Library}}}","selection":{"albums":null,"videos":true,"screenshots":false,"since":"2024-01-01","wifiOnly":true}}
+            """)));
+        Assert.Equal((made.Id, "iPhone", "matmobile", Library, "Imports/Backup Anna iPhone", false), (put.Id, put.Name, put.App, put.Library, put.Folder, put.AutoSort));
+        Assert.False(put.Selection!.Value.GetProperty("screenshots").GetBoolean());
+        Assert.Equal("2024-01-01", put.Selection.Value.GetProperty("since").GetString());
+        var patched = await ReadAsync<DeviceDto>(await api.PatchAsync("backup/device", JsonBody("""{"autoSort":true}""")));
+        Assert.Equal(("iPhone", Library, "Imports/Backup Anna iPhone", true), (patched.Name, patched.Library, patched.Folder, patched.AutoSort));
+        Assert.True((await ReadAsync<DeviceDto>(await api.GetAsync("backup/device"))).Selection!.Value.GetProperty("wifiOnly").GetBoolean());
+
+        // the refusals on their fields; nothing is changed
+        Assert.Equal("name", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"name":5}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("name", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"name":"  "}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("selection.videos", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"selection":{"videos":"ja"}}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("selection.since", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"selection":{"since":"gestern"}}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("autoSort", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"autoSort":"yes"}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("autoSort", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"autoSort":true,"AUTOSORT":false}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("library", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"library":"999999"}""")), HttpStatusCode.NotFound)).Field);
+        Assert.Equal("library", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"library":"abc"}""")), HttpStatusCode.BadRequest)).Field);
+
+        // a library without an import folder: 409; a Viewer may not back up into a library: 403
+        var archive = Path.Combine(_root, "archive");
+        Directory.CreateDirectory(archive);
+        var plain = await WithDbAsync(async db =>
+        {
+            var storage = new Storage { Name = "Archiv", Kind = StorageKind.Local, RootPath = archive, ForEveryone = false, IsLibrary = true, ImportPath = "" };
+            db.Storages.Add(storage);
+            await db.SaveChangesAsync();
+            db.StorageAccess.Add(new StorageAccessEntry { StorageId = storage.Id, UserId = _anna.Id, Role = AccessRole.Editor });
+            await db.SaveChangesAsync();
+            return storage.Id;
+        });
+        Assert.Equal("library", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody($$"""{"name":"Neu","library":{{plain}}}""")), HttpStatusCode.Conflict)).Field);
+        Assert.Equal(("iPhone", Library), ((await ReadAsync<DeviceDto>(await api.GetAsync("backup/device"))).Name, (await ReadAsync<DeviceDto>(await api.GetAsync("backup/device"))).Library));
+        using var viewer = Device(await SignInAsync(_ben), "ben-phone");
+        Assert.Equal("library", (await ErrorAsync(await viewer.PatchAsync("backup/device", JsonBody($$"""{"library":"{{Library}}"}""")), HttpStatusCode.Forbidden)).Field);
+
+        // connected again (a new sign-in) with the same id: the same device; the same id of another person is another device, and neither sees the other's
+        using var again = Device(await SignInAsync(_anna), "6F1C2A80-anna-iphone");
+        var kept = await ReadAsync<DeviceDto>(await again.GetAsync("backup/device"));
+        Assert.Equal((made.Id, "iPhone", true, Library), (kept.Id, kept.Name, kept.AutoSort, kept.Library));
+        using var carl = Device(await SignInAsync(_carl), "6F1C2A80-anna-iphone");
+        var other = await ReadAsync<DeviceDto>(await carl.GetAsync("backup/device"));
+        Assert.NotEqual(made.Id, other.Id);
+        Assert.Null(other.Library);
+        Assert.Equal([other.Id], (await ReadAsync<List<DeviceDto>>(await carl.GetAsync("backup/devices"))).Select(d => d.Id));
+        var mine = await ReadAsync<List<DeviceDto>>(await again.GetAsync("backup/devices"));
+        Assert.Equal([(made.Id, true)], mine.Select(d => (d.Id, d.Current)));
+        Assert.Equal(1, await WithDbAsync(db => db.Devices.CountAsync(d => d.UserId == _anna.Id)));
+    }
+
+    [DbFact]
+    public async Task A_device_backs_up_each_file_once_into_its_folder()
+    {
+        using var api = Device(await SignInAsync(_anna), "anna-iphone");
+        await ReadAsync<DeviceDto>(await api.PutAsync("backup/device", JsonBody($$"""{"name":"iPhone","app":"matmobile","library":"{{Library}}"}""")));
+        var folder = Path.Combine(Photos, "Imports", "Backup Anna iPhone");
+        var december = Path.Combine(folder, "2026", "2026.12");
+
+        // into the folder of the device, a folder per year and month, with its name and the time it was taken
+        var one = Jpeg("#e04040-#4040e0", new DateTime(2026, 12, 1, 11, 0, 0));
+        var item = await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-1", "photo", one, "IMG_0001.JPG", "2026-12-01T10:00:00Z", "2026-12-02T08:00:00Z")));
+        Assert.Equal(("asset-1", "photo", "IMG_0001.JPG", "waiting", "Imports/Backup Anna iPhone/2026/2026.12/IMG_0001.JPG", Library, null, (long)one.Length, Hash(one)),
+            (item.Asset, item.Resource, item.FileName, item.State, item.Path, item.Library, item.MediaId, item.Size, item.Hash));
+        Assert.Equal(new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero), item.TakenDate);
+        Assert.Equal(one, await File.ReadAllBytesAsync(Path.Combine(december, "IMG_0001.JPG")));
+        Assert.Equal(new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc), File.GetLastWriteTimeUtc(Path.Combine(december, "IMG_0001.JPG")));
+
+        // sent again (the background upload retried): the same record, nothing written twice
+        Assert.Equal(item.Id, (await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-1", "photo", one, "IMG_0001.JPG", "2026-12-01T10:00:00Z")))).Id);
+        Assert.Single(Directory.GetFiles(december));
+
+        // a name taken gets (2); the video of that Live Photo keeps the base name of its photo (taken 23:30 UTC on 30 November: 1 December for Anna)
+        var two = Jpeg("#40e040-#e0e040", new DateTime(2026, 12, 1, 0, 30, 0));
+        var clash = await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-2", "photo", two, "IMG_0001.JPG", "2026-11-30T23:30:00Z")));
+        Assert.Equal("Imports/Backup Anna iPhone/2026/2026.12/IMG_0001 (2).JPG", clash.Path);
+        var movie = new byte[4096];
+        new Random(7).NextBytes(movie);
+        var video = await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-2", "pairedVideo", movie, "IMG_0001.MOV", "2026-11-30T23:30:00Z")));
+        Assert.Equal(("waiting", "Imports/Backup Anna iPhone/2026/2026.12/IMG_0001 (2).MOV"), (video.State, video.Path));
+
+        // what the person's library has is not written (there, with its photo); nor what a waiting file has (there, with that file)
+        var photos = await PhotoIdsAsync();
+        var library = await File.ReadAllBytesAsync(Path.Combine(Photos, Summer, "IMG_2041.JPG"));
+        var there = await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-3", "photo", library, "IMG_2041.JPG", "2024-07-14T08:12:05Z")));
+        Assert.Equal(("there", null, photos["IMG_2041.JPG"].ToString(), Library), (there.State, there.Path, there.MediaId, there.Library));
+        Assert.False(Directory.Exists(Path.Combine(folder, "2024")));
+        var twin = await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-4", "photo", one, "Kopie.JPG")));
+        Assert.Equal(("there", item.Path, null), (twin.State, twin.Path, twin.MediaId));
+        Assert.Equal(3, Directory.GetFiles(december).Length);
+
+        // the refusals on their fields
+        Assert.Equal("asset", (await ErrorAsync(await api.PostAsync("backup/files", BackupFile("", "photo", one, "a.JPG")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("resource", (await ErrorAsync(await api.PostAsync("backup/files", BackupFile("asset-5", "raw", one, "a.JPG")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("file", (await ErrorAsync(await api.PostAsync("backup/files", BackupFile("asset-5", "photo", one, "a.txt")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("takenDate", (await ErrorAsync(await api.PostAsync("backup/files", BackupFile("asset-5", "photo", one, "a.JPG", "gestern")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("file", (await ErrorAsync(await api.PostAsync("backup/files", new MultipartFormDataContent { { new StringContent("asset-5"), "asset" }, { new StringContent("photo"), "resource" } }),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("file", (await ErrorAsync(await api.PostAsync("backup/files", JsonBody("{}")), HttpStatusCode.BadRequest)).Field);
+
+        // a device without a library: 409; a Viewer backs up nothing: 403
+        using var fresh = Device(await SignInAsync(_anna), "anna-ipad");
+        Assert.Equal("library", (await ErrorAsync(await fresh.PostAsync("backup/files", BackupFile("asset-1", "photo", one, "IMG_0001.JPG")), HttpStatusCode.Conflict)).Field);
+        using var viewer = Device(await SignInAsync(_ben), "ben-phone");
+        await ReadAsync<DeviceDto>(await viewer.GetAsync("backup/device"));
+        await WithDbAsync(db => db.Devices.Where(d => d.Key == "ben-phone").ExecuteUpdateAsync(u => u.SetProperty(d => d.LibraryId, _storage.Id)));
+        await ErrorAsync(await viewer.PostAsync("backup/files", BackupFile("b-1", "photo", Jpeg("#202020-#e0e0e0", DateTime.Now), "IMG_9.JPG")), HttpStatusCode.Forbidden);
+
+        // what the server knows: by the device's ids, by the content (any case of the hash), nothing of what it never saw
+        var known = await ReadAsync<List<KnownDto>>(await api.PostAsJsonAsync("backup/known", new
+        {
+            items = new object[]
+            {
+                new { asset = "asset-1", resource = "photo" },
+                new { asset = "asset-2", resource = "pairedVideo" },
+                new { asset = "asset-3", resource = "photo" },
+                new { asset = "elsewhere", resource = "photo", hash = Hash(library).ToUpperInvariant(), size = library.Length },
+                new { asset = "elsewhere", resource = "photo", hash = Hash(library), size = 5 },
+                new { asset = "asset-1", resource = "video" },
+            },
+        }, Json));
+        Assert.Equal([("asset-1", "waiting"), ("asset-2", "waiting"), ("asset-3", "there"), ("elsewhere", "there"), ("elsewhere", "unknown"), ("asset-1", "unknown")],
+            known.Select(k => (k.Asset, k.State)));
+        Assert.Equal([null, null, photos["IMG_2041.JPG"].ToString(), photos["IMG_2041.JPG"].ToString(), null, null], known.Select(k => k.MediaId));
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync("backup/known", new { items = new[] { new { asset = "a", resource = "raw" } } }, Json),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync("backup/known", new { items = new[] { new { asset = "a", resource = "photo", hash = "abc" } } }, Json),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync("backup/known",
+            new { items = Enumerable.Range(0, 1001).Select(i => new { asset = $"a{i}", resource = "photo" }) }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsync("backup/known", JsonBody("""{"items":5}""")), HttpStatusCode.BadRequest)).Field);
+
+        // a second app on the same phone (another device of the person) knows them by the same ids; another person knows nothing
+        using var second = Device(await SignInAsync(_anna), "anna-iphone-other-app");
+        Assert.Equal("waiting", (await ReadAsync<List<KnownDto>>(await second.PostAsJsonAsync("backup/known", new { items = new[] { new { asset = "asset-1", resource = "photo" } } }, Json)))[0].State);
+        using var carl = Device(await SignInAsync(_carl), "carl-phone");
+        Assert.Equal("unknown", (await ReadAsync<List<KnownDto>>(await carl.PostAsJsonAsync("backup/known", new { items = new[] { new { asset = "asset-1", resource = "photo" } } }, Json)))[0].State);
+
+        // the waiting files, newest first, a page at a time, with their thumbnails
+        var page = await ReadAsync<BackupPageDto>(await api.GetAsync("backup/waiting?limit=2"));
+        Assert.Equal(3, page.Total);
+        Assert.Equal([item.Id, video.Id], page.Items.Select(i => i.Id));
+        var rest = await ReadAsync<BackupPageDto>(await api.GetAsync($"backup/waiting?limit=2&cursor={Uri.EscapeDataString(page.Next!)}"));
+        Assert.Equal([clash.Id], rest.Items.Select(i => i.Id));
+        Assert.Null(rest.Next);
+        var thumb = await api.GetAsync($"backup/waiting/{item.Id}/thumb");
+        Assert.Equal(HttpStatusCode.OK, thumb.StatusCode);
+        Assert.Equal("image/jpeg", thumb.Content.Headers.ContentType?.MediaType);
+        await ErrorAsync(await carl.GetAsync($"backup/waiting/{item.Id}/thumb"), HttpStatusCode.NotFound);
+        await ErrorAsync(await api.GetAsync($"backup/waiting/{there.Id}/thumb"), HttpStatusCode.NotFound);
+        await ErrorAsync(await api.GetAsync("backup/waiting/abc/thumb"), HttpStatusCode.NotFound);
+
+        // discarded: into the trash of the storage, never asked for again (a file sent again is not written)
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync("backup/discard", new { items = new[] { there.Id } }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("items", (await ErrorAsync(await carl.PostAsJsonAsync("backup/discard", new { items = new[] { item.Id } }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync("backup/discard", new { }, Json), HttpStatusCode.BadRequest)).Field);
+        using (var discarded = JsonDocument.Parse(await (await api.PostAsJsonAsync("backup/discard", new { items = new object[] { clash.Id, long.Parse(video.Id) } }, Json)).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(2, discarded.RootElement.GetProperty("discarded").GetInt32());
+        }
+
+        Assert.Equal(["IMG_0001.JPG"], Directory.GetFiles(december).Select(Path.GetFileName));
+        Assert.Single(Directory.GetFiles(Path.Combine(Photos, MediaFormats.TrashFolder), "IMG_0001 (2).JPG", SearchOption.AllDirectories));
+        Assert.Equal(["there", "there"], (await ReadAsync<List<KnownDto>>(await api.PostAsJsonAsync("backup/known",
+            new { items = new[] { new { asset = "asset-2", resource = "photo" }, new { asset = "asset-2", resource = "pairedVideo" } } }, Json))).Select(k => k.State));
+        Assert.Equal("discarded", (await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-2", "photo", two, "IMG_0001.JPG")))).State);
+        Assert.Equal(["IMG_0001.JPG"], Directory.GetFiles(december).Select(Path.GetFileName));
+        var device = await ReadAsync<DeviceDto>(await api.GetAsync("backup/device"));
+        Assert.Equal(new BackupCountsDto(3, 1, 0), device.Counts);
+        Assert.NotNull(device.LastBackup);
+
+        // never in the library: the import folder is not scanned
+        await ScanAsync();
+        Assert.Equal(photos.Count, (await PhotoIdsAsync()).Count);
+
+        // removed (Settings → Devices), its folder kept: disconnected, its records gone, its files wait for the person under "Wartet auf dich"
+        var connections = _factory!.Services.GetRequiredService<StorageConnections>();
+        var deviceId = long.Parse(device.Id, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.True((await WithDbAsync(db => BackupService.RemoveAsync(db, connections, _carl.Id, deviceId, DeviceFolderChoice.Keep))).NotAllowed);
+        Assert.True((await WithDbAsync(db => BackupService.RemoveAsync(db, connections, _anna.Id, deviceId, DeviceFolderChoice.Keep))).Ok);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await api.GetAsync("backup/device")).StatusCode);
+        Assert.False(await WithDbAsync(db => db.BackupItems.AnyAsync(b => b.DeviceId == deviceId)));
+        var kept = Assert.Single(await ReadAsync<List<WaitingFolderDto>>(await second.GetAsync("import/waiting")));
+        Assert.Equal(("Imports/Backup Anna iPhone", "device", null, 1, true), (kept.Path, kept.Kind, kept.Device, kept.Count, kept.Owned));
+    }
+
+    [DbFact]
+    public async Task Sorting_a_device_is_the_smart_import_and_runs_by_itself_when_asked()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        using var api = Device(await SignInAsync(_anna), "anna-iphone");
+        using var carl = Device(await SignInAsync(_carl), "carl-phone");
+        await ReadAsync<DeviceDto>(await api.PutAsync("backup/device", JsonBody($$"""{"name":"iPhone","app":"matmobile","library":"{{Library}}"}""")));
+        var folder = Path.Combine(Photos, "Imports", "Backup Anna iPhone");
+        var item = await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files",
+            BackupFile("asset-1", "photo", Jpeg("#e08020-#2080e0", new DateTime(2026, 12, 1, 11, 0, 0)), "IMG_0001.JPG", "2026-12-01T10:00:00Z")));
+
+        // what waits for the person: the top of the page Import
+        var waiting = Assert.Single(await ReadAsync<List<WaitingFolderDto>>(await api.GetAsync("import/waiting")));
+        Assert.Equal((Library, "Familie", "Imports/Backup Anna iPhone", "Backup Anna iPhone", "device", "iPhone", 1, true),
+            (waiting.Library, waiting.LibraryName, waiting.Path, waiting.Name, waiting.Kind, waiting.DeviceName, waiting.Count, waiting.Owned));
+        Assert.Empty(await ReadAsync<List<WaitingFolderDto>>(await carl.GetAsync("import/waiting")));
+
+        // sorted: an import of exactly the waiting files, reviewed through import/{token} as every import
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync("backup/sort", new { items = new[] { "999999" } }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("items", (await ErrorAsync(await carl.PostAsJsonAsync("backup/sort", new { items = new[] { item.Id } }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("items", (await ErrorAsync(await carl.PostAsync("backup/sort", null), HttpStatusCode.Conflict)).Field);
+        var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync("backup/sort", new { items = new[] { item.Id } }, Json), HttpStatusCode.Conflict)).Field);
+        Assert.Empty(await ReadAsync<List<WaitingFolderDto>>(await api.GetAsync("import/waiting")));
+        Assert.Equal("analyzing", (await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).State);
+        var session = await SessionIdAsync(token);
+        await worker.RunAsync(session, CancellationToken.None);
+        var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Equal(("review", 1, "Imports/Backup Anna iPhone", true, Library), (review.State, review.Total, review.Source.Path, review.Source.Move, review.Target.Library));
+        var group = Assert.Single(review.Groups);
+        Assert.Equal("time", group.Reason);
+        var started = await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new { target = new { library = Library, folder = "" }, start = true }, Json));
+        Assert.Equal("importing", started.State);
+        await worker.RunAsync(session, CancellationToken.None);
+        Assert.Equal(("done", 1), ((await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).State, (await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).Imported));
+
+        // moved within the storage into its album; the folder of the device stays, its month folders left empty go
+        Assert.True(File.Exists(Path.Combine(Photos, group.Name, "IMG_0001.JPG")));
+        Assert.True(Directory.Exists(folder));
+        Assert.False(Directory.Exists(Path.Combine(folder, "2026")));
+
+        // imported: the server knows it with its photo once the scan recorded it
+        await ScanAsync();
+        var photo = (await PhotoIdsAsync())["IMG_0001.JPG"];
+        var known = Assert.Single(await ReadAsync<List<KnownDto>>(await api.PostAsJsonAsync("backup/known", new { items = new[] { new { asset = "asset-1", resource = "photo" } } }, Json)));
+        Assert.Equal(("imported", photo.ToString(), Library), (known.State, known.MediaId, known.Library));
+        Assert.Equal(new BackupCountsDto(1, 0, 1), (await ReadAsync<DeviceDto>(await api.GetAsync("backup/device"))).Counts);
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsync("backup/sort", null), HttpStatusCode.Conflict)).Field);
+
+        // by itself: 30 minutes after the last upload, at most hourly, with the suggestions as they are – an import of the history marked automatic
+        await ReadAsync<DeviceDto>(await api.PatchAsync("backup/device", JsonBody("""{"autoSort":true}""")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files",
+            BackupFile("asset-5", "photo", Jpeg("#20e0e0-#e02020", new DateTime(2026, 12, 3, 9, 0, 0)), "IMG_0005.JPG", "2026-12-03T08:00:00Z")));
+        Assert.Equal(0, await worker.AutoSortAsync(DateTime.UtcNow, CancellationToken.None));
+        Assert.Equal(1, await worker.AutoSortAsync(DateTime.UtcNow.AddMinutes(31), CancellationToken.None));
+        var automatic = await WithDbAsync(db => db.ImportSessions.Where(s => s.Automatic).Select(s => new { s.Id, s.Token }).SingleAsync());
+        await worker.RunAsync(automatic.Id, CancellationToken.None);
+        Assert.Equal(ImportState.Importing, await WithDbAsync(db => db.ImportSessions.Where(s => s.Id == automatic.Id).Select(s => s.State).SingleAsync()));
+        await worker.RunAsync(automatic.Id, CancellationToken.None);
+        var history = await ReadAsync<List<ImportRowDto>>(await api.GetAsync("import/history"));
+        Assert.Equal([(automatic.Token.ToString("n"), "done", true, 1), (token, "done", false, 1)], history.Select(h => (h.Token, h.State, h.Automatic, h.Imported)));
+        Assert.Empty(Directory.GetFiles(folder, "*", SearchOption.AllDirectories));
+        Assert.Equal(0, await worker.AutoSortAsync(DateTime.UtcNow.AddMinutes(45), CancellationToken.None));
     }
 }

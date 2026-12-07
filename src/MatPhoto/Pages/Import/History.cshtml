@@ -33,7 +33,17 @@
                     var tone = r.State switch { ImportState.Done => "mat-pill--ok", ImportState.Failed => "mat-pill--error", ImportState.Review => "mat-pill--info", ImportState.Cancelled => "mat-pill--plain", _ => "mat-pill--busy" };
                     <tr>
                         <td data-label="@L["Import.Col.Date"]" class="mat-mono mat-table__primary"><a href="/Import/Review/@r.Token.ToString("n")">@Dates.Stamp(r.CreateDate, Model.Zone)</a></td>
-                        <td data-label="@L["Import.Col.Source"]">@(r.Source == ImportSource.Upload ? L["Import.Source.Upload"].Value : r.SourceName)</td>
+                        <td data-label="@L["Import.Col.Source"]">
+                            @(r.Source == ImportSource.Upload ? L["Import.Source.Upload"].Value : r.SourceName)
+                            @if (r.Automatic)
+                            {
+                                <span class="mat-pill mat-pill--plain">@L["Import.Automatic"]</span>
+                            }
+                            @if (r.Source == ImportSource.Storage && !string.IsNullOrEmpty(r.SourcePath))
+                            {
+                                <small class="md-muted mat-mono md-block-line">@r.SourcePath</small>
+                            }
+                        </td>
                         <td data-label="@L["Common.Status"]"><span class="mat-pill @tone">@L["Import.State." + r.State]</span></td>
                         <td data-label="@L["Import.Col.Imported"]" class="mat-num mat-mono mat-table__keep-label">@r.ImportedCount / @r.TotalCount</td>
                         <td data-label="@L["Import.Col.Skipped"]" class="mat-num mat-mono mat-hide-sm">@r.SkippedCount</td>

@@ -41,6 +41,7 @@
   "Albums.Description.Hint": { "en": "Only in MatPhoto; the folder keeps its name.", "de": "Nur in MatPhoto; der Ordner behält seinen Namen." },
   "Albums.Error.Storage": { "en": "Please choose a storage you may change.", "de": "Bitte einen Speicher wählen, den du ändern darfst." },
   "Albums.Error.Folder": { "en": "This folder is not valid.", "de": "Dieser Ordner ist nicht gültig." },
+  "Albums.Error.Inbox": { "en": "Not into the import folder of the library: MatPhoto never shows it as an album.", "de": "Nicht in den Importordner der Bibliothek: MatPhoto zeigt ihn nie als Album." },
   "Albums.Error.Exists": { "en": "There is a folder of this name already.", "de": "Einen Ordner mit diesem Namen gibt es schon." },
   "Albums.Error.ExistsIn": { "en": "There is a folder “{1}” in “{0}” already.", "de": "In „{0}“ gibt es schon einen Ordner „{1}“." },
   "Albums.Error.ExistsAtTop": { "en": "There is a folder “{0}” at the top of the storage already.", "de": "Oben im Speicher gibt es schon einen Ordner „{0}“." },

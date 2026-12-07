@@ -55,6 +55,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
 
     public DbSet<DeviceLink> DeviceLinks => Set<DeviceLink>();
 
+    public DbSet<ImportFolder> ImportFolders => Set<ImportFolder>();
+
+    public DbSet<Device> Devices => Set<Device>();
+
+    public DbSet<BackupItem> BackupItems => Set<BackupItem>();
+
     /// <summary>The sequence every change of a photo, an album or a list that matters to an app takes its revision from (set by triggers, see the migration AppApi).</summary>
     public const string RevisionSequence = "LibraryRevision";
 
@@ -107,6 +113,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
             e.Property(x => x.ExcludeFolders).HasMaxLength(1000);
             e.Property(x => x.LastScanResult).HasMaxLength(1000);
             e.Property(x => x.Note).HasMaxLength(1000);
+            e.Property(x => x.ImportPath).HasMaxLength(500);
             e.HasQueryFilter(x => x.UpdateState != SoftEntity.Deleted);
         });
 
@@ -214,6 +221,46 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
             e.Property(x => x.UserCode).HasMaxLength(9);
             e.Property(x => x.Client).HasMaxLength(40);
             e.Property(x => x.DeviceName).HasMaxLength(120);
+        });
+
+        b.Entity<ImportFolder>(e =>
+        {
+            e.ToTable("ImportFolder");
+            e.HasIndex(x => new { x.StorageId, x.Path }).IsUnique();
+            e.HasIndex(x => x.UserId);
+            e.HasIndex(x => x.DeviceId);
+            e.HasOne(x => x.Storage).WithMany().HasForeignKey(x => x.StorageId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Device).WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.SetNull);
+            e.Property(x => x.Path).HasMaxLength(2000);
+        });
+
+        b.Entity<Device>(e =>
+        {
+            e.ToTable("Device");
+            e.HasIndex(x => new { x.UserId, x.Key }).IsUnique();
+            e.HasIndex(x => x.LibraryId);
+            e.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Library).WithMany().HasForeignKey(x => x.LibraryId).OnDelete(DeleteBehavior.SetNull);
+            e.Property(x => x.Key).HasMaxLength(100);
+            e.Property(x => x.Name).HasMaxLength(120);
+            e.Property(x => x.App).HasMaxLength(40);
+            e.Property(x => x.Selection).HasMaxLength(16000);
+        });
+
+        b.Entity<BackupItem>(e =>
+        {
+            e.ToTable("BackupItem");
+            e.HasIndex(x => new { x.DeviceId, x.Asset, x.Resource }).IsUnique();
+            e.HasIndex(x => new { x.DeviceId, x.State });
+            e.HasIndex(x => x.ContentHash);
+            e.HasIndex(x => new { x.StorageId, x.Path });
+            e.HasOne(x => x.Device).WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.Asset).HasMaxLength(200);
+            e.Property(x => x.Resource).HasMaxLength(20);
+            e.Property(x => x.ContentHash).HasMaxLength(64);
+            e.Property(x => x.Path).HasMaxLength(2000);
+            e.Property(x => x.FileName).HasMaxLength(255);
         });
 
         b.Entity<MediaFavorite>(e =>

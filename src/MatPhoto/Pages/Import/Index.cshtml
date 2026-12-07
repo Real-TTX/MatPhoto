@@ -6,11 +6,71 @@
     ViewData["Crumbs"] = new List<(string, string?)> { (L["Import.Title"].Value, null) };
 }
 
+@if (Model.Waiting.Count > 0)
+{
+    <section class="mat-card md-mb" aria-labelledby="import-waiting">
+        <div class="mat-card__head"><h2 class="mat-card__title" id="import-waiting">@Ui.Icon("archive")@L["Import.WaitingFor.Title"]</h2></div>
+        <div class="mat-card__body">
+            <p class="mat-hint">@L["Import.WaitingFor.Hint"]</p>
+            <md-table caption="@L["Import.WaitingFor.Title"]">
+                <thead>
+                    <tr>
+                        <th scope="col">@L["Devices.Col.Folder"]</th>
+                        <th scope="col" class="mat-hide-sm">@L["Devices.Col.Library"]</th>
+                        <th scope="col" class="mat-num">@L["Devices.Col.Files"]</th>
+                        <th scope="col"><span class="mat-sr-only">@L["Common.Actions"]</span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var w in Model.Waiting)
+                    {
+                        var what = w.Kind switch
+                        {
+                            ImportFolderKind.Device => L["Import.WaitingFor.Device", w.DeviceName ?? w.Name].Value,
+                            ImportFolderKind.Web => L["Import.WaitingFor.Web"].Value,
+                            _ => L["Import.WaitingFor.Other"].Value,
+                        };
+                        <tr>
+                            <td data-label="@L["Devices.Col.Folder"]" class="mat-table__primary">
+                                <div class="mat-table__name">
+                                    <span class="md-thumb">@Ui.Icon(w.Kind == ImportFolderKind.Device ? "smartphone" : w.Kind == ImportFolderKind.Web ? "upload" : "folder")</span>
+                                    <span><strong>@w.Name</strong><small class="md-muted">@what</small></span>
+                                </div>
+                            </td>
+                            <td data-label="@L["Devices.Col.Library"]" class="mat-hide-sm">@w.StorageName</td>
+                            <td data-label="@L["Devices.Col.Files"]" class="mat-num mat-table__keep-label"><span class="mat-pill mat-pill--info">@L["Import.WaitingFor.New", w.Count]</span> <small class="md-muted">@Ui.Bytes(w.Bytes)</small></td>
+                            <td class="mat-table__cell-actions">
+                                <div class="mat-table__actions">
+                                    <form method="post" asp-page-handler="Waiting" class="md-loc-inline">
+                                        <input type="hidden" name="storage" value="@w.StorageId" />
+                                        <input type="hidden" name="path" value="@w.Path" />
+                                        <button type="submit" class="mat-btn mat-btn--primary mat-btn--sm" aria-label="@L["Import.WaitingFor.StartNamed", w.Name]">@Ui.Icon("wand")<span>@L["Import.WaitingFor.Start"]</span></button>
+                                    </form>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </md-table>
+        </div>
+    </section>
+}
+
 <div class="mat-cols">
     <div class="mat-col-12 mat-col-lg-6">
         <section class="mat-card md-import" data-import-upload data-max="@Model.MaxUploadBytes">
             <div class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("upload")@L["Import.FromDevice"]</h2></div>
             <div class="mat-card__body">
+                @if (Model.Libraries.Count > 1)
+                {
+                    <div class="mat-form md-mb" data-upload-library>
+                        <md-field name="UploadLibrary" kind="radios" label="@L["Import.Library"]" value="@Model.UploadLibrary" options="Model.Libraries" hint="@L["Import.Library.Hint"]" />
+                    </div>
+                }
+                else
+                {
+                    <input type="hidden" name="UploadLibrary" value="@Model.UploadLibrary" />
+                }
                 <div class="md-drop" data-drop tabindex="0" role="group" aria-label="@L["Import.Drop"]">
                     @Ui.Icon("image", "md-drop__icon")
                     <p class="md-drop__text">@L["Import.Drop"]</p>

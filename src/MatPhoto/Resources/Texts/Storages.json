@@ -142,5 +142,18 @@
   "Storages.Field.Interval.Hint": { "en": "New, changed and removed files are found; 0 = only by hand.", "de": "Neue, geänderte und entfernte Dateien werden gefunden; 0 = nur von Hand." },
   "Storages.Field.Exclude": { "en": "Leave out folders", "de": "Ordner auslassen" },
   "Storages.Field.Exclude.Hint": { "en": "Names separated by ;. The folders of a NAS (@eaDir, #recycle …) are always left out.", "de": "Namen getrennt durch ;. Die Ordner eines NAS (@eaDir, #recycle …) werden immer ausgelassen." },
-  "Storages.Error.IntervalInvalid": { "en": "From 0 to 10080 minutes (a week).", "de": "Von 0 bis 10080 Minuten (eine Woche)." }
+  "Storages.Error.IntervalInvalid": { "en": "From 0 to 10080 minutes (a week).", "de": "Von 0 bis 10080 Minuten (eine Woche)." },
+  "Storages.Tab.Import": { "en": "Import", "de": "Import" },
+  "Storages.Import.Title": { "en": "Import folder", "de": "Importordner" },
+  "Storages.Import.Field": { "en": "Import folder", "de": "Importordner" },
+  "Storages.Import.Hint": { "en": "A folder of the library, e.g. Imports; empty: none. MatPhoto never shows it as albums: uploads of the web and backups of devices wait there until they are sorted.", "de": "Ein Ordner der Bibliothek, z. B. Imports; leer: keiner. MatPhoto zeigt ihn nie als Alben: Uploads im Web und Sicherungen von Geräten warten dort, bis sie einsortiert sind." },
+  "Storages.Import.Rename": { "en": "Named anew, the folder moves with everything in it. Switched off, it stays on the storage and the next scan shows what lies in it as albums; devices cannot back up into this library then.", "de": "Neu benannt, zieht der Ordner mit allem darin um. Ausgeschaltet, bleibt er auf dem Speicher und der nächste Scan zeigt, was darin liegt, als Alben; Geräte können dann nicht in diese Bibliothek sichern." },
+  "Storages.Import.NotLibrary": { "en": "Only a library has an import folder.", "de": "Nur eine Bibliothek hat einen Importordner." },
+  "Storages.Import.ReadOnly": { "en": "A read-only library has no import folder.", "de": "Eine schreibgeschützte Bibliothek hat keinen Importordner." },
+  "Storages.Import.Off": { "en": "Switched off: uploads wait in the data volume of MatPhoto, devices cannot back up into this library.", "de": "Ausgeschaltet: Uploads warten im Datenvolume von MatPhoto, Geräte können nicht in diese Bibliothek sichern." },
+  "Storages.Import.Saved": { "en": "The import folder is {0}.", "de": "Der Importordner ist {0}." },
+  "Storages.Import.SavedOff": { "en": "The import folder is switched off.", "de": "Der Importordner ist ausgeschaltet." },
+  "Storages.Import.Invalid": { "en": "A folder of the library with names a file system takes, no hidden one and none the scan leaves out.", "de": "Ein Ordner der Bibliothek mit Namen, die jedes Dateisystem nimmt, kein versteckter und keiner, den der Scan auslässt." },
+  "Storages.Import.Albums": { "en": "Albums lie in this folder ({0}): they would be gone after the next scan.", "de": "In diesem Ordner liegen Alben ({0}): Sie wären nach dem nächsten Scan verschwunden." },
+  "Storages.Import.Exists": { "en": "The folder {0} exists already: choose another name.", "de": "Den Ordner {0} gibt es schon: Wähle einen anderen Namen." }
 }

@@ -3093,4 +3093,205 @@ public sealed class LibraryDbTests : IAsyncLifetime
         Assert.Equal(1, await db.Faces.CountAsync(f => f.PersonId == elvis));
         Assert.DoesNotContain((await LibraryService.DetailAsync(db, anna.Id, photos[2]))!.People, p => p.FaceId == faces[2]);
     }
+
+    // ---- the import folder of a library (docs/DEVICE-BACKUP.md) ------------------------------------------------------------------------------
+
+    [DbFact]
+    public async Task The_import_folder_is_never_scanned_and_its_folders_name_no_album()
+    {
+        var (storage, anna, ben) = await SetUpAsync();
+        var db = _database!.Db;
+        var admin = await _database.AddUserAsync("Ada", UserRole.Admin);
+        db.StorageAccess.Add(new StorageAccessEntry { StorageId = storage.Id, UserId = ben.Id, Role = AccessRole.Editor });
+        db.StorageAccess.Add(new StorageAccessEntry { StorageId = storage.Id, UserId = admin.Id, Role = AccessRole.Editor });
+        await db.SaveChangesAsync();
+
+        // a folder somebody put into the import folder by hand: a folder named by a person, the folder of a phone
+        Picture(Path.Combine(Photos, "Imports", "Handy", "2010 Urlaub", "a.jpg"), "#a0a0a0-#20e020", new DateTime(2010, 1, 27, 9, 0, 0));
+        Picture(Path.Combine(Photos, "Imports", "Handy", "DCIM", "b.jpg"), "#e0a020-#2020e0", new DateTime(2025, 5, 1, 12, 0, 0));
+        _services!.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        Assert.Equal(3, (await ScanAsync(storage.Id)).Files);
+        db.ChangeTracker.Clear();
+        Assert.DoesNotContain(await db.Media.Select(m => m.Path).ToListAsync(), p => p.StartsWith("Imports", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(await db.Albums.Select(a => a.Path).ToListAsync(), p => p.StartsWith("Imports", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain((await LibraryService.BucketsAsync(db, anna.Id, MediaScope.All))!, b => b.Key.StartsWith("2010", StringComparison.Ordinal));
+
+        // nothing goes into it: no album, no photo moved there, not offered as a folder of the import of a storage
+        var connections = _services!.GetRequiredService<StorageConnections>();
+        var photo = await db.Media.FirstAsync();
+        Assert.Equal(ChangeStatus.Invalid, (await AlbumService.CreateAtAsync(db, connections, anna.Id, storage.Id, "Imports/Neu")).Status);
+        Assert.Equal(ChangeStatus.Invalid, (await AlbumService.CreateAtAsync(db, connections, anna.Id, storage.Id, "imports")).Status);
+        Assert.Equal(ChangeStatus.Invalid, (await MediaActions.MoveAsync(db, connections, anna.Id, storage.Id, [photo.Id], "Imports/Handy")).Status);
+        Assert.DoesNotContain((await ImportService.FoldersAsync(db, connections, anna.Id, storage.Id, string.Empty)).Value!.Folders, f => f.Name == "Imports");
+        var album = await db.Albums.FirstAsync(a => a.Path == "2023.11.09 Hochzeit Julius");
+        var settings = _services!.GetRequiredService<LibrarySettings>().Current;
+        Assert.Contains((await AlbumService.SaveAsync(db, connections, settings, anna.Id, album.Id,
+            new AlbumInput(storage.Id, "Imports", new DateOnly(2023, 11, 9), "Hochzeit Julius", null, null, ParentShown: string.Empty))).Errors, e => e.Field == nameof(AlbumInput.ParentFolder));
+
+        // nobody owns it: offered to an administrator alone, and only below the import folder itself
+        Assert.Empty(await ImportFolders.WaitingAsync(db, connections, anna.Id));
+        var offered = Assert.Single(await ImportFolders.WaitingAsync(db, connections, admin.Id));
+        Assert.Equal(("Imports/Handy", 2, false, (ImportFolderKind?)null), (offered.Path, offered.Count, offered.Owned, offered.Kind));
+        Assert.Equal("path", (await ImportService.CreateFromStorageAsync(db, anna.Id, storage.Id, "Imports/Handy", move: true)).Field);
+        Assert.Equal("path", (await ImportService.CreateFromStorageAsync(db, admin.Id, storage.Id, "Imports", move: true)).Field);
+
+        // the library imported in place leaves the import folder alone
+        var worker = _services!.GetRequiredService<ImportWorker>();
+        var inPlace = await ImportService.CreateFromStorageAsync(db, anna.Id, storage.Id, string.Empty, move: true);
+        await worker.RunAsync((await db.ImportSessions.SingleAsync(s => s.Token == inPlace.Value)).Id, CancellationToken.None);
+        db.ChangeTracker.Clear();
+        Assert.Equal(3, await db.ImportItems.CountAsync(i => i.ImportSession!.Token == inPlace.Value));
+        Assert.DoesNotContain(await db.ImportItems.Where(i => i.ImportSession!.Token == inPlace.Value).Select(i => i.SourcePath).ToListAsync(),
+            p => p.StartsWith("Imports", StringComparison.Ordinal));
+        Assert.True(await ImportService.CancelAsync(db, anna.Id, inPlace.Value, Path.Combine(_folder!.Root, "data")));
+
+        // its import: grouped by time and place (its folders name no album), moved within the storage; the folders left empty go, the import folder stays
+        var token = await ImportService.CreateFromStorageAsync(db, admin.Id, storage.Id, "Imports/Handy", move: false);
+        Assert.True(token.Ok);
+        var view = await RunImportAsync(token.Value, admin.Id, storage.Id);
+        Assert.True(view.Inbox);
+        Assert.False(view.InPlace);
+        Assert.True(view.MoveFiles);
+        Assert.Equal(2, view.ImportedCount);
+        Assert.Equal(2, view.Groups.Count);
+        Assert.DoesNotContain(view.Groups, g => g.Reason == "folder");
+        Assert.True(File.Exists(Path.Combine(Photos, "2010.01.27", "a.jpg")));
+        Assert.True(File.Exists(Path.Combine(Photos, "2025.05.01", "b.jpg")));
+        Assert.False(Directory.Exists(Path.Combine(Photos, "Imports", "Handy")));
+        Assert.True(Directory.Exists(Path.Combine(Photos, "Imports")));
+        Assert.Empty(await ImportFolders.WaitingAsync(db, connections, admin.Id));
+        await ScanAsync(storage.Id);
+        db.ChangeTracker.Clear();
+        Assert.Equal(5, await db.Media.CountAsync());
+    }
+
+    [DbFact]
+    public async Task A_web_upload_goes_into_the_import_folder_and_waits_there()
+    {
+        var (storage, anna, ben) = await SetUpAsync();
+        var db = _database!.Db;
+        var connections = _services!.GetRequiredService<StorageConnections>();
+        var worker = _services!.GetRequiredService<ImportWorker>();
+        _services!.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        await ScanAsync(storage.Id);
+        var data = Path.Combine(_folder!.Root, "data");
+        var options = _services!.GetRequiredService<LibrarySettings>().Current;
+        var time = new DateTime(2022, 6, 1, 6, 0, 0, DateTimeKind.Utc);
+
+        // into the web folder of the person and the day in the import folder of the library chosen
+        var token = await ImportService.CreateUploadAsync(db, connections, anna.Id, storage.Id);
+        var session = await db.ImportSessions.SingleAsync(s => s.Token == token);
+        var web = $"Imports/{Dates.Today(anna.TimeZone):yyyy.MM.dd} Anna Web";
+        Assert.Equal((ImportSource.Upload, storage.Id, web, true, storage.Id), (session.Source, session.SourceStorageId, session.SourcePath, session.Inbox, session.TargetStorageId));
+
+        // a sidecar and its photo of a folder, a photo of another year: on the storage at once, with the time of the device; nothing in the data volume
+        Picture(Path.Combine(_folder.Root, "device", "UP.JPG"), "#e02020-#20e080", new DateTime(2022, 6, 1, 8, 0, 0));
+        Picture(Path.Combine(_folder.Root, "device", "OLD.JPG"), "#2020e0-#e08020", new DateTime(2015, 3, 1, 8, 0, 0));
+        var up = await File.ReadAllBytesAsync(Path.Combine(_folder.Root, "device", "UP.JPG"));
+        var old = await File.ReadAllBytesAsync(Path.Combine(_folder.Root, "device", "OLD.JPG"));
+        var sidecar = System.Text.Encoding.UTF8.GetBytes(XmpSidecar.Write(null, new PhotoMarks { Rating = 4 }, DevelopSettings.Default));
+        Assert.Null(await ImportService.AddUploadAsync(db, anna.Id, token, data, "UP.xmp", "Sommer/UP.xmp", new MemoryStream(sidecar), sidecar.Length, options, null, connections));
+        Assert.Null(await ImportService.AddUploadAsync(db, anna.Id, token, data, "UP.JPG", "Sommer/UP.JPG", new MemoryStream(up), up.Length, options, time, connections));
+        Assert.Null(await ImportService.AddUploadAsync(db, anna.Id, token, data, "OLD.JPG", "OLD.JPG", new MemoryStream(old), old.Length, options, time, connections));
+        Assert.Equal(up, await File.ReadAllBytesAsync(Path.Combine(Photos, web, "Sommer", "UP.JPG")));
+        Assert.True(File.Exists(Path.Combine(Photos, web, "Sommer", "UP.xmp")));
+        Assert.Equal(time, File.GetLastWriteTimeUtc(Path.Combine(Photos, web, "OLD.JPG")));
+        Assert.False(Directory.Exists(ImportService.StagingFolder(data, token)));
+        await ScanAsync(storage.Id);
+        db.ChangeTracker.Clear();
+        Assert.False(await db.Media.AnyAsync(m => m.FileName == "UP.JPG"));
+
+        // held by its import: nothing waits; a second upload of the day goes into the same folder
+        Assert.Empty(await ImportFolders.WaitingAsync(db, connections, anna.Id));
+        var second = await ImportService.CreateUploadAsync(db, connections, anna.Id, storage.Id);
+        Assert.Equal(web, (await db.ImportSessions.SingleAsync(s => s.Token == second)).SourcePath);
+        Assert.True(await ImportService.CancelAsync(db, anna.Id, second, data));
+
+        // the review as before (the folder of the upload names its album); the old photo switched off stays and waits
+        Assert.True(await ImportService.StartAnalysisAsync(db, anna.Id, token));
+        await worker.RunAsync(session.Id, CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var view = (await ImportService.GetAsync(db, anna.Id, token))!;
+        Assert.Equal((ImportState.Review, true, false, string.Empty), (view.State, view.Inbox, view.InPlace, view.TargetFolder));
+        var summer = view.Groups.Single(g => g.Items.Any(i => i.FileName == "UP.JPG"));
+        Assert.Equal("folder", summer.Reason);
+        var decision = new ImportDecision(storage.Id, string.Empty, view.Groups.Select(g => new ImportGroupDecision(g.Id, g.Name, g.Id == summer.Id, null)).ToList());
+        Assert.Empty((await ImportService.DecideAsync(db, anna.Id, token, decision, start: true)).Errors);
+        await worker.RunAsync(session.Id, CancellationToken.None);
+        db.ChangeTracker.Clear();
+        Assert.Equal((ImportState.Done, 1), ((await ImportService.GetAsync(db, anna.Id, token))!.State, (await ImportService.GetAsync(db, anna.Id, token))!.ImportedCount));
+        Assert.True(File.Exists(Path.Combine(Photos, summer.Name, "UP.JPG")));
+        Assert.True(File.Exists(Path.Combine(Photos, summer.Name, "UP.JPG.xmp")));
+        Assert.False(Directory.Exists(Path.Combine(Photos, web, "Sommer")));
+        Assert.True(File.Exists(Path.Combine(Photos, web, "OLD.JPG")));
+
+        // it waits for Anna (only for her); its import ran: the next upload of the day goes into another folder
+        var waiting = Assert.Single(await ImportFolders.WaitingAsync(db, connections, anna.Id));
+        Assert.Equal((web, (ImportFolderKind?)ImportFolderKind.Web, 1, true), (waiting.Path, waiting.Kind, waiting.Count, waiting.Owned));
+        db.StorageAccess.Add(new StorageAccessEntry { StorageId = storage.Id, UserId = ben.Id, Role = AccessRole.Editor });
+        await db.SaveChangesAsync();
+        Assert.Empty(await ImportFolders.WaitingAsync(db, connections, ben.Id));
+        Assert.Equal("path", (await ImportService.CreateFromStorageAsync(db, ben.Id, storage.Id, web, move: true)).Field);
+        var third = await ImportService.CreateUploadAsync(db, connections, anna.Id, storage.Id);
+        Assert.Equal(web + " (2)", (await db.ImportSessions.SingleAsync(s => s.Token == third)).SourcePath);
+        Assert.True(await ImportService.CancelAsync(db, anna.Id, third, data));
+
+        // chosen under "Wartet auf dich": grouped by time and place, moved; the folder left empty goes with its record
+        var rest = await ImportService.CreateFromStorageAsync(db, anna.Id, storage.Id, web, move: false);
+        Assert.True(rest.Ok);
+        Assert.Equal(1, (await RunImportAsync(rest.Value, anna.Id, storage.Id)).ImportedCount);
+        Assert.True(File.Exists(Path.Combine(Photos, "2015.03.01", "OLD.JPG")));
+        Assert.False(Directory.Exists(Path.Combine(Photos, web)));
+        db.ChangeTracker.Clear();
+        Assert.False(await db.ImportFolders.AnyAsync(f => f.Path == web));
+        await ScanAsync(storage.Id);
+        db.ChangeTracker.Clear();
+        var uploaded = await db.Media.SingleAsync(m => m.FileName == "UP.JPG");
+        Assert.Equal((4, time), (uploaded.Rating, uploaded.FileModified));
+
+        // a library without an import folder takes the uploads as before (into the data volume)
+        storage = await db.Storages.SingleAsync(s => s.Id == storage.Id);
+        storage.ImportPath = string.Empty;
+        await db.SaveChangesAsync();
+        var plain = await ImportService.CreateUploadAsync(db, connections, anna.Id, storage.Id);
+        Assert.Null((await db.ImportSessions.SingleAsync(s => s.Token == plain)).SourceStorageId);
+    }
+
+    [DbFact]
+    public async Task The_import_folder_of_a_library_is_named_anew_or_switched_off()
+    {
+        var (storage, anna, _) = await SetUpAsync();
+        var db = _database!.Db;
+        var admin = await _database.AddUserAsync("Ada", UserRole.Admin);
+        var connections = _services!.GetRequiredService<StorageConnections>();
+        Picture(Path.Combine(Photos, "Imports", "2026.12.07 Anna Web", "c.jpg"), "#a0a0a0-#e02020", new DateTime(2026, 12, 7, 9, 0, 0));
+        db.ImportFolders.Add(new ImportFolder { StorageId = storage.Id, Path = "Imports/2026.12.07 Anna Web", UserId = anna.Id, Kind = ImportFolderKind.Web });
+        await db.SaveChangesAsync();
+        await ScanAsync(storage.Id);
+        Assert.Equal("Imports", (await ImportFolders.SettingAsync(db, admin.Id, storage.Id))!.Path);
+        Assert.Null(await ImportFolders.SettingAsync(db, anna.Id, storage.Id));
+
+        // only an administrator; never a folder where albums lie, a hidden one, one with a name no file system takes
+        Assert.True((await ImportFolders.SetPathAsync(db, connections, anna.Id, storage.Id, "Neu")).NotAllowed);
+        Assert.Equal("ImportPath", (await ImportFolders.SetPathAsync(db, connections, admin.Id, storage.Id, "2024")).Field);
+        Assert.Equal("ImportPath", (await ImportFolders.SetPathAsync(db, connections, admin.Id, storage.Id, ".versteckt")).Field);
+        Assert.Equal("ImportPath", (await ImportFolders.SetPathAsync(db, connections, admin.Id, storage.Id, "a:b")).Field);
+
+        // named anew: the folder moves with everything in it, the records follow
+        var renamed = await ImportFolders.SetPathAsync(db, connections, admin.Id, storage.Id, "Eingang/Neu");
+        Assert.True(renamed.Ok, renamed.Error);
+        Assert.True(File.Exists(Path.Combine(Photos, "Eingang", "Neu", "2026.12.07 Anna Web", "c.jpg")));
+        Assert.False(Directory.Exists(Path.Combine(Photos, "Imports")));
+        db.ChangeTracker.Clear();
+        Assert.Equal("Eingang/Neu/2026.12.07 Anna Web", await db.ImportFolders.Select(f => f.Path).SingleAsync());
+        Assert.Equal("Eingang/Neu", (await db.Storages.SingleAsync(s => s.Id == storage.Id)).ImportPath);
+        Assert.Equal(3, (await ScanAsync(storage.Id)).Files);
+
+        // switched off: the folder stays, and the next scan shows what lies in it as an album
+        Assert.True((await ImportFolders.SetPathAsync(db, connections, admin.Id, storage.Id, " ")).Ok);
+        Assert.Null(ImportFolders.PathOf(await db.Storages.AsNoTracking().SingleAsync(s => s.Id == storage.Id)));
+        Assert.Equal(4, (await ScanAsync(storage.Id)).Files);
+        db.ChangeTracker.Clear();
+        Assert.Contains("Eingang/Neu/2026.12.07 Anna Web", await db.Albums.Select(a => a.Path).ToListAsync());
+    }
 }

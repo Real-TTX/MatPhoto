@@ -265,6 +265,9 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
 
         // ---- 1. list every folder ------------------------------------------------------------------------------------------------
         var excluded = MediaFormats.ParseExcluded(storage.ExcludeFolders);
+
+        // the import folder of the library is never scanned: what lies there waits to be sorted (ImportFolders)
+        var inbox = ImportFolders.PathOf(storage);
         var files = new Dictionary<string, StorageEntry>(StringComparer.Ordinal);
         var sidecars = new Dictionary<string, StorageEntry>(StringComparer.Ordinal);
         var folders = new HashSet<string>(StringComparer.Ordinal) { string.Empty };
@@ -288,7 +291,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
             {
                 if (entry.IsFolder)
                 {
-                    if (MediaFormats.IsScanned(entry.Name, excluded))
+                    if (MediaFormats.IsScanned(entry.Name, excluded) && (inbox is null || !string.Equals(entry.Path, inbox, StringComparison.OrdinalIgnoreCase)))
                     {
                         folders.Add(entry.Path);
                         open.Push(entry.Path);
