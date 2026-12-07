@@ -58,8 +58,8 @@ public sealed class IndexModel(AppDbContext db, LibrarySettings settings) : AppP
 
     private async Task LoadAsync()
     {
-        var grants = await StorageAccess.ListForPersonAsync(db, UserId, HttpContext.RequestAborted);
-        Sources = grants.Select(g => new Choice(g.Id.ToString(CultureInfo.InvariantCulture), g.Name, StorageAdmin.KindName(g.Kind))).ToList();
-        MovableSources = string.Join(",", grants.Where(g => g.Role >= AccessRole.Editor && !g.IsReadOnly).Select(g => g.Id.ToString(CultureInfo.InvariantCulture)));
+        var sources = (await ImportService.SourcesAsync(db, UserId, HttpContext.RequestAborted)).Sources;
+        Sources = sources.Select(s => new Choice(s.Storage.Id.ToString(CultureInfo.InvariantCulture), s.Storage.Name, StorageAdmin.KindName(s.Storage.Kind))).ToList();
+        MovableSources = string.Join(",", sources.Where(s => s.CanMove).Select(s => s.Storage.Id.ToString(CultureInfo.InvariantCulture)));
     }
 }

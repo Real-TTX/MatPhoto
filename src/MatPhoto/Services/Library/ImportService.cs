@@ -13,7 +13,7 @@ public sealed record ImportGroupView(long Id, int Position, string Name, DateTim
 
 public sealed record ImportView(long Id, Guid Token, ImportSource Source, string? SourceName, string? SourcePath, bool MoveFiles, ImportState State, long? TargetStorageId, string TargetFolder,
     int TotalCount, int DoneCount, int ImportedCount, int SkippedCount, int FailedCount, string? Message, DateTime CreateDate, DateTime? FinishedDate, IReadOnlyList<ImportGroupView> Groups,
-    IReadOnlyList<ImportItemView> Duplicates, IReadOnlyList<ImportItemView> Unreadable, bool InPlace, int Stayed);
+    IReadOnlyList<ImportItemView> Duplicates, IReadOnlyList<ImportItemView> Unreadable, bool InPlace, int Stayed, long? SourceStorageId = null);
 
 public sealed record ImportRow(Guid Token, ImportSource Source, string? SourceName, ImportState State, int TotalCount, int ImportedCount, int SkippedCount, int FailedCount, DateTime CreateDate,
     DateTime? FinishedDate);
@@ -27,7 +27,16 @@ public sealed record ImportGroupDecision(long Id, string? Name, bool Include, lo
 public sealed record ImportFile(string FileName, string MimeType, long Size, DateTime Modified, Storage? Storage, string? Path, string? LocalFile);
 
 /// <summary>An album that exists and might be the right one for a group (the select on the review page).</summary>
-public sealed record AlbumChoice(long Id, string Name, long StorageId, DateTime? StartDate);
+public sealed record AlbumChoice(long Id, string Name, long StorageId, DateTime? StartDate, string Path = "");
+
+/// <summary>What a person may import from (every storage they may read; <paramref name="CanMove"/>: they may move files out of it) and into (the libraries they may change).</summary>
+public sealed record ImportSources(IReadOnlyList<(StorageGrant Storage, bool CanMove)> Sources, IReadOnlyList<StorageGrant> Targets);
+
+/// <summary>A folder below a folder of a storage (the pickers of the import), with its path relative to the storage.</summary>
+public sealed record StorageFolder(string Name, string Path);
+
+/// <summary>The folders of a folder of a storage and how many photos and videos lie in it.</summary>
+public sealed record StorageFolderList(string Path, IReadOnlyList<StorageFolder> Folders, int Files);
 
 /// <summary>
 /// The smart import. The person brings files (uploads them, or names a folder of a storage: the inbox the phone syncs to, a card), MatPhoto reads every file (date,
@@ -65,17 +74,20 @@ public static class ImportService
         var found = await StorageAccess.FindAsync(db, userId, storageId, move ? AccessRole.Editor : AccessRole.Viewer, ct);
         if (found is null)
         {
-            return Outcome<Guid>.Fail(Text.T(move ? "Import.Error.SourceMove" : "Import.Error.Source"));
+            // a storage the person may read but not change: they may copy out of it, not move
+            return move && await StorageAccess.FindAsync(db, userId, storageId, AccessRole.Viewer, ct) is not null
+                ? Outcome<Guid>.Fail(Text.T("Import.Error.SourceMove"), "move")
+                : Outcome<Guid>.Fail(Text.T("Import.Error.Source"), "storage");
         }
 
         string folder;
         try
         {
-            folder = PathGuard.Normalize(path ?? string.Empty);
+            folder = PathGuard.Check(path ?? string.Empty);
         }
         catch (StorageException)
         {
-            return Outcome<Guid>.Fail(Text.T("Import.Error.Folder"));
+            return Outcome<Guid>.Fail(Text.T("Import.Error.Folder"), "path");
         }
 
         // a library sorted in place: the albums go to its top, not into the import folder of the settings
@@ -197,7 +209,7 @@ public static class ImportService
             groups.Select(g => new ImportGroupView(g.Id, g.Position, g.Name, g.StartDate, g.EndDate, g.Place, g.Reason, g.Include, g.ExistingAlbumId, byGroup[g.Id].Select(View).ToList())).ToList(),
             items.Where(i => i.DuplicateOfMediaId != null || i.DuplicateOfItemId != null).Select(View).ToList(),
             items.Where(i => i.ImportGroupId == null && i.DuplicateOfMediaId == null && i.DuplicateOfItemId == null && i.State is ImportItemState.Failed).Select(View).ToList(),
-            inPlace, inPlace ? items.Count(i => i.State == ImportItemState.Imported && i.TargetPath == i.SourcePath) : 0);
+            inPlace, inPlace ? items.Count(i => i.State == ImportItemState.Imported && i.TargetPath == i.SourcePath) : 0, s.SourceStorageId);
     }
 
     /// <summary>
@@ -268,8 +280,55 @@ public static class ImportService
         var to = dates.Count == 0 ? DateTime.MaxValue : dates.Max().AddDays(8);
         var near = await db.Albums.AsNoTracking().Where(a => writable.Contains(a.StorageId) && a.Path != string.Empty
                 && ((a.StartDate != null && a.StartDate >= from && a.StartDate < to) || view.Groups.Select(g => g.ExistingAlbumId).Contains(a.Id)))
-            .OrderBy(a => a.StartDate).Take(200).Select(a => new AlbumChoice(a.Id, a.Name, a.StorageId, a.StartDate)).ToListAsync(ct);
+            .OrderBy(a => a.StartDate).Take(200).Select(a => new AlbumChoice(a.Id, a.Name, a.StorageId, a.StartDate, a.Path)).ToListAsync(ct);
         return near;
+    }
+
+    /// <summary>
+    /// What the start of an import offers the person: every storage they may read as a source (moving out of it needs the role Editor on a storage that is not
+    /// read-only) and the libraries they may import into (<see cref="AlbumService.TargetsAsync"/>; none: they may not import at all).
+    /// </summary>
+    public static async Task<ImportSources> SourcesAsync(AppDbContext db, long userId, CancellationToken ct = default)
+    {
+        var grants = await StorageAccess.ListForPersonAsync(db, userId, ct);
+        return new ImportSources(grants.Select(g => (g, g.Role >= AccessRole.Editor && !g.IsReadOnly)).ToList(), await AlbumService.TargetsAsync(db, userId, ct));
+    }
+
+    /// <summary>
+    /// The folders in a folder of a storage the person may read (the pickers of the import: its source and its target), by their names, without those a scan
+    /// skips, and how many photos and videos lie in it. Not found when they may not read the storage; a path that is no folder of a storage is invalid, an error
+    /// of the storage failed with its words (both on the field <c>path</c>).
+    /// </summary>
+    public static async Task<LibraryChange<StorageFolderList>> FoldersAsync(AppDbContext db, StorageConnections connections, long userId, long storageId, string? path,
+        CancellationToken ct = default)
+    {
+        var found = await StorageAccess.FindAsync(db, userId, storageId, ct: ct);
+        if (found is null)
+        {
+            return LibraryChange<StorageFolderList>.Fail(ChangeStatus.NotFound);
+        }
+
+        string folder;
+        try
+        {
+            folder = PathGuard.Check(path ?? string.Empty);
+        }
+        catch (StorageException)
+        {
+            return LibraryChange<StorageFolderList>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.Folder"), "path");
+        }
+
+        try
+        {
+            var entries = await connections.Create(found.Value.Storage).ListAsync(folder, ct);
+            var folders = entries.Where(e => e.IsFolder && MediaFormats.IsScanned(e.Name)).OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
+                .Select(e => new StorageFolder(e.Name, e.Path)).ToList();
+            return LibraryChange<StorageFolderList>.Success(new StorageFolderList(folder, folders, entries.Count(e => !e.IsFolder && MediaFormats.IsMedia(e.Name))));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return LibraryChange<StorageFolderList>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex), "path");
+        }
     }
 
     /// <summary>Saves the decisions of the review page; with <paramref name="start"/> the import runs (in the background). Answers the errors in words.</summary>
@@ -287,7 +346,7 @@ public static class ImportService
         string folder = string.Empty;
         try
         {
-            folder = PathGuard.Normalize(decision.TargetFolder ?? string.Empty);
+            folder = PathGuard.Check(decision.TargetFolder ?? string.Empty);
         }
         catch (StorageException)
         {

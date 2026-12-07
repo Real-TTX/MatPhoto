@@ -133,7 +133,51 @@ public sealed class AppApiTests : IAsyncLifetime
 
         /// <summary>SHA-256 of the file as MatPhoto's indexer makes it (64 lowercase hex; empty when unknown, an older MatPhoto sends none).</summary>
         public string ContentHash { get; init; } = "";
+
+        /// <summary>The heart of the account (MatMobile's PhotoAPI.swift: <c>favorite: Bool?</c>; ThixPhoto reads none, an older MatPhoto sends none).</summary>
+        public bool? Favorite { get; init; }
     }
+
+    // ---- the shapes of MatMobile (Apps/MatPhoto/Shared/PhotoAPI.swift): people, the import, Explore ---------------------------------------------
+
+    private sealed record PersonDto(string Id, string? Name, int PhotoCount, string? CoverFaceId, bool Hidden);
+
+    private sealed record MediaRefDto(string Library, string Id);
+
+    private sealed record PhotoFaceDto(string FaceId, string? PersonId, string? Name, double X, double Y, double Width, double Height);
+
+    private sealed record ImportSourceDto(string Id, string Name, bool CanMove);
+
+    private sealed record ImportTargetDto(string Id, string Name);
+
+    private sealed record ImportSourcesDto(IReadOnlyList<ImportSourceDto> Sources, IReadOnlyList<ImportTargetDto> Targets);
+
+    private sealed record FolderDto(string Name, string Path);
+
+    private sealed record ImportTokenDto(string Token);
+
+    private sealed record ImportFromDto(string? Storage, string? Name, string? Path, bool Move);
+
+    private sealed record ImportIntoDto(string? Library, string Folder);
+
+    private sealed record AlbumRefDto(string Id, string Library, string Path);
+
+    private sealed record ImportItemDto(string Id, string FileName, string Kind, DateTime? TakenDate, string? City, bool Duplicate, string State, string? Error);
+
+    private sealed record ImportGroupDto(string Id, int Position, string Name, DateTime? StartDate, DateTime? EndDate, string? Place, string Reason, string ReasonText, bool Include,
+        AlbumRefDto? ExistingAlbum, int ItemCount, IReadOnlyList<ImportItemDto> Items);
+
+    private sealed record AlbumChoiceDto(string Id, string Library, string Path, string Name, DateTime? StartDate);
+
+    private sealed record ImportDto(string Token, string State, ImportFromDto Source, int Total, int Done, int Imported, int Skipped, int Failed, string? Message, ImportIntoDto Target,
+        IReadOnlyList<ImportGroupDto> Groups, IReadOnlyList<AlbumChoiceDto> AlbumChoices, IReadOnlyList<ImportItemDto>? Duplicates = null);
+
+    private sealed record ImportRowDto(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate);
+
+    private sealed record ExploreCardDto(string Scope, string Title, string? Subtitle, int Count, string Icon, MediaRefDto? Cover);
+
+    private sealed record ExploreDto(IReadOnlyList<ExploreCardDto> Places, IReadOnlyList<ExploreCardDto> Countries, IReadOnlyList<ExploreCardDto> Types,
+        IReadOnlyList<ExploreCardDto> Cameras, IReadOnlyList<ExploreCardDto> Years, IReadOnlyList<PersonDto> People);
 
     private sealed record MediaPage(IReadOnlyList<MediaDto> Items, string? Next, long Revision);
 
@@ -2038,5 +2082,423 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal(["Urlaub|See"], await WithDbAsync(db => LibraryService.KeywordsAsync(db, _anna.Id, "url")));
         var none = await WithDbAsync(db => LibraryService.BucketsAsync(db, _anna.Id, MediaScope.All, default, new MarkFilter { Flag = PhotoFlag.Pick }));
         Assert.Empty(none!);
+    }
+
+    // ---- MatMobile: favourites, people, the import, Explore -------------------------------------------------------------------------------
+
+    /// <summary>A second library only Anna sees, with one photo of 2026 (scanned).</summary>
+    private async Task<(Storage Storage, long Photo)> PrivateLibraryAsync()
+    {
+        var folder = Path.Combine(_root, "privat");
+        Picture(Path.Combine(folder, "2026", "SECRET.JPG"), "#e0e0e0-#101010", new DateTime(2026, 1, 1, 9, 0, 0));
+        var storage = new Storage { Name = "Privat", Kind = StorageKind.Local, RootPath = folder, ForEveryone = false, IsLibrary = true };
+        await WithDbAsync(async db =>
+        {
+            db.Storages.Add(storage);
+            await db.SaveChangesAsync();
+            db.StorageAccess.Add(new StorageAccessEntry { StorageId = storage.Id, UserId = _anna.Id, Role = AccessRole.Editor });
+            return await db.SaveChangesAsync();
+        });
+        Assert.Equal("done", (await _factory!.Services.GetRequiredService<LibraryScanner>().ScanAsync(storage.Id, CancellationToken.None)).Phase);
+        return (storage, await WithDbAsync(db => db.Media.Where(m => m.StorageId == storage.Id).Select(m => m.Id).SingleAsync()));
+    }
+
+    private async Task<Dictionary<string, long>> PhotoIdsAsync() =>
+        await WithDbAsync(db => db.Media.Where(m => m.StorageId == _storage.Id).ToDictionaryAsync(m => m.FileName, m => m.Id));
+
+    private void Faces(bool on) => _factory!.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting { FacesEnabled = on });
+
+    [DbFact]
+    public async Task A_favorite_is_the_accounts_comes_with_every_photo_and_through_the_change_feed()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        using var viewer = Client(await SignInAsync(_ben));
+        var photo = await MediaAsync(api, "IMG_2041.JPG");
+        var harz = await MediaAsync(api, "P1050101.JPG");
+        Assert.False(photo.Favorite);
+        var since = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+        var url = $"libraries/{Library}/media/{photo.Id}/favorite";
+
+        // set: the answer, the page, one photo and the change feed say it; the version is the same for every account
+        var set = await ReadAsync<MediaDto>(await api.PutAsync(url, JsonBody("""{"favorite":true}""")));
+        Assert.True(set.Favorite);
+        Assert.Equal(photo.Version, set.Version);
+        Assert.True((await MediaAsync(api, "IMG_2041.JPG")).Favorite);
+        Assert.False((await MediaAsync(api, "IMG_2047.JPG")).Favorite);
+        Assert.True((await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"))).Favorite);
+        var changes = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={since}"));
+        Assert.True(Assert.Single(changes.Items, m => m.Id == photo.Id).Favorite);
+        Assert.Single(changes.Items);
+        Assert.True(changes.Revision > since);
+        Assert.Equal(1, (await WithDbAsync(db => LibraryService.BucketsAsync(db, _anna.Id, new MediaScope("favorites"))))!.Sum(b => b.Count));
+
+        // the heart is the account's: Ben gets the photo in his feed without one, and a Viewer may set his own
+        Assert.False(Assert.Single((await ReadAsync<Changes>(await viewer.GetAsync($"libraries/{Library}/changes?since={since}"))).Items).Favorite);
+        Assert.False((await MediaAsync(viewer, "IMG_2041.JPG")).Favorite);
+        Assert.True((await ReadAsync<MediaDto>(await viewer.PutAsync(url, JsonBody("""{"Favorite":true}""")))).Favorite);
+        Assert.True(await WithDbAsync(db => db.Favorites.AnyAsync(f => f.UserId == _ben.Id && f.MediaId == long.Parse(photo.Id))));
+
+        // taken away: through the feed again; the web's heart too
+        since = changes.Revision;
+        Assert.False((await ReadAsync<MediaDto>(await api.PutAsync(url, JsonBody("""{"favorite":false}""")))).Favorite);
+        changes = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={since}"));
+        Assert.False(Assert.Single(changes.Items).Favorite);
+        since = changes.Revision;
+        await WithDbAsync(db => LibraryService.SetFavoriteAsync(db, _anna.Id, [long.Parse(harz.Id)], true));
+        changes = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={since}"));
+        var hearted = Assert.Single(changes.Items);
+        Assert.Equal((harz.Id, true), (hearted.Id, hearted.Favorite == true));
+        Assert.Equal(harz.Version, hearted.Version);
+
+        // a body that says no flag: 400 on the field; a photo nobody of the account sees: 404
+        foreach (var body in new[] { """{"favorite":"ja"}""", "{}", "[true]", "true", "kein JSON", """{"favorite":true,"FAVORITE":false}""" })
+        {
+            Assert.Equal("favorite", (await ErrorAsync(await api.PutAsync(url, JsonBody(body)), HttpStatusCode.BadRequest)).Field);
+        }
+
+        await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/999999/favorite", JsonBody("""{"favorite":true}""")), HttpStatusCode.NotFound);
+        using var carl = Client(await SignInAsync(_carl));
+        await ErrorAsync(await carl.PutAsync(url, JsonBody("""{"favorite":true}""")), HttpStatusCode.NotFound);
+        var (privat, secret) = await PrivateLibraryAsync();
+        await ErrorAsync(await api.PutAsync($"libraries/{Library}/media/{secret}/favorite", JsonBody("""{"favorite":true}""")), HttpStatusCode.NotFound);
+        Assert.True((await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{privat.Id}/media/{secret}/favorite", JsonBody("""{"favorite":true}""")))).Favorite);
+
+        // a photo with a heart goes into the trash and comes back with it (the answer of the restore says it)
+        since = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+        await ReadAsync<JsonElement>(await api.PostAsJsonAsync($"libraries/{Library}/media/trash", new { ids = new[] { harz.Id } }, Json));
+        Assert.Equal([harz.Id], (await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={since}"))).Deleted);
+        var trashed = Assert.Single(await ReadAsync<List<TrashDto>>(await api.GetAsync($"libraries/{Library}/trash")));
+        var restored = Assert.Single(await ReadAsync<List<MediaDto>>(await api.PostAsJsonAsync($"libraries/{Library}/trash/restore", new { ids = new[] { trashed.Id } }, Json)));
+        Assert.Equal((harz.Id, true), (restored.Id, restored.Favorite == true));
+    }
+
+    [DbFact]
+    public async Task People_are_listed_shown_named_and_their_faces_named_as_in_the_web()
+    {
+        var (privat, secret) = await PrivateLibraryAsync();
+        var photos = await PhotoIdsAsync();
+        long s1 = photos["IMG_2041.JPG"], s2 = photos["IMG_2047.JPG"], harz = photos["P1050101.JPG"];
+        var (lena, someone, poster, geheim, lenaFace, lenaSecret, nobody) = await WithDbAsync(async db =>
+        {
+            var people = new[] { new Person { Name = "Lena" }, new Person(), new Person { Name = "Plakat", IsHidden = true }, new Person { Name = "Geheim" } };
+            db.People.AddRange(people);
+            await db.SaveChangesAsync();
+            Face Add(long media, Person? person, float x)
+            {
+                var face = new Face { MediaId = media, PersonId = person?.Id, X = x, Y = 0.1f, Width = 0.2f, Height = 0.25f, Score = 0.9f, Embedding = new float[128], Clustered = true };
+                db.Faces.Add(face);
+                return face;
+            }
+
+            var first = Add(s1, people[0], 0.1f);
+            Add(s2, people[0], 0.1f);
+            Add(harz, people[0], 0.1f);
+            var hidden = Add(secret, people[0], 0.1f);
+            Add(s1, people[1], 0.4f);
+            Add(harz, people[1], 0.4f);
+            Add(s2, people[2], 0.6f);
+            var stranger = Add(s1, null, 0.7f);
+            Add(secret, people[3], 0.5f);
+            await db.SaveChangesAsync();
+            people[0].CoverFaceId = first.Id;
+            await db.SaveChangesAsync();
+            return (people[0].Id, people[1].Id, people[2].Id, people[3].Id, first.Id, hidden.Id, stranger.Id);
+        });
+
+        using var api = Client(await SignInAsync(_anna));
+        using var viewer = Client(await SignInAsync(_ben));
+        using var carl = Client(await SignInAsync(_carl));
+
+        // switched off: nobody
+        Faces(false);
+        Assert.Empty(await ReadAsync<List<PersonDto>>(await api.GetAsync("people")));
+        Faces(true);
+
+        // the list: named first, then the most photos; a person only on the photos the account sees; the hidden ones only when asked for
+        var list = await ReadAsync<List<PersonDto>>(await api.GetAsync("people"));
+        Assert.Equal([("Lena", 4), ("Geheim", 1), ((string?)null, 2)], list.Select(p => (p.Name, p.PhotoCount)));
+        Assert.Equal(new PersonDto(lena.ToString(), "Lena", 4, lenaFace.ToString(), false), list[0]);
+        Assert.All(list, p => Assert.False(p.Hidden));
+        var all = await ReadAsync<List<PersonDto>>(await api.GetAsync("people?hidden=true"));
+        Assert.Equal(4, all.Count);
+        Assert.True(Assert.Single(all, p => p.Id == poster.ToString()).Hidden);
+        Assert.Equal([("Lena", 3), ((string?)null, 2)], (await ReadAsync<List<PersonDto>>(await viewer.GetAsync("people"))).Select(p => (p.Name, p.PhotoCount)));
+        Assert.Empty(await ReadAsync<List<PersonDto>>(await carl.GetAsync("people")));
+
+        // one person and its photos, newest first, with their libraries
+        Assert.Equal(4, (await ReadAsync<PersonDto>(await api.GetAsync($"people/{lena}"))).PhotoCount);
+        Assert.Equal(3, (await ReadAsync<PersonDto>(await viewer.GetAsync($"people/{lena}"))).PhotoCount);
+        Assert.Equal([new MediaRefDto(privat.Id.ToString(), secret.ToString()), new MediaRefDto(Library, harz.ToString()), new MediaRefDto(Library, s2.ToString()),
+            new MediaRefDto(Library, s1.ToString())], await ReadAsync<List<MediaRefDto>>(await api.GetAsync($"people/{lena}/media")));
+        Assert.Equal([harz.ToString(), s2.ToString(), s1.ToString()], (await ReadAsync<List<MediaRefDto>>(await viewer.GetAsync($"people/{lena}/media"))).Select(m => m.Id));
+        await ErrorAsync(await carl.GetAsync($"people/{lena}"), HttpStatusCode.NotFound);
+        await ErrorAsync(await carl.GetAsync($"people/{lena}/media"), HttpStatusCode.NotFound);
+        await ErrorAsync(await viewer.GetAsync($"people/{geheim}"), HttpStatusCode.NotFound);
+        await ErrorAsync(await api.GetAsync("people/abc"), HttpStatusCode.NotFound);
+
+        // the picture of a face: the web's crop; 404 for a face on a photo the account may not see
+        var picture = await api.GetAsync($"faces/{lenaFace}/picture");
+        Assert.Equal(HttpStatusCode.OK, picture.StatusCode);
+        Assert.Equal("image/jpeg", picture.Content.Headers.ContentType?.MediaType);
+        using (var crop = new MagickImage(await picture.Content.ReadAsByteArrayAsync()))
+        {
+            Assert.Equal((192u, 192u), (crop.Width, crop.Height));
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await viewer.GetAsync($"faces/{lenaFace}/picture")).StatusCode);
+        await ErrorAsync(await viewer.GetAsync($"faces/{lenaSecret}/picture"), HttpStatusCode.NotFound);
+        await ErrorAsync(await carl.GetAsync($"faces/{lenaFace}/picture"), HttpStatusCode.NotFound);
+
+        // the faces on a photo as the viewer's info shows them: the people once (not the hidden ones), the faces of nobody, left to right
+        var onSummer = await ReadAsync<List<PhotoFaceDto>>(await api.GetAsync($"libraries/{Library}/media/{s1}/people"));
+        Assert.Equal([lena.ToString(), someone.ToString(), null], onSummer.Select(f => f.PersonId));
+        Assert.Equal(new PhotoFaceDto(lenaFace.ToString(), lena.ToString(), "Lena", 0.1, 0.1, 0.2, 0.25), onSummer[0]);
+        Assert.Equal(nobody.ToString(), onSummer[2].FaceId);
+        Assert.Equal(["Lena"], (await ReadAsync<List<PhotoFaceDto>>(await viewer.GetAsync($"libraries/{Library}/media/{s2}/people"))).Select(f => f.Name));
+        Assert.Equal(["Lena", "Geheim"], (await ReadAsync<List<PhotoFaceDto>>(await api.GetAsync($"libraries/{privat.Id}/media/{secret}/people"))).Select(f => f.Name));
+        await ErrorAsync(await api.GetAsync($"libraries/{Library}/media/{secret}/people"), HttpStatusCode.NotFound);
+        await ErrorAsync(await carl.GetAsync($"libraries/{Library}/media/{s1}/people"), HttpStatusCode.NotFound);
+
+        // a name and hidden or not: a Viewer may, as in the web; a name left out stays
+        var max = await ReadAsync<PersonDto>(await viewer.PutAsJsonAsync($"people/{someone}", new { name = "  Max " }, Json));
+        Assert.Equal(new PersonDto(someone.ToString(), "Max", 2, max.CoverFaceId, false), max);
+        var hiddenMax = await ReadAsync<PersonDto>(await viewer.PutAsJsonAsync($"people/{someone}", new { hidden = true }, Json));
+        Assert.Equal((true, "Max"), (hiddenMax.Hidden, hiddenMax.Name));
+        Assert.Equal(["Lena"], (await ReadAsync<List<PersonDto>>(await viewer.GetAsync("people"))).Select(p => p.Name));
+        Assert.Contains((await ReadAsync<List<PersonDto>>(await viewer.GetAsync("people?hidden=true"))), p => p.Name == "Max" && p.Hidden);
+
+        // the refusals: the name of a person the account may not change (nothing changes), too long, of the wrong kind; nobody of the account's: 404
+        var denied = await ErrorAsync(await viewer.PutAsJsonAsync($"people/{lena}", new { name = "Geheim", hidden = true }, Json), HttpStatusCode.Forbidden);
+        Assert.Equal("name", denied.Field);
+        Assert.Equal(new PersonDto(lena.ToString(), "Lena", 3, lenaFace.ToString(), false), await ReadAsync<PersonDto>(await viewer.GetAsync($"people/{lena}")));
+        Assert.Equal("name", (await ErrorAsync(await viewer.PutAsJsonAsync($"people/{someone}", new { name = new string('x', 201) }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("name", (await ErrorAsync(await viewer.PutAsync($"people/{someone}", JsonBody("""{"name":5}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("hidden", (await ErrorAsync(await viewer.PutAsync($"people/{someone}", JsonBody("""{"hidden":"ja"}""")), HttpStatusCode.BadRequest)).Field);
+        await ErrorAsync(await carl.PutAsJsonAsync($"people/{lena}", new { name = "Carla" }, Json), HttpStatusCode.NotFound);
+        await ErrorAsync(await api.PutAsJsonAsync("people/999999", new { name = "Niemand" }, Json), HttpStatusCode.NotFound);
+
+        // a name another person has joins the two: the answer is the person that remains
+        var joined = await ReadAsync<PersonDto>(await api.PutAsJsonAsync($"people/{someone}", new { name = "lena" }, Json));
+        Assert.Equal((lena.ToString(), "Lena", 4, false), (joined.Id, joined.Name, joined.PhotoCount, joined.Hidden));
+        await ErrorAsync(await api.GetAsync($"people/{someone}"), HttpStatusCode.NotFound);
+
+        // a face named on its photo (a name nobody has makes a person): the faces of the photo come back; "nobody to name" takes a face away
+        var named = await ReadAsync<List<PhotoFaceDto>>(await viewer.PutAsJsonAsync($"faces/{nobody}/person", new { name = "Oma Erna" }, Json));
+        var erna = Assert.Single(named, f => f.FaceId == nobody.ToString());
+        Assert.Equal("Oma Erna", erna.Name);
+        Assert.NotNull(erna.PersonId);
+        Assert.Equal("Oma Erna", (await ReadAsync<PersonDto>(await viewer.GetAsync($"people/{erna.PersonId}"))).Name);
+        Assert.Equal("name", (await ErrorAsync(await viewer.PutAsJsonAsync($"faces/{nobody}/person", new { name = "  " }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("name", (await ErrorAsync(await viewer.PutAsJsonAsync($"faces/{nobody}/person", new { name = new string('x', 201) }, Json), HttpStatusCode.BadRequest)).Field);
+        await ErrorAsync(await viewer.PutAsJsonAsync($"faces/{lenaSecret}/person", new { name = "Ben" }, Json), HttpStatusCode.NotFound);
+        await ErrorAsync(await carl.PutAsJsonAsync($"faces/{nobody}/person", new { name = "Carl" }, Json), HttpStatusCode.NotFound);
+        await ErrorAsync(await carl.PostAsync($"faces/{nobody}/ignore", null), HttpStatusCode.NotFound);
+        Assert.Equal(HttpStatusCode.OK, (await viewer.PostAsync($"faces/{nobody}/ignore", null)).StatusCode);
+        Assert.DoesNotContain(await ReadAsync<List<PhotoFaceDto>>(await viewer.GetAsync($"libraries/{Library}/media/{s1}/people")), f => f.FaceId == nobody.ToString());
+        await ErrorAsync(await viewer.GetAsync($"people/{erna.PersonId}"), HttpStatusCode.NotFound);
+    }
+
+    [DbFact]
+    public async Task A_folder_of_a_storage_is_imported_through_its_review_as_in_the_web()
+    {
+        // the inbox a phone syncs to: a photo near the summer album, one of Christmas in a folder, and a copy of a photo of the library
+        var inbox = Path.Combine(_root, "inbox");
+        Picture(Path.Combine(inbox, "Eingang", "IMG_A.JPG"), "#e08020-#2080e0", new DateTime(2024, 7, 15, 12, 0, 0));
+        Picture(Path.Combine(inbox, "Eingang", "2026", "IMG_B.JPG"), "#80e020-#e02080", new DateTime(2026, 12, 24, 18, 0, 0));
+        File.Copy(Path.Combine(Photos, Summer, "IMG_2041.JPG"), Path.Combine(inbox, "Eingang", "Kopie.JPG"));
+        var source = new Storage { Name = "NAS Eingang", Kind = StorageKind.Local, RootPath = inbox, ForEveryone = false, IsLibrary = false };
+        await WithDbAsync(async db =>
+        {
+            db.Storages.Add(source);
+            await db.SaveChangesAsync();
+            db.StorageAccess.Add(new StorageAccessEntry { StorageId = source.Id, UserId = _anna.Id, Role = AccessRole.Editor });
+            db.StorageAccess.Add(new StorageAccessEntry { StorageId = source.Id, UserId = _ben.Id, Role = AccessRole.Viewer });
+            return await db.SaveChangesAsync();
+        });
+        _factory!.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        var worker = _factory.Services.GetRequiredService<ImportWorker>();
+        using var api = Client(await SignInAsync(_anna));
+        using var viewer = Client(await SignInAsync(_ben));
+        using var carl = Client(await SignInAsync(_carl));
+        var inboxId = source.Id.ToString();
+
+        // what the page offers; somebody who may change no library may not import at all
+        var choices = await ReadAsync<ImportSourcesDto>(await api.GetAsync("import/sources"));
+        Assert.Contains(new ImportSourceDto(inboxId, "NAS Eingang", true), choices.Sources);
+        Assert.Contains(new ImportSourceDto(Library, "Familie", true), choices.Sources);
+        Assert.Equal([new ImportTargetDto(Library, "Familie")], choices.Targets);
+        Assert.Null((await ErrorAsync(await viewer.GetAsync("import/sources"), HttpStatusCode.Forbidden)).Field);
+        await ErrorAsync(await carl.GetAsync("import/sources"), HttpStatusCode.Forbidden);
+
+        // the folders to pick the source folder from
+        Assert.Equal([new FolderDto("Eingang", "Eingang")], await ReadAsync<List<FolderDto>>(await api.GetAsync($"import/sources/{inboxId}/folders")));
+        Assert.Equal([new FolderDto("2026", "Eingang/2026")], await ReadAsync<List<FolderDto>>(await api.GetAsync($"import/sources/{inboxId}/folders?path=Eingang")));
+        Assert.Equal("path", (await ErrorAsync(await api.GetAsync($"import/sources/{inboxId}/folders?path=../x"), HttpStatusCode.BadRequest)).Field);
+        await ErrorAsync(await carl.GetAsync($"import/sources/{inboxId}/folders"), HttpStatusCode.NotFound);
+
+        // the start: the refusals of the page on their fields
+        Assert.Equal("storage", (await ErrorAsync(await api.PostAsJsonAsync("import", new { storage = "abc", path = "Eingang" }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("storage", (await ErrorAsync(await api.PostAsJsonAsync("import", new { storage = "999999", path = "Eingang" }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("path", (await ErrorAsync(await api.PostAsJsonAsync("import", new { storage = inboxId, path = "../x" }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("storage", (await ErrorAsync(await api.PostAsync("import", JsonBody("""{"storage":3}""")), HttpStatusCode.BadRequest)).Field);
+        await ErrorAsync(await viewer.PostAsJsonAsync("import", new { storage = inboxId, path = "Eingang" }, Json), HttpStatusCode.Forbidden);
+        var token = (await ReadAsync<ImportTokenDto>(await api.PostAsJsonAsync("import", new { storage = inboxId, path = "Eingang", move = true }, Json))).Token;
+        Assert.Equal("analyzing", (await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).State);
+
+        // the analysis (the worker: the host of these tests runs no background service) and the review
+        var session = await WithDbAsync(db => db.ImportSessions.Where(s => s.Token == Guid.Parse(token)).Select(s => s.Id).SingleAsync());
+        await worker.RunAsync(session, CancellationToken.None);
+        var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Equal(("review", 3, 1, 0), (review.State, review.Total, review.Skipped, review.Failed));
+        Assert.Equal(new ImportFromDto(inboxId, "NAS Eingang", "Eingang", true), review.Source);
+        Assert.Null(review.Target.Library);
+        Assert.Equal(2, review.Groups.Count);
+        var summer = review.Groups[0];
+        var christmas = review.Groups[1];
+        Assert.Equal((1, 2), (summer.Position, christmas.Position));
+        var a = Assert.Single(summer.Items);
+        Assert.Equal(("IMG_A.JPG", "photo", new DateTime(2024, 7, 15, 12, 0, 0), false, "ready"), (a.FileName, a.Kind, a.TakenDate!.Value, a.Duplicate, a.State));
+        Assert.Equal(1, summer.ItemCount);
+        Assert.Equal("IMG_B.JPG", Assert.Single(christmas.Items).FileName);
+        Assert.Equal(("time", "Zeitlich nah"), (summer.Reason, summer.ReasonText));
+        Assert.Equal(new DateTime(2024, 7, 15, 12, 0, 0), summer.StartDate);
+        Assert.Null(summer.ExistingAlbum);
+        var duplicate = Assert.Single(review.Duplicates!);
+        Assert.Equal(("Kopie.JPG", true), (duplicate.FileName, duplicate.Duplicate));
+        var album = Assert.Single(review.AlbumChoices, c => c.Path == Summer);
+        Assert.Equal((Library, "2024.07.14 Sommer am See", new DateTime(2024, 7, 14)), (album.Library, album.Name, album.StartDate?.Date ?? default));
+
+        // the thumbnail of a file of the review; another account sees nothing of the import
+        var thumb = await api.GetAsync($"import/{token}/items/{a.Id}/thumb");
+        Assert.Equal(HttpStatusCode.OK, thumb.StatusCode);
+        Assert.Equal("image/jpeg", thumb.Content.Headers.ContentType?.MediaType);
+        await ErrorAsync(await api.GetAsync($"import/{token}/items/999999/thumb"), HttpStatusCode.NotFound);
+        await ErrorAsync(await viewer.GetAsync($"import/{token}/items/{a.Id}/thumb"), HttpStatusCode.NotFound);
+        await ErrorAsync(await viewer.GetAsync($"import/{token}"), HttpStatusCode.NotFound);
+        await ErrorAsync(await carl.GetAsync($"import/{token}"), HttpStatusCode.NotFound);
+        await ErrorAsync(await api.GetAsync("import/kein-token"), HttpStatusCode.NotFound);
+
+        // the decisions: the refusals of the review page on their fields (a group: "group:<id>")
+        var decide = $"import/{token}/decide";
+        Assert.Equal($"group:{christmas.Id}", (await ErrorAsync(await api.PostAsJsonAsync(decide, new { groups = new[] { new { id = christmas.Id, name = " ", include = true } } }, Json),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.Equal($"group:{summer.Id}", (await ErrorAsync(await api.PostAsJsonAsync(decide,
+            new { target = new { library = Library }, groups = new[] { new { id = summer.Id, include = true, existingAlbum = "999999" } } }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("target.library", (await ErrorAsync(await api.PostAsJsonAsync(decide, new { target = new { library = "abc" } }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("target.library", (await ErrorAsync(await api.PostAsJsonAsync(decide, new { target = new { library = inboxId } }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("target.folder", (await ErrorAsync(await api.PostAsJsonAsync(decide, new { target = new { library = Library, folder = "../x" } }, Json),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("groups", (await ErrorAsync(await api.PostAsJsonAsync(decide, new
+        {
+            target = new { library = Library, folder = "" },
+            groups = new[] { new { id = summer.Id, include = false }, new { id = christmas.Id, include = false } },
+            start = true,
+        }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("groups", (await ErrorAsync(await api.PostAsJsonAsync(decide, new { groups = new[] { new { id = "x" } } }, Json), HttpStatusCode.BadRequest)).Field);
+        await ErrorAsync(await viewer.PostAsJsonAsync(decide, new { start = true }, Json), HttpStatusCode.NotFound);
+
+        // saved for later (no start), then started: the summer photo into the summer album, Christmas into a new album at the top of the library
+        var saved = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(decide, new
+        {
+            target = new { library = Library, folder = "" },
+            groups = new object[]
+            {
+                new { id = summer.Id, name = summer.Name, include = true, existingAlbum = album.Id },
+                new { id = christmas.Id, name = "2026.12.24 Weihnachten", include = true, existingAlbum = (string?)null },
+            },
+            start = false,
+        }, Json));
+        Assert.Equal(("review", Library, ""), (saved.State, saved.Target.Library, saved.Target.Folder));
+        Assert.Equal(new AlbumRefDto(album.Id, Library, Summer), saved.Groups[0].ExistingAlbum);
+        Assert.Equal(("2026.12.24 Weihnachten", true), (saved.Groups[1].Name, saved.Groups[1].Include));
+        var started = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(decide, new { start = true }, Json));
+        Assert.Equal("importing", started.State);
+        Assert.Equal(new AlbumRefDto(album.Id, Library, Summer), started.Groups[0].ExistingAlbum);
+        await ErrorAsync(await api.PostAsJsonAsync(decide, new { start = true }, Json), HttpStatusCode.Conflict);
+        await ErrorAsync(await api.PostAsync($"import/{token}/cancel", null), HttpStatusCode.Conflict);
+
+        // the run: the files moved into their albums, the copy of a photo of the library stays in the inbox
+        await worker.RunAsync(session, CancellationToken.None);
+        var done = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Equal(("done", 2, 1, 0), (done.State, done.Imported, done.Skipped, done.Failed));
+        Assert.All(done.Groups.SelectMany(g => g.Items), i => Assert.Equal("imported", i.State));
+        Assert.Empty(done.AlbumChoices);
+        Assert.True(File.Exists(Path.Combine(Photos, Summer, "IMG_A.JPG")));
+        Assert.True(File.Exists(Path.Combine(Photos, "2026.12.24 Weihnachten", "IMG_B.JPG")));
+        Assert.False(File.Exists(Path.Combine(inbox, "Eingang", "IMG_A.JPG")));
+        Assert.True(File.Exists(Path.Combine(inbox, "Eingang", "Kopie.JPG")));
+
+        // a second import, copied, cancelled in its review; the history newest first
+        var copy = (await ReadAsync<ImportTokenDto>(await api.PostAsJsonAsync("import", new { storage = inboxId, path = "" }, Json))).Token;
+        await worker.RunAsync(await WithDbAsync(db => db.ImportSessions.Where(s => s.Token == Guid.Parse(copy)).Select(s => s.Id).SingleAsync()), CancellationToken.None);
+        Assert.False((await ReadAsync<ImportDto>(await api.GetAsync($"import/{copy}"))).Source.Move);
+        await ErrorAsync(await viewer.PostAsync($"import/{copy}/cancel", null), HttpStatusCode.NotFound);
+        Assert.Equal(HttpStatusCode.OK, (await api.PostAsync($"import/{copy}/cancel", null)).StatusCode);
+        Assert.Equal("cancelled", (await ReadAsync<ImportDto>(await api.GetAsync($"import/{copy}"))).State);
+        var history = await ReadAsync<List<ImportRowDto>>(await api.GetAsync("import/history"));
+        Assert.Equal([(copy, "cancelled"), (token, "done")], history.Select(h => (h.Token, h.State)));
+        Assert.Equal(("NAS Eingang", 3, 2, 1, 0), (history[1].Source, history[1].Total, history[1].Imported, history[1].Skipped, history[1].Failed));
+        Assert.NotNull(history[1].FinishedDate);
+        Assert.True(history[0].CreateDate >= history[1].CreateDate);
+        Assert.Empty(await ReadAsync<List<ImportRowDto>>(await viewer.GetAsync("import/history")));
+    }
+
+    [DbFact]
+    public async Task Explore_has_the_automatic_albums_of_the_web_and_their_photos()
+    {
+        var photos = await PhotoIdsAsync();
+        using var api = Client(await SignInAsync(_anna));
+        using var carl = Client(await SignInAsync(_carl));
+
+        // the cards: no places (no positions), the photos without a place, the camera, the years newest first; no people while the recognition is off
+        var explore = await ReadAsync<ExploreDto>(await api.GetAsync("explore"));
+        Assert.Empty(explore.Places);
+        Assert.Empty(explore.Countries);
+        Assert.Empty(explore.People);
+        var newest = new MediaRefDto(Library, photos.Values.Max().ToString());
+        Assert.Equal(new ExploreCardDto("camera:Canon EOS R6", "Canon EOS R6", "Canon", 3, "camera", newest), Assert.Single(explore.Cameras));
+        Assert.Equal(new ExploreCardDto("noplace", "Ohne Ort", null, 3, "map-pin", newest), Assert.Single(explore.Types));
+        Assert.Equal([("year:2025", "2025", 1), ("year:2024", "2024", 2)], explore.Years.Select(y => (y.Scope, y.Title, y.Count)));
+        Assert.Equal(new MediaRefDto(Library, photos["P1050101.JPG"].ToString()), explore.Years[0].Cover);
+
+        // the people of Explore while the recognition is on
+        var lena = await WithDbAsync(async db =>
+        {
+            var person = new Person { Name = "Lena" };
+            db.People.Add(person);
+            await db.SaveChangesAsync();
+            db.Faces.Add(new Face { MediaId = photos["IMG_2041.JPG"], PersonId = person.Id, X = 0.1f, Y = 0.1f, Width = 0.2f, Height = 0.2f, Score = 0.9f, Embedding = new float[128] });
+            await db.SaveChangesAsync();
+            return person.Id;
+        });
+        Faces(true);
+        Assert.Equal([("Lena", 1)], (await ReadAsync<ExploreDto>(await api.GetAsync("explore"))).People.Select(p => (p.Name, p.PhotoCount)));
+
+        // the photos of a card, newest first; the favourites and the people too
+        var url = (string scope) => $"explore/media?scope={Uri.EscapeDataString(scope)}";
+        Assert.Equal([photos["IMG_2047.JPG"].ToString(), photos["IMG_2041.JPG"].ToString()], (await ReadAsync<List<MediaRefDto>>(await api.GetAsync(url("year:2024")))).Select(m => m.Id));
+        Assert.Equal(3, (await ReadAsync<List<MediaRefDto>>(await api.GetAsync(url("camera:Canon EOS R6")))).Count);
+        Assert.All(await ReadAsync<List<MediaRefDto>>(await api.GetAsync(url("noplace"))), m => Assert.Equal(Library, m.Library));
+        Assert.Empty(await ReadAsync<List<MediaRefDto>>(await api.GetAsync(url("videos"))));
+        Assert.Empty(await ReadAsync<List<MediaRefDto>>(await api.GetAsync(url("favorites"))));
+        await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photos["P1050101.JPG"]}/favorite", JsonBody("""{"favorite":true}""")));
+        Assert.Equal([new MediaRefDto(Library, photos["P1050101.JPG"].ToString())], await ReadAsync<List<MediaRefDto>>(await api.GetAsync(url("favorites"))));
+        Assert.Equal([new MediaRefDto(Library, photos["IMG_2041.JPG"].ToString())], await ReadAsync<List<MediaRefDto>>(await api.GetAsync(url($"person:{lena}"))));
+        Assert.Empty(await ReadAsync<List<MediaRefDto>>(await api.GetAsync(url("place:DE/Hamburg"))));
+        await ErrorAsync(await api.GetAsync(url("person:999999")), HttpStatusCode.NotFound);
+
+        // what is no automatic album: 400 on the field
+        foreach (var scope in new[] { "album:1", "list:1", "search:see", "all", "year:abc", "unsinn", "" })
+        {
+            Assert.Equal("scope", (await ErrorAsync(await api.GetAsync(url(scope)), HttpStatusCode.BadRequest)).Field);
+        }
+
+        Assert.Equal("scope", (await ErrorAsync(await api.GetAsync("explore/media"), HttpStatusCode.BadRequest)).Field);
+
+        // somebody who sees nothing has nothing to explore
+        var empty = await ReadAsync<ExploreDto>(await carl.GetAsync("explore"));
+        Assert.Empty(empty.Years);
+        Assert.Empty(empty.Cameras);
+        Assert.Empty(await ReadAsync<List<MediaRefDto>>(await carl.GetAsync(url("year:2024"))));
     }
 }

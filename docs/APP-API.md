@@ -1,7 +1,9 @@
 # The API for apps (ThixPhoto)
 
 MatPhoto serves the API that the desktop app **ThixPhoto** codes against: `<MatPhoto>/api/apps/v1/`. The contract is ThixPhoto's
-`docs/MATPHOTO-API.md` (repository Real-TTX/ThixPhoto); this note says how MatPhoto implements it and what it adds to the web.
+`docs/MATPHOTO-API.md` (repository Real-TTX/ThixPhoto); this note says how MatPhoto implements it and what it adds to the web. The iOS app **MatMobile**
+(MatPhoto) uses the same API and the additions of the section [MatMobile](#matmobile-favourites-people-the-import-explore-decided-2026-12-07): the heart, the
+people, the smart import and Explore.
 
 ## Signing in a device
 
@@ -20,7 +22,8 @@ Errors are `{ "message", "field" }` in German.
 
 | Part | Code |
 |---|---|
-| Endpoints | `Services/Apps/AppApiEndpoints.cs` (thin), business layer `Services/Apps/AppLibrary.cs` |
+| Endpoints | `Services/Apps/AppApiEndpoints.cs` (thin), business layer `Services/Apps/AppLibrary.cs` (+ `AppLibrary.People.cs`, `AppLibrary.Import.cs`, `AppLibrary.Explore.cs`) |
+| Favourites, people, import, Explore | `LibraryService.SetFavoriteAsync`/`ExploreAsync`/`IdsAsync`, `Faces/PeopleService.cs`, `Faces/FaceCrops.cs`, `ImportService.cs` + `ImportWorker.cs`; the trigger of the migration `FavoriteRevision` |
 | Sign-in, tokens, the bearer authentication | `Services/Apps/AppAccess.cs` (`AppAccess`, `AppTokenHandler`), pages `Pages/Account/Apps`, `Pages/Account/AppLink` |
 | Marks and development | `Services/Library/Marks.cs` (`PhotoMarks`, `DevelopSettings`, `MarkFilter`), `MarkService.cs`, `XmpSidecar.cs` |
 | Developed pictures | `Services/Library/DevelopEngine.cs` (ThixPhoto's pipeline on ImageMagick pixels), `DevelopRenderer.cs` (cache, on demand) |
@@ -85,8 +88,9 @@ in both, and Lightroom and digiKam read them too. The features of the faces and 
   the server, like a scan reads them (a read-only storage keeps the names in the database). Any person who sees a face may still name it, as before.
 - **The API** carries the regions in `marks.faces` (x, y from the top left, width, height, name, notNames), read only: `PUT …/marks` and the web's marks keep
   the faces the sidecar has (`MarkService.WriteAsync` writes faces only for `PeopleSidecars`); a change of them raises the revision (the trigger counts
-  `FaceRegions`) and the `version`. There are **no people endpoints**: ThixPhoto shows the names of a MatPhoto library (page Personen, the person filter)
-  and leaves naming to MatPhoto – a second recognition on the client and a second way to name would only give two truths.
+  `FaceRegions`) and the `version`. ThixPhoto uses **no people endpoints**: it shows the names of a MatPhoto library (page Personen, the person filter)
+  and leaves naming to MatPhoto – a second recognition on the client and a second way to name would only give two truths. MatMobile names through the
+  people endpoints of the server (below), which are MatPhoto's own naming, as the web's.
 
 ## The development is rendered by the server
 
@@ -138,7 +142,8 @@ read again yet or cannot be read (`MarkService.RekeyAsync`, before the scanner a
 Every change that an app shows – a photo added, moved, renamed, trashed or restored, what was read from its file, its marks or development, the key of its
 developed pictures (`DevelopHash`: the engine draws a tool otherwise, migration `MediaRevisionDevelopHash`); an album made, renamed or trashed; a list
 changed – takes the next number of the PostgreSQL sequence `LibraryRevision` (triggers on `Media`, `Album`, `Collection`, so the scan, imports and the web
-count as well as the API; faces and thumbnails do not). The revision of a library is the largest of its rows. `changes?since=` answers the photos changed
+count as well as the API; faces and thumbnails do not). A heart set or taken away (a row of `MediaFavorite` coming or going: the web, the API) gives its photo
+the next number too (migration `FavoriteRevision`). The revision of a library is the largest of its rows. `changes?since=` answers the photos changed
 since (with their album, so a move is a change), the ids gone, the albums new or renamed and whether a collection changed. The `version` of a photo is a
 fingerprint of the file, the marks, the development and the key of its developed pictures (a photo without a development keeps the version it had before the
 key was part of it). `pictureVersion` is a fingerprint of its pictures only (16 hex digits of the key of its developed pictures, or of the content of a photo
@@ -249,6 +254,115 @@ A link of a trimmed or muted video plays its render and never gives its original
 nothing that was cut or silenced: its preview is the edited cover picture whatever version the address asks for, 503 while it is made; its ZIP has the render
 as "… (bearbeitet).mp4" once it is made, else leaves the video out; without ffmpeg it does not play). With the length of a video unknown (a WebM without one)
 an end set counts as a trim.
+
+## MatMobile: favourites, people, the import, Explore (decided 2026-12-07)
+
+The iOS app MatMobile (MatPhoto) shows and sets the hearts, shows and names the people the server found, runs the smart import of a folder of a storage and
+shows Explore. Every rule is the web's: the endpoints call the business layer of the pages (`LibraryService`, `PeopleService`, `ImportService`), so an
+account may do through the app exactly what it may do in the web. Ids are strings, dates ISO 8601 (`takenDate`, `startDate`, `endDate` local without a zone
+as in a Media; `createDate`, `finishedDate` UTC with the zone), errors `{ message, field }` in German. Tests: `AppApiTests` (the last four).
+
+### Favourites
+
+- **Every Media** (pages, `changes`, one photo, the answers of `marks`, `develop`, `video`, `media/move`, `trash/restore`, the upload and `favorite`) carries
+  **`favorite`**: whether the account of the token gave the photo its heart. It is no part of `version` (the version is the same for every account) nor of
+  `pictureVersion`. An older MatPhoto sends none.
+- **`PUT libraries/{lib}/media/{id}/favorite`** `{ "favorite": true }` → the Media. Personal: a Viewer may (the web's `LibraryService.SetFavoriteAsync`).
+  **404** for a photo the library has not or the account does not see; **400** `{ message, field: "favorite" }` for a body that is no object, has no
+  `favorite`, names it twice (in any case) or whose value is no `true`/`false` (also a body that is no JSON).
+- **The change feed**: a heart set or taken away – in the app or in the web – gives the photo the next revision (the trigger `FavoriteRevision` on
+  `MediaFavorite`), so `changes?since=` brings the photo with its new `favorite`. Every account that sees the photo gets it in its feed, with its own heart.
+
+### People
+
+The people are found and grouped on the server (`Services/Faces`) and are the same for the whole installation; a person exists for an account only on the
+photos it may see, and whoever sees a face of a person may name it, hide it, join it and name its faces – a Viewer too (a name changes no file the account
+could not change), as in the web.
+
+- **`GET people`** → `[{ "id": "12", "name": "Lena" | null, "photoCount": 34, "coverFaceId": "881" | null, "hidden": false }]` – as the page People lists them:
+  named first, then the most photos (the people without a name too); `photoCount` counts the photos the account sees, `coverFaceId` is a face it may see.
+  **`?hidden=true`** answers every person, the hidden ones included (each says `hidden`); without it the hidden ones are left out. `[]` while the recognition
+  is switched off (Administration → System → People; the web page also hides them when the models are missing – the API asks the switch alone) or nothing was
+  found.
+- **`GET people/{id}`** → that object; **404** when the account sees no face of the person (also an unknown or a joined one). The person of a name stays
+  readable while the recognition is off, as the web's page of a person.
+- **`GET people/{id}/media`** → `[{ "library": "1", "id": "47" }]` – the photos of the person the account sees, newest first (`library` = the id of the library
+  of the API, the storage); 404 as above.
+- **`GET faces/{faceId}/picture`** → the JPEG of the web (`FaceCrops`: square, 192 px, cut from the preview; `Cache-Control: private, max-age=31536000,
+  immutable`); **404** when the face is on a photo the account may not see, or the preview is not made yet.
+- **`PUT people/{id}`** `{ "name": "Lena", "hidden": false }` – both optional: a name left out or `null` stays, an empty one takes the name away (the person
+  asks "who is this?" again), `hidden` left out stays. A name another person has (in any case) **joins** the two, as the web does: the answer is the person
+  that remains (the other one, with this one's faces; this id answers 404 from then on). **404**: the account sees no face of the person. **403**
+  `{ field: "name" }`: the name is that of a person the account sees no face of (it would join them; nothing is changed, `hidden` neither). **400**
+  `{ field: "name" }`: a name longer than 200 characters (spaces at the ends and doubled ones do not count; the web cuts it, the app is told), or no text;
+  `{ field: "hidden" }`: no `true`/`false`.
+- **`GET libraries/{lib}/media/{id}/people`** → `[{ "faceId": "881", "personId": "12" | null, "name": "Lena" | null, "x": 0.2, "y": 0.3, "width": 0.1,
+  "height": 0.12 }]` – the faces on the photo as the info of the web's viewer shows them, left to right: each person once (not the hidden ones), and the six
+  largest faces of nobody (`personId` null: "who is this?"); a person without a name has `personId` and `name` null. The box is relative to the photo upright
+  and undeveloped, 0 … 1 from the top left (five decimals). 404 for a photo the library has not.
+- **`PUT faces/{faceId}/person`** `{ "name": "Lena" }` → the list of the face's photo (as `…/people`): the face goes to the person of that name – a name nobody
+  has makes a person –, confirmed, and is never put back by the grouping (`PeopleService.AssignAsync`, the viewer's "who is this?"). **400**
+  `{ field: "name" }` for an empty name, one longer than 200 characters or a body that is not readable; **404** when the account may not see the face.
+- **`POST faces/{faceId}/ignore`** → `{ "ok": true }`: "nobody to name" – the face leaves its person and is not shown any more (a person left without faces is
+  gone); 404 as above.
+
+### The smart import
+
+The import of a folder of a storage (the inbox a phone syncs to, a card), as the pages Import, Review and History do it; the analysis and the run are the
+`ImportWorker`'s (the API wakes it). An import exists only for the account that started it (404 for any other).
+
+- **`GET import/sources`** → `{ "sources": [{ "id": "3", "name": "NAS Eingang", "canMove": true }], "targets": [{ "id": "1", "name": "Familie" }] }` –
+  `sources`: every storage the account may read (libraries too: a folder of a library imported into it sorts it in place), `canMove`: it is Editor there and
+  the storage is not read-only; `targets`: the libraries it may import into (Editor, not read-only). **403** `{ message: "Du darfst nicht importieren: Es gibt
+  keine Bibliothek, die du ändern darfst.", field: null }` when there is none (the web shows no import page then).
+- **`GET import/sources/{storage}/folders?path=`** → `[{ "name": "2026", "path": "Eingang/2026" }]` – the folders in `path` (empty: the top), by name, without
+  those a scan skips (the web's folder picker). **404** for a storage the account may not read, **400** `{ field: "path" }` for a path outside the storage
+  (`..`), **500** `{ message: <the storage's words>, field: "path" }` when the storage fails (also a folder that is not there).
+- **`POST import`** `{ "storage": "3", "path": "Eingang", "move": true }` → `{ "token": "<32 hex digits>" }` (`ImportService.CreateFromStorageAsync`; the
+  analysis starts at once). `move` left out = copy; into the library it comes from, the files are always moved. **403** as `sources`; **400** with
+  `field`: `storage` (no storage the account may read, or no id), `move` (it may read the storage but not move out of it: copy instead), `path` (outside the
+  storage); a body of the wrong kind names the field too (`{ "storage": 3 }`: `storage`).
+- **`GET import/{token}`** → the import as the review page shows it:
+  `{ "token", "state": "collecting|analyzing|review|importing|done|failed|cancelled", "source": { "kind": "storage|upload", "storage": "3" | null, "name",
+  "path" | null, "move" }, "total", "done", "imported", "skipped", "failed", "message" | null, "target": { "library": "1" | null, "folder" }, "groups": [{ "id",
+  "position", "name", "startDate", "endDate", "place", "reason": "time|place|folder|screenshots|nodate", "reasonText" (the German words of the page),
+  "include", "existingAlbum": { "id", "library", "path" } | null, "itemCount", "items": [{ "id", "fileName", "kind": "photo|video", "takenDate", "city",
+  "duplicate", "state": "pending|ready|imported|skipped|failed", "error" }] }], "albumChoices": [{ "id", "library", "path", "name", "startDate" }],
+  "duplicates": [Item], "unreadable": [Item], "inPlace" }`. The duplicates (in the library already, or twice in this import) are never in a group: they are
+  in **`duplicates`** (`duplicate` true), the files that could not be read in **`unreadable`**; `skipped` counts the duplicates. `albumChoices` (the albums of
+  the libraries the account may change near the dates of the import) only while the state is `review`. An import of the web's upload has `source.kind`
+  `upload`, `storage` and `path` null and the name "Dieses Gerät". `inPlace`: a library sorted in place (the files are moved within it, the albums go to its
+  top). The app polls while the state is `analyzing` or `importing` (`done` counts the files read or imported).
+- **`GET import/{token}/items/{id}/thumb`** → the JPEG thumbnail the review page shows (`Cache-Control: private, max-age=3600`); 404 when there is none (yet).
+- **`POST import/{token}/decide`** `{ "target": { "library": "1", "folder": "" }, "groups": [{ "id": "5", "name": "2026.12.24 Weihnachten", "include": true,
+  "existingAlbum": null | "77" }], "start": true }` → the import (as `GET`). What is left out stays as it is: `target` or one of its parts, a group (it is
+  decided as it is), a group's `name` or `include`; `existingAlbum` null or left out is a new folder. Without `start` (or `false`) the decisions are saved
+  ("Für später speichern"), with `start: true` the import runs. **404** for an import of another account; **409** when it waits for no decision (it is not in
+  `review`: analysed, importing, done, cancelled). **400** with the first refusal of the review page and its `field`:
+  - `target.library` – no library the account may change while a group needs one (`Bitte einen Speicher wählen, den du ändern darfst.`), or no id;
+  - `target.folder` – a folder outside the storage;
+  - **`group:<id>`** (the id of the group, e.g. `group:5`) – a group switched on without a name (`Bitte das Album benennen.`), or an `existingAlbum` that
+    cannot take photos (no album of a library the account may change, the top of a storage, no id: `Dieses Album kann keine Fotos aufnehmen.`);
+  - `groups` – `start` with no group switched on (`Schalte mindestens ein Album ein.`), or a group without a valid id.
+  The decisions of a refused request are saved as far as the page saves them (the names, include, the target); nothing starts.
+- **`POST import/{token}/cancel`** → `{ "ok": true }`; the import is `cancelled` (an upload's files go). **409** while it runs or when it is done, 404 for
+  another account's.
+- **`GET import/history`** → `[{ "token", "source", "state", "total", "imported", "skipped", "failed", "createDate", "finishedDate" | null }]`, newest first
+  (at most 1000, as the page) – `source` is the name of the storage, or "Dieses Gerät" for an upload of the web.
+
+### Explore
+
+- **`GET explore`** → `{ "places": [Card], "countries": [Card], "types": [Card], "cameras": [Card], "years": [Card], "people": [Person] }` – what the web page
+  Explore shows the account (`LibraryService.ExploreAsync`: the 48 towns and countries, the 24 cameras with the most photos, the types that have photos in the
+  order of the page, every year newest first), and the 12 people with the most photos (named first; `[]` while the recognition is switched off). **Card** =
+  `{ "scope": "place:DE/Hamburg", "title": "Hamburg", "subtitle": "Deutschland" | null, "count": 31, "icon": "map-pin", "cover": { "library": "1", "id": "47" }
+  | null }` – `scope` is the text of `explore/media` (`place:DE`, `place:DE/Hamburg`, `camera:<model>`, `year:2023`, a type: `videos`, `screenshots`,
+  `selfies`, `panoramas`, `live`, `animated`, `raw`, `nodate`, `noplace`), `title`/`subtitle` the German words of the page (a camera's subtitle is its make),
+  `icon` the name of the web's icon, `cover` the photo on the web's card (the one of the card read last, the highest id) – null while it has no thumbnail yet.
+- **`GET explore/media?scope=<scope>`** → `[{ "library": "1", "id": "47" }]`, newest first – the photos of the scope as the view page of Explore shows them
+  (`MediaScope.Parse`, `LibraryService.QueryAsync`), in one array (ids only): the scopes of the cards, **`favorites`** (the account's hearts) and
+  `person:<id>`. **400** `{ field: "scope" }` for a scope that cannot be read (`year:abc`) or is none of these (`album:…`, `list:…`, `search:…`, `all`, none);
+  **404** for `person:<id>` of a person the account sees no photo of. A place or camera nobody has answers `[]`.
 
 ## In the web
 

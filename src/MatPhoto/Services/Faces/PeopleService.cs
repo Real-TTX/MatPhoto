@@ -19,8 +19,11 @@ public sealed record PersonDetail(long Id, string? Name, bool Hidden, int Photos
 /// <summary>A face of a person (the page Edit: "not this person").</summary>
 public sealed record PersonFace(long Id, long MediaId, bool Confirmed);
 
-/// <summary>A face on a photo (the info of the viewer): of a person (<paramref name="Id"/>, a name or not yet), or of nobody yet ("who is this?").</summary>
-public sealed record PhotoPerson(long? Id, string? Name, long FaceId);
+/// <summary>
+/// A face on a photo (the info of the viewer): of a person (<paramref name="Id"/>, a name or not yet), or of nobody yet ("who is this?"), and where it is (relative to
+/// the picture upright, 0 to 1 from the top left).
+/// </summary>
+public sealed record PhotoPerson(long? Id, string? Name, long FaceId, float X = 0, float Y = 0, float Width = 0, float Height = 0);
 
 /// <summary>What the person changes on the page Edit of a person.</summary>
 public sealed record PersonInput(string? Name, bool Hidden, long? MergeIntoId);
@@ -35,6 +38,9 @@ public sealed record PeopleStats(bool Enabled, bool ModelsThere, int Photos, int
 /// </summary>
 public static class PeopleService
 {
+    /// <summary>The longest name kept (<see cref="Clean"/> cuts a longer one; the API for apps refuses it).</summary>
+    public const int NameMax = 200;
+
     /// <summary>The faces a viewer may see: of photos of their storages that are shown, never the ones a person said belong to nobody.</summary>
     private static IQueryable<Face> VisibleFaces(AppDbContext db, long[] visible)
         => db.Faces.AsNoTracking().Where(f => !f.IsIgnored && visible.Contains(f.Media!.StorageId) && (f.Media.Traits & MediaTraits.LiveVideo) == 0);
@@ -62,6 +68,7 @@ public static class PeopleService
         var total = cards.Count(x => !x.Hidden);
         IEnumerable<PersonCard> query = c.Filter switch
         {
+            "all" => cards,
             "named" => cards.Where(x => !x.Hidden && x.Name is not null),
             "unnamed" => cards.Where(x => !x.Hidden && x.Name is null),
             "hidden" => cards.Where(x => x.Hidden),
@@ -132,10 +139,10 @@ public static class PeopleService
     public static async Task<IReadOnlyList<PhotoPerson>> OnPhotoAsync(AppDbContext db, long mediaId, CancellationToken ct = default)
     {
         var rows = await db.Faces.AsNoTracking().Where(f => f.MediaId == mediaId && !f.IsIgnored && (f.PersonId == null || !f.Person!.IsHidden))
-            .Select(f => new { f.PersonId, Name = f.Person == null ? null : f.Person.Name, f.Id, f.X, f.Width }).ToListAsync(ct);
+            .Select(f => new { f.PersonId, Name = f.Person == null ? null : f.Person.Name, f.Id, f.X, f.Y, f.Width, f.Height }).ToListAsync(ct);
         var known = rows.Where(r => r.PersonId != null).OrderBy(r => r.X).DistinctBy(r => r.PersonId);
         var unknown = rows.Where(r => r.PersonId == null).OrderByDescending(r => r.Width).Take(UnknownShown);
-        return known.Concat(unknown).OrderBy(r => r.X).Select(r => new PhotoPerson(r.PersonId, r.Name, r.Id)).ToList();
+        return known.Concat(unknown).OrderBy(r => r.X).Select(r => new PhotoPerson(r.PersonId, r.Name, r.Id, r.X, r.Y, r.Width, r.Height)).ToList();
     }
 
     /// <summary>
@@ -292,6 +299,49 @@ public static class PeopleService
         return await RenameAsync(db, userId, personId, input.Name, ct);
     }
 
+    /// <summary>
+    /// A change of the API for apps: hidden among the people or not (<paramref name="hidden"/> null keeps it), then the name (<paramref name="name"/> null keeps
+    /// it, an empty one takes it away; a name another person has joins the two, as <see cref="RenameAsync"/>). Answers the person that remains; denied when the
+    /// viewer may not change the person – or, joining, the person of that name.
+    /// </summary>
+    public static async Task<Outcome<long>> ChangeAsync(AppDbContext db, long userId, long personId, string? name, bool? hidden, CancellationToken ct = default)
+    {
+        var person = await EditableAsync(db, userId, personId, ct);
+        if (person is null)
+        {
+            return Outcome<long>.Denied();
+        }
+
+        // a name that would join a person the viewer may not change: refused before anything is changed
+        if (Clean(name) is { } clean)
+        {
+            var lower = clean.ToLower();
+            var same = await db.People.Where(p => p.Id != personId && p.Name != null && p.Name.ToLower() == lower).Select(p => (long?)p.Id).FirstOrDefaultAsync(ct);
+            if (same is { } other && !await CanEditAsync(db, userId, other, ct))
+            {
+                return Outcome<long>.Denied();
+            }
+        }
+
+        if (hidden is { } hide && person.IsHidden != hide)
+        {
+            person.IsHidden = hide;
+            person.UpdateState = SoftEntity.Updated;
+            await db.SaveChangesAsync(ct);
+        }
+
+        return name is null ? Outcome<long>.Success(personId) : await RenameAsync(db, userId, personId, name, ct);
+    }
+
+    /// <summary>The photo a face the viewer may see is on: its library (storage) and its id; null otherwise.</summary>
+    public static async Task<(long StorageId, long MediaId)?> PhotoOfFaceAsync(AppDbContext db, long userId, long faceId, CancellationToken ct = default)
+    {
+        var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
+        var face = await db.Faces.AsNoTracking().Where(f => f.Id == faceId && visible.Contains(f.Media!.StorageId))
+            .Select(f => new { f.Media!.StorageId, f.MediaId }).FirstOrDefaultAsync(ct);
+        return face is null ? null : (face.StorageId, face.MediaId);
+    }
+
     /// <summary>Joins a person into another (the same person in two groups): the faces go there, the first person is gone. The answer is the person that stays.</summary>
     public static async Task<Outcome<long>> MergeAsync(AppDbContext db, long userId, long personId, long intoId, CancellationToken ct = default)
     {
@@ -401,11 +451,11 @@ public static class PeopleService
     internal static IQueryable<Media> Eligible(AppDbContext db)
         => db.Media.Where(m => m.Type == MediaType.Photo && (m.Traits & MediaTraits.Screenshot) == 0 && m.ThumbState == ThumbState.Ready);
 
-    /// <summary>A name as it is kept: trimmed, at most 200 characters; empty = no name.</summary>
+    /// <summary>A name as it is kept: trimmed, at most <see cref="NameMax"/> characters; empty = no name.</summary>
     public static string? Clean(string? name)
     {
         var text = string.Join(' ', (name ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries));
-        return text.Length == 0 ? null : text.Length > 200 ? text[..200] : text;
+        return text.Length == 0 ? null : text.Length > NameMax ? text[..NameMax] : text;
     }
 
     /// <summary>

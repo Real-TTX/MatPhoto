@@ -301,6 +301,32 @@ public static class LibraryService
         return query;
     }
 
+    /// <summary>
+    /// Every photo of a scope as its grid shows it, newest first (an album from its first photo, a list in its order), only its library (storage) and its id: the
+    /// photos of a person or of an automatic album for the API for apps. Null when the scope is not the person's (<see cref="QueryAsync"/>).
+    /// </summary>
+    public static async Task<IReadOnlyList<(long StorageId, long Id)>?> IdsAsync(AppDbContext db, long userId, MediaScope scope, CancellationToken ct = default)
+    {
+        var query = await QueryAsync(db, userId, scope, ct);
+        if (query is null)
+        {
+            return null;
+        }
+
+        if (scope.IsList)
+        {
+            var listId = scope.Id ?? 0;
+            query = query.OrderBy(m => db.CollectionItems.Where(i => i.CollectionId == listId && i.MediaId == m.Id).Select(i => i.Position).FirstOrDefault()).ThenBy(m => m.Id);
+        }
+        else
+        {
+            query = scope.Ascending ? query.OrderBy(m => m.SortDate).ThenBy(m => m.Id) : query.OrderByDescending(m => m.SortDate).ThenByDescending(m => m.Id);
+        }
+
+        var rows = await query.Select(m => new { m.StorageId, m.Id }).ToListAsync(ct);
+        return rows.Select(r => (r.StorageId, r.Id)).ToList();
+    }
+
     /// <summary>The record of a photo the person may see (to read its file or its thumbnail); null otherwise.</summary>
     public static async Task<Media?> FindAsync(AppDbContext db, long userId, long mediaId, CancellationToken ct = default)
     {

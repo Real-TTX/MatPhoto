@@ -20,7 +20,8 @@ Part of the Mat family on **MatPlatform 2.4** (MatDesign `docs/APP-MODEL.md`): M
 `mail.smtp` (**MatSMTP**), both optional; it **contributes** the launcher Photos (quick actions Import, Albums, Explore, Favourites) and two admin widgets. **People**:
 faces are found and grouped into people on the server itself (YuNet + SFace of the OpenCV model zoo with ONNX Runtime, CPU only; off until an administrator switches
 it on); the names are MWG face regions in the sidecars, shared with ThixPhoto, Lightroom and digiKam (`PeopleSidecars`, `docs/APP-API.md`). Other AI features are not part of it yet. **Apps**: the desktop app **ThixPhoto** works on MatPhoto libraries through the API for apps
-(`/api/apps/v1`, device sign-in, bearer tokens; contract: ThixPhoto's `docs/MATPHOTO-API.md`, notes in `docs/APP-API.md`). **Marks** (stars, pick/reject,
+(`/api/apps/v1`, device sign-in, bearer tokens; contract: ThixPhoto's `docs/MATPHOTO-API.md`, notes in `docs/APP-API.md`), and so does the iOS app
+**MatMobile** with its additions (the heart, the people, the smart import of a storage folder, Explore: `docs/APP-API.md` "MatMobile"). **Marks** (stars, pick/reject,
 colour, keywords, title, caption) and a non-destructive **development** live in the XMP sidecar beside each file and are shown, set and filtered in the web too.
 
 Stack: ASP.NET Core on **.NET 10**, C#, **Razor Pages**, EF Core + **PostgreSQL**, the **MatUi** toolkit of MatDesign (`wwwroot/matui`, release **0.13.0**,
@@ -85,7 +86,18 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   erases nothing), the key of a broken sidecar's development follows the engine, the start makes every key again once per `DevelopSettings.KeyRevision` (also
   in the trash; a restore too), a new key comes through the change feed with another version, `pictureVersion` changes with the pictures and never with the
   marks, a developed picture that cannot be made now is answered undeveloped with `X-MatPhoto-Picture: undeveloped` and `no-store` (API and link), a RAW with
-  only Lightroom's colour noise reduction 25 is not developed. The host of these tests runs no background service (they scan when they mean to).
+  only Lightroom's colour noise reduction 25 is not developed. MatMobile's additions, read with its shapes: the heart (`favorite` in every Media, set and taken
+  away – a Viewer too –, the `version` unchanged, in the change feed of the account and of the others with their own heart, the web's heart too, back from the
+  trash with it, 400 on `favorite`, 404), the people (the list – named first, the hidden ones only with `?hidden=true`, `[]` while the recognition is off, only
+  on the photos the account sees –, one, its photos newest first with their libraries, the picture of a face and its 404 for a photo the account may not see,
+  the faces of a photo with their boxes, a name and hidden – a Viewer may, a name left out stays, the name of a person the account sees no face of 403 with
+  nothing changed, a name joining two answers the one that remains, 400 on `name`/`hidden` –, a face named, "nobody to name"), the import (a folder of a
+  storage with real files: sources and targets – 403 without a library to import into –, the folders, the refusals of the start on their fields, the analysis
+  to the review with its groups, duplicates and album choices, the thumbnail, the refusals of the decision on `target.library`, `target.folder`, `group:<id>`
+  and `groups`, saved, then started into an album there and a new one, the run to done with the files moved, 409 for a decision or a cancel while it runs, a
+  cancelled import, the history newest first, another account's 404) and Explore (the cards with their covers, the people while the recognition is on, the
+  photos of a year, a camera, a type, the favourites and a person newest first, 400 on `scope` for albums, lists, searches and what cannot be read). The host
+  of these tests runs no background service (they scan, analyse and import when they mean to).
   `StorageProviderTests`: the local folder as a location, an empty folder removed alone (one with a hidden file stays), the pool, the words of every error, a lock (SMB, WebDAV) is `Locked`, an FTP 550 is AccessDenied
   only when it says so – and always to RETR of a file SIZE found (a small FTP server on the loopback, vsftpd's "Failed to open file.").
   `MarksTests`: the sidecar format (names of FORMAT.md, the face regions as Lightroom writes them read and as ThixPhoto writes them written – the centre,
@@ -165,9 +177,11 @@ src/MatPhoto
                              SidecarFailures: the failed reads of a sidecar, the revision of the keys, the trigger also counts a development becoming unconfirmed or confirmed;
                              AlbumNesting: the index IX_Album_StorageId_PathBytes, the paths of the albums in byte order; AlbumTrashedIn: `Album.TrashedInId`, the
                              album a record the trash of an album deleted lay in; Videos: the play of the videos, every video of before Pending for the worker to probe;
-                             VideoEdits: `Media.VideoEdit`, `StripState`, the trigger also counts `VideoEdit` and `DurationMs`)
+                             VideoEdits: `Media.VideoEdit`, `StripState`, the trigger also counts `VideoEdit` and `DurationMs`; FavoriteRevision: a row of
+                             `MediaFavorite` coming or going gives its photo the next revision)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
-                             collections, the upload), AppAccess (device sign-in, tokens, "Connected apps", AppTokenHandler: the bearer scheme, only for /api/apps/v1)
+                             the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore: MatMobile's people, smart import and
+                             Explore over PeopleService, ImportService and LibraryService), AppAccess (device sign-in, tokens, "Connected apps", AppTokenHandler: the bearer scheme, only for /api/apps/v1)
   Services/Storages/         the providers (like MatFile): IStorageProvider + Local/Smb/Sftp/Ftp/WebDav (RemoveEmptyFolderAsync: a folder alone, refused when not
                              empty – rmdir, RMDIR, RMD, SMB; WebDAV has none), PathGuard (every path), ConnectionPool, StorageConnections
                              (providers, secrets, reachability), StorageMonitor (check every 5 min), StorageAdmin (administrators: list, save with secrets encrypted – the administrator who adds a storage becomes its Editor –,
@@ -273,8 +287,9 @@ and raise `EngineRevision` – `DevelopSettings.KeyRevision` contains it (raise 
 scanner and the endpoints) every record – trashed ones too – gets the key of its stored development once per revision (`SystemSetting.DevelopKeys`), apart
 from the sidecars read again; a restore from the trash makes the key again too. **Change feed**:
 `Revision` of `Media`/`Album`/`Collection` is set by triggers from the sequence `LibraryRevision` (only for what an app shows, `DevelopHash` included: a new key
-comes to the apps, and the `version` of a photo with a development changes with it; `SidecarFailures` becoming more than 0 or 0 again too: `developRead`);
-never write it from code.
+comes to the apps, and the `version` of a photo with a development changes with it; `SidecarFailures` becoming more than 0 or 0 again too: `developRead`;
+a heart set or taken away – a row of `MediaFavorite`, trigger `FavoriteRevision` – too: every Media carries the `favorite` of the account that asks, never part
+of `version`); never write it from code.
 **Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API is the only delete
 for good, of recorded items only. Where an item goes back follows a move of its album meanwhile (`MovePathsAsync` rewrites `OriginalPath` below the folder that
 moved, and the paths of the records of the albums trashed in it): it comes back into its album where that is now, not into a new album at the old place. Only

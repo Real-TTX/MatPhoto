@@ -84,13 +84,34 @@ public static class AppApiEndpoints
 
         lib.MapGet("{lib}/media", async (string lib, string? cursor, int? limit, AppDbContext db, CurrentUser me, CancellationToken ct) =>
             await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found
-                ? Results.Json(await AppLibrary.MediaAsync(db, found.Storage.Id, cursor, limit, ct), Json)
+                ? Results.Json(await AppLibrary.MediaAsync(db, me.RequiredId, found.Storage.Id, cursor, limit, ct), Json)
                 : NotFound());
 
         // one photo as its sidecar says it (read first when its development is not confirmed, developRead): an app about to copy its development or open it asks for this
         lib.MapGet("{lib}/media/{id}", async (string lib, string id, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
-            await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found && await AppLibrary.PhotoAsync(db, connections, found.Storage, id, ct) is { } media
+            await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found && await AppLibrary.PhotoAsync(db, connections, me.RequiredId, found.Storage, id, ct) is { } media
                 ? Results.Json(media, Json)
+                : NotFound());
+
+        // the heart of the account (personal: a Viewer may set it); the photo comes through the change feed with it
+        lib.MapPut("{lib}/media/{id}/favorite", async (string lib, string id, HttpContext http, AppDbContext db, CurrentUser me) =>
+        {
+            var (body, error) = await BodyAsync<JsonElement>(http);
+            if (error is not null || AppLibrary.FlagOf(body, "favorite") is not { } favorite)
+            {
+                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Favorite"), "favorite");
+            }
+
+            return await AppLibrary.OpenAsync(db, me.RequiredId, lib, http.RequestAborted) is { } found
+                && await AppLibrary.SetFavoriteAsync(db, me.RequiredId, found.Storage.Id, id, favorite, http.RequestAborted) is { } media
+                ? Results.Json(media, Json)
+                : NotFound();
+        });
+
+        // the faces on a photo as the info of the web's viewer shows them (boxes relative 0 … 1 from the top left)
+        lib.MapGet("{lib}/media/{id}/people", async (string lib, string id, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found && await AppLibrary.PhotoFacesAsync(db, found.Storage.Id, id, ct) is { } faces
+                ? Results.Json(faces, Json)
                 : NotFound());
 
         lib.MapGet("{lib}/changes", async (string lib, string? since, AppDbContext db, CurrentUser me, CancellationToken ct) =>
@@ -181,7 +202,7 @@ public static class AppApiEndpoints
                 }
             }
 
-            return Result(changed, media => Results.Json(AppLibrary.ToApi(media), Json));
+            return await ResultAsync(changed, async media => Results.Json(await AppLibrary.ToApiAsync(db, me.RequiredId, media, http.RequestAborted), Json));
         });
 
         // ---- marks and development -------------------------------------------------------------------------------------------------------
@@ -268,8 +289,8 @@ public static class AppApiEndpoints
             }
 
             return await WithLibraryAsync(lib, db, me, http, async storageId =>
-                Result(await MediaActions.MoveAsync(db, connections, me.RequiredId, storageId, ids, input.AlbumPath, http.RequestAborted),
-                    moved => Results.Json(moved.Select(AppLibrary.ToApi), Json)));
+                await ResultAsync(await MediaActions.MoveAsync(db, connections, me.RequiredId, storageId, ids, input.AlbumPath, http.RequestAborted),
+                    async moved => Results.Json(await AppLibrary.ToApiAsync(db, me.RequiredId, moved.ToList(), http.RequestAborted), Json)));
         });
 
         lib.MapPost("{lib}/media/trash", async (string lib, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) =>
@@ -324,7 +345,8 @@ public static class AppApiEndpoints
             }
 
             return await WithLibraryAsync(lib, db, me, http, async storageId =>
-                Result(await TrashService.RestoreAsync(db, connections, me.RequiredId, storageId, ids, http.RequestAborted), restored => Results.Json(restored.Select(AppLibrary.ToApi), Json)));
+                await ResultAsync(await TrashService.RestoreAsync(db, connections, me.RequiredId, storageId, ids, http.RequestAborted),
+                    async restored => Results.Json(await AppLibrary.ToApiAsync(db, me.RequiredId, restored.ToList(), http.RequestAborted), Json)));
         });
 
         lib.MapPost("{lib}/trash/empty", (string lib, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) =>
@@ -366,6 +388,140 @@ public static class AppApiEndpoints
 
                 return Result(await AppLibrary.DeleteCollectionAsync(db, me.RequiredId, storageId, id, http.RequestAborted), _ => Results.Json(new { ok = true }, Json));
             }));
+
+        MapPeople(api, policy);
+        MapImport(api, policy);
+        MapExplore(api, policy);
+    }
+
+    /// <summary>
+    /// The people (found on the server, the same for the whole installation): a person exists for an account only on the photos it may see, who may then also name
+    /// it, hide it and name its faces – as in the web (a name changes no file the account could not change: a Viewer may).
+    /// </summary>
+    private static void MapPeople(RouteGroupBuilder api, AuthorizationPolicy policy)
+    {
+        var people = api.MapGroup("people").RequireAuthorization(policy);
+        people.MapGet("", async (bool? hidden, AppDbContext db, CurrentUser me, LibrarySettings settings, CancellationToken ct) =>
+            Results.Json(await AppLibrary.PeopleAsync(db, me.RequiredId, settings.Current, hidden == true, ct), Json));
+
+        people.MapGet("{id}", async (string id, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            await AppLibrary.PersonAsync(db, me.RequiredId, id, ct) is { } person ? Results.Json(person, Json) : NotFound());
+
+        people.MapGet("{id}/media", async (string id, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            await AppLibrary.PersonMediaAsync(db, me.RequiredId, id, ct) is { } media ? Results.Json(media, Json) : NotFound());
+
+        people.MapPut("{id}", async (string id, HttpContext http, AppDbContext db, CurrentUser me) =>
+        {
+            var (input, error) = await BodyAsync<ApiPersonInput>(http, named: true);
+            return error is not null
+                ? error
+                : Result(await AppLibrary.ChangePersonAsync(db, me.RequiredId, id, input!, http.RequestAborted), person => Results.Json(person, Json));
+        });
+
+        var faces = api.MapGroup("faces").RequireAuthorization(policy);
+
+        // the round picture of a face (the web's, 192 px), only of a photo the account may see
+        faces.MapGet("{faceId}/picture", async (string faceId, HttpContext http, AppDbContext db, CurrentUser me, Faces.FaceCrops crops) =>
+        {
+            var face = long.TryParse(faceId, NumberStyles.None, CultureInfo.InvariantCulture, out var key) ? await Faces.PeopleService.FaceAsync(db, me.RequiredId, key, http.RequestAborted) : null;
+            var data = face is { } f ? await crops.GetAsync(key, f.Hash, f.X, f.Y, f.Width, f.Height, http.RequestAborted) : null;
+            if (data is null)
+            {
+                return Error(StatusCodes.Status404NotFound, Text.T("Api.Error.NoPicture"));
+            }
+
+            http.Response.Headers.CacheControl = "private, max-age=31536000, immutable"; // the address of a face never shows anything else
+            return Results.Bytes(data, "image/jpeg");
+        });
+
+        faces.MapPut("{faceId}/person", async (string faceId, HttpContext http, AppDbContext db, CurrentUser me) =>
+        {
+            var (input, error) = await BodyAsync<ApiFaceInput>(http);
+            return error is not null
+                ? Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"), "name")
+                : Result(await AppLibrary.NameFaceAsync(db, me.RequiredId, faceId, input!.Name, http.RequestAborted), list => Results.Json(list, Json));
+        });
+
+        faces.MapPost("{faceId}/ignore", async (string faceId, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            long.TryParse(faceId, NumberStyles.None, CultureInfo.InvariantCulture, out var key) && await Faces.PeopleService.IgnoreAsync(db, me.RequiredId, key, ct)
+                ? Results.Json(new { ok = true }, Json)
+                : NotFound());
+    }
+
+    /// <summary>The smart import of a folder of a storage, as the import pages of the web do it (only the person's own imports exist for them).</summary>
+    private static void MapImport(RouteGroupBuilder api, AuthorizationPolicy policy)
+    {
+        var import = api.MapGroup("import").RequireAuthorization(policy);
+        import.MapGet("sources", async (AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            Result(await AppLibrary.ImportChoicesAsync(db, me.RequiredId, ct), choices => Results.Json(choices, Json)));
+
+        import.MapGet("sources/{storage}/folders", async (string storage, string? path, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+            Result(await AppLibrary.ImportFoldersAsync(db, connections, me.RequiredId, storage, path, ct), folders => Results.Json(folders, Json)));
+
+        import.MapPost("", async (HttpContext http, AppDbContext db, CurrentUser me, ImportWorker worker) =>
+        {
+            var (input, error) = await BodyAsync<ApiImportInput>(http, named: true);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            var started = await AppLibrary.StartImportAsync(db, me.RequiredId, input!, http.RequestAborted);
+            if (started.Ok)
+            {
+                worker.Wake(); // the analysis starts now, not in a few seconds
+            }
+
+            return Result(started, token => Results.Json(token, Json));
+        });
+
+        import.MapGet("history", async (AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            Results.Json(await AppLibrary.ImportHistoryAsync(db, me.RequiredId, ct), Json));
+
+        import.MapGet("{token}", async (string token, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            await AppLibrary.ImportAsync(db, me.RequiredId, token, ct) is { } view ? Results.Json(view, Json) : NotFound());
+
+        import.MapGet("{token}/items/{id}/thumb", async (string token, string id, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache) =>
+        {
+            if (await AppLibrary.ImportThumbAsync(db, cache, me.RequiredId, token, id, http.RequestAborted) is not { } data)
+            {
+                return Error(StatusCodes.Status404NotFound, Text.T("Api.Error.NoPicture"));
+            }
+
+            http.Response.Headers.CacheControl = "private, max-age=3600";
+            return Results.Bytes(data, "image/jpeg");
+        });
+
+        import.MapPost("{token}/decide", async (string token, HttpContext http, AppDbContext db, CurrentUser me, ImportWorker worker) =>
+        {
+            var (input, error) = await BodyAsync<ApiImportDecision>(http, named: true);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            var decided = await AppLibrary.DecideImportAsync(db, me.RequiredId, token, input!, http.RequestAborted);
+            if (decided.Ok && input!.Start == true)
+            {
+                worker.Wake(); // the run starts now
+            }
+
+            return Result(decided, view => Results.Json(view, Json));
+        });
+
+        import.MapPost("{token}/cancel", async (string token, AppDbContext db, CurrentUser me, IConfiguration configuration, CancellationToken ct) =>
+            Result(await AppLibrary.CancelImportAsync(db, me.RequiredId, token, configuration["DataDirectory"] ?? "/data", ct), _ => Results.Json(new { ok = true }, Json)));
+    }
+
+    /// <summary>Explore: the automatic albums of the web page Explore and the photos of one of them.</summary>
+    private static void MapExplore(RouteGroupBuilder api, AuthorizationPolicy policy)
+    {
+        var explore = api.MapGroup("explore").RequireAuthorization(policy);
+        explore.MapGet("", async (AppDbContext db, CurrentUser me, LibrarySettings settings, CancellationToken ct) =>
+            Results.Json(await AppLibrary.ExploreAsync(db, me.RequiredId, settings.Current, ct), Json));
+
+        explore.MapGet("media", async (string? scope, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            Result(await AppLibrary.ExploreMediaAsync(db, me.RequiredId, scope, ct), media => Results.Json(media, Json)));
     }
 
     // ---- the pieces ------------------------------------------------------------------------------------------------------------------------
@@ -386,7 +542,7 @@ public static class AppApiEndpoints
             await renderer.EnsureAsync(change.Value!, http.RequestAborted);
         }
 
-        return Result(change, media => Results.Json(AppLibrary.ToApi(media), Json));
+        return await ResultAsync(change, async media => Results.Json(await AppLibrary.ToApiAsync(db, me.RequiredId, media, http.RequestAborted), Json));
     }
 
     private static async Task<IResult> PictureAsync(string lib, string id, ThumbKind kind, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache, DevelopRenderer renderer)
@@ -526,14 +682,14 @@ public static class AppApiEndpoints
             }
 
             var change = await AppLibrary.ImportAsync(db, connections, indexer, me.RequiredId, found.Storage.Id, albumPath, fileName, modified, temp, sidecar, keep, ct);
-            return Result(change, upload =>
+            return await ResultAsync(change, async upload =>
             {
                 if (upload.Duplicate)
                 {
                     http.Response.Headers[DuplicateHeader] = "true"; // the photo of the library with this content: nothing was written
                 }
 
-                return Results.Json(AppLibrary.ToApi(upload.Media), Json);
+                return Results.Json(await AppLibrary.ToApiAsync(db, me.RequiredId, upload.Media, CancellationToken.None), Json);
             });
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException && !ct.IsCancellationRequested)
@@ -595,6 +751,8 @@ public static class AppApiEndpoints
     private static async Task<IResult> WithLibraryAsync(string lib, AppDbContext db, CurrentUser me, HttpContext http, Func<long, Task<IResult>> change)
         => await AppLibrary.OpenAsync(db, me.RequiredId, lib, http.RequestAborted) is { } found ? await change(found.Storage.Id) : NotFound();
 
+    private static async Task<IResult> ResultAsync<T>(LibraryChange<T> change, Func<T, Task<IResult>> ok) => change.Ok ? await ok(change.Value!) : Result(change, _ => Results.Empty);
+
     private static IResult Result<T>(LibraryChange<T> change, Func<T, IResult> ok) => change.Status switch
     {
         ChangeStatus.Ok => ok(change.Value!),
@@ -620,8 +778,11 @@ public static class AppApiEndpoints
         return parsed.All(id => id > 0) ? parsed : null;
     }
 
-    /// <summary>Reads the JSON of a request; an empty, broken or not-JSON body answers 400 with a message.</summary>
-    private static async Task<(T? Value, IResult? Error)> BodyAsync<T>(HttpContext http)
+    /// <summary>
+    /// Reads the JSON of a request; an empty, broken or not-JSON body answers 400 with a message – <paramref name="named"/>: with the field a value of the wrong
+    /// kind is in (<c>{ "name": 5 }</c>: <c>name</c>; the endpoints of the people and the import).
+    /// </summary>
+    private static async Task<(T? Value, IResult? Error)> BodyAsync<T>(HttpContext http, bool named = false)
     {
         try
         {
@@ -630,7 +791,7 @@ public static class AppApiEndpoints
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
         {
-            return (default, Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body")));
+            return (default, Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"), named && ex is JsonException json ? FieldOf(json) : null));
         }
     }
 

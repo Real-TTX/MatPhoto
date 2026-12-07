@@ -343,24 +343,10 @@ public static class LibraryEndpoints
         // the folders of a storage (the pickers of the import: its source and its target)
         live.MapGet("/storages/{id:long}/folders", async (long id, string? path, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
         {
-            var found = await StorageAccess.FindAsync(db, me.RequiredId, id, ct: ct);
-            if (found is null)
-            {
-                return Results.NotFound();
-            }
-
-            try
-            {
-                var folder = PathGuard.Normalize(path ?? string.Empty);
-                var entries = await connections.Create(found.Value.Storage).ListAsync(folder, ct);
-                var folders = entries.Where(e => e.IsFolder && MediaFormats.IsScanned(e.Name)).OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
-                    .Select(e => new { name = e.Name, path = e.Path });
-                return Results.Json(new { path = folder, folders, files = entries.Count(e => !e.IsFolder && MediaFormats.IsMedia(e.Name)) }, Json);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                return Problem(StorageErrors.Message(ex));
-            }
+            var list = await ImportService.FoldersAsync(db, connections, me.RequiredId, id, path, ct);
+            return list.Status == ChangeStatus.NotFound ? Results.NotFound()
+                : !list.Ok ? Problem(list.Message)
+                : Results.Json(new { path = list.Value!.Path, folders = list.Value.Folders.Select(f => new { name = f.Name, path = f.Path }), files = list.Value.Files }, Json);
         });
 
         // the suggestions of the search of the header bar: albums, lists and places (the photos are on the page of the results)

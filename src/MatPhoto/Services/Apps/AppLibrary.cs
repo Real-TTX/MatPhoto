@@ -47,7 +47,8 @@ public sealed record ApiMedia(
     bool DevelopRead,
     string ContentHash,
     int? DurationMs = null,
-    ApiVideo? Video = null);
+    ApiVideo? Video = null,
+    bool Favorite = false);
 
 /// <summary>
 /// A video of the API (ThixPhoto's docs/MATPHOTO-API.md): its facts – <see cref="Width"/> and <see cref="Height"/> upright (the shape of its pixels and its own
@@ -78,9 +79,11 @@ public sealed record ApiCollectionInput(string? Id, string? Name, string? Descri
 /// <summary>
 /// The library as the API for apps sees it: a library is a library storage the person may see (its id is the id of the storage), an album is named by its folder,
 /// a photo by the id of its record. Every query goes through <see cref="StorageAccess"/> like the pages; what a person may not see does not exist (404).
-/// The change feed rests on the revision every change of a photo, an album or a list takes from one sequence of the database (triggers, migration AppApi).
+/// The change feed rests on the revision every change of a photo, an album or a list takes from one sequence of the database (triggers, migration AppApi; a
+/// favourite set or taken away too, migration FavoriteRevision). Every photo carries the heart of the account that asks (<see cref="ApiMedia.Favorite"/>).
+/// The people, the import and Explore of the apps are in the parts <c>AppLibrary.People.cs</c>, <c>AppLibrary.Import.cs</c>, <c>AppLibrary.Explore.cs</c>.
 /// </summary>
-public static class AppLibrary
+public static partial class AppLibrary
 {
     public const int DefaultPageSize = 500;
     public const int MaxPageSize = 1000;
@@ -119,14 +122,14 @@ public static class AppLibrary
     /// A page of the photos of a library in a stable order (by id); the cursor is the last id of the page before. The records as they are: no file is read (the
     /// scan reads the sidecars; one photo is read on demand by <see cref="PhotoAsync"/>).
     /// </summary>
-    public static async Task<ApiMediaPage> MediaAsync(AppDbContext db, long storageId, string? cursor, int? limit, CancellationToken ct = default)
+    public static async Task<ApiMediaPage> MediaAsync(AppDbContext db, long userId, long storageId, string? cursor, int? limit, CancellationToken ct = default)
     {
         var revision = await RevisionAsync(db, storageId, ct);
         var take = Math.Clamp(limit ?? DefaultPageSize, 1, MaxPageSize);
         var after = long.TryParse(cursor, NumberStyles.None, CultureInfo.InvariantCulture, out var last) ? last : 0;
         var rows = await LibraryService.Shown(db, [storageId]).Where(m => m.Id > after).OrderBy(m => m.Id).Take(take).ToListAsync(ct);
         var next = rows.Count == take ? rows[^1].Id.ToString(CultureInfo.InvariantCulture) : null;
-        return new ApiMediaPage(rows.Select(ToApi).ToList(), next, revision);
+        return new ApiMediaPage(await ToApiAsync(db, userId, rows, ct), next, revision);
     }
 
     /// <summary>
@@ -136,7 +139,7 @@ public static class AppLibrary
     /// reading; any error of that read answers the record as it is, with <c>developRead</c> false. Null when the library has no such photo – also when it went
     /// into the trash or became the video of a Live Photo while its sidecar was read (what a page does not show).
     /// </summary>
-    public static async Task<ApiMedia?> PhotoAsync(AppDbContext db, StorageConnections connections, Storage storage, string? id, CancellationToken ct = default)
+    public static async Task<ApiMedia?> PhotoAsync(AppDbContext db, StorageConnections connections, long userId, Storage storage, string? id, CancellationToken ct = default)
     {
         if (!long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var mediaId))
         {
@@ -145,7 +148,9 @@ public static class AppLibrary
 
         var media = await LibraryService.Shown(db, [storage.Id]).FirstOrDefaultAsync(m => m.Id == mediaId, ct);
         var read = media is null ? null : await MarkService.ReadIfUnreadAsync(db, connections, storage, media, ct);
-        return read is null || read.UpdateState == SoftEntity.Deleted || (read.Traits & MediaTraits.LiveVideo) != 0 || read.StorageId != storage.Id ? null : ToApi(read);
+        return read is null || read.UpdateState == SoftEntity.Deleted || (read.Traits & MediaTraits.LiveVideo) != 0 || read.StorageId != storage.Id
+            ? null
+            : await ToApiAsync(db, userId, read, ct);
     }
 
     /// <summary>
@@ -162,8 +167,60 @@ public static class AppLibrary
         var albums = await db.Albums.AsNoTracking().Where(a => a.StorageId == storageId && a.Revision > since).OrderBy(a => a.Path).Select(a => a.Path).ToListAsync(ct);
         var lists = await db.Collections.IgnoreQueryFilters()
             .AnyAsync(c => c.StorageId == storageId && c.Revision > since && (c.OwnerId == userId || c.IsShared), ct);
-        return new ApiChanges(items.Select(ToApi).ToList(), deleted.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToList(), albums, revision, lists);
+        return new ApiChanges(await ToApiAsync(db, userId, items, ct), deleted.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToList(), albums, revision, lists);
     }
+
+    // ---- favourites (the heart of the web, per account) ------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Sets or takes away the heart of the account on a photo of a library (<see cref="LibraryService.SetFavoriteAsync"/>: personal, a Viewer may) and answers the
+    /// photo; null when the library has no such photo the account sees. The photo comes through the change feed with its new heart (migration FavoriteRevision).
+    /// </summary>
+    public static async Task<ApiMedia?> SetFavoriteAsync(AppDbContext db, long userId, long storageId, string? id, bool favorite, CancellationToken ct = default)
+    {
+        if (!long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var mediaId)
+            || await LibraryService.Shown(db, [storageId]).FirstOrDefaultAsync(m => m.Id == mediaId, ct) is not { } media)
+        {
+            return null;
+        }
+
+        await LibraryService.SetFavoriteAsync(db, userId, [mediaId], favorite, ct);
+        return await ToApiAsync(db, userId, media, ct);
+    }
+
+    /// <summary>A flag of a body (<c>{ "favorite": true }</c>, the name in any case); null when the body is no object or the flag is no <c>true</c>/<c>false</c>.</summary>
+    public static bool? FlagOf(System.Text.Json.JsonElement body, string name)
+    {
+        if (body.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        bool? flag = null;
+        foreach (var property in body.EnumerateObject().Where(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (flag is not null || property.Value.ValueKind is not (System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False))
+            {
+                return null; // named twice, or no flag
+            }
+
+            flag = property.Value.GetBoolean();
+        }
+
+        return flag;
+    }
+
+    /// <summary>The photos as the API answers them, each with the heart of the account (one query for all of them).</summary>
+    public static async Task<List<ApiMedia>> ToApiAsync(AppDbContext db, long userId, IReadOnlyCollection<Media> media, CancellationToken ct = default)
+    {
+        var ids = media.Select(m => m.Id).Distinct().ToList();
+        var hearts = ids.Count == 0 ? [] : (await db.Favorites.Where(f => f.UserId == userId && ids.Contains(f.MediaId)).Select(f => f.MediaId).ToListAsync(ct)).ToHashSet();
+        return media.Select(m => ToApi(m, hearts.Contains(m.Id))).ToList();
+    }
+
+    /// <summary>A photo as the API answers it, with the heart of the account.</summary>
+    public static async Task<ApiMedia> ToApiAsync(AppDbContext db, long userId, Media media, CancellationToken ct = default)
+        => (await ToApiAsync(db, userId, [media], ct))[0];
 
     /// <summary>Every album of a library, also the empty ones (made by an app and not filled yet).</summary>
     public static async Task<IReadOnlyList<ApiAlbum>> AlbumsAsync(AppDbContext db, long storageId, CancellationToken ct = default)
@@ -452,7 +509,11 @@ public static class AppLibrary
 
     // ---- the shape of a photo -------------------------------------------------------------------------------------------------------------
 
-    public static ApiMedia ToApi(Media m)
+    /// <summary>
+    /// A photo as the API answers it; <paramref name="favorite"/>: the heart of the account that asks (<see cref="ToApiAsync(AppDbContext, long, Media, CancellationToken)"/>
+    /// looks it up). It is no part of <see cref="VersionOf"/>: the version is the same for every account.
+    /// </summary>
+    public static ApiMedia ToApi(Media m, bool favorite)
     {
         var develop = DevelopSettings.FromJson(m.Develop);
         return new ApiMedia(
@@ -483,7 +544,8 @@ public static class AppLibrary
             MarkService.IsRead(m),
             m.ContentHash,
             m.DurationMs,
-            m.Type == MediaType.Video ? VideoOf(m, develop) : null);
+            m.Type == MediaType.Video ? VideoOf(m, develop) : null,
+            favorite);
     }
 
     /// <summary>

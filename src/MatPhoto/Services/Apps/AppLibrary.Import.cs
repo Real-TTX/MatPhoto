@@ -1,0 +1,256 @@
+using System.Globalization;
+using MatPhoto.Data;
+using MatPhoto.Localization;
+using MatPhoto.Services.Library;
+using MatPhoto.Services.Storages;
+using Microsoft.EntityFrameworkCore;
+
+namespace MatPhoto.Services.Apps;
+
+// The smart import of the apps (a folder of a storage: the inbox a phone syncs to, a card), the shapes on the wire.
+
+/// <summary>What the start of an import offers the account: the storages it may read (<c>canMove</c>: it may move out of them) and the libraries it may import into.</summary>
+public sealed record ApiImportChoices(IReadOnlyList<ApiImportSource> Sources, IReadOnlyList<ApiImportTarget> Targets);
+
+public sealed record ApiImportSource(string Id, string Name, bool CanMove);
+
+public sealed record ApiImportTarget(string Id, string Name);
+
+/// <summary>A folder of a storage (the source folder to pick): its name and its path relative to the storage.</summary>
+public sealed record ApiFolder(string Name, string Path);
+
+public sealed record ApiImportStarted(string Token);
+
+/// <summary>Where an import reads: a folder of a storage (<c>kind</c> <c>storage</c>) or the files uploaded in the web (<c>upload</c>, without storage and path).</summary>
+public sealed record ApiImportFrom(string Kind, string? Storage, string? Name, string? Path, bool Move);
+
+/// <summary>Where the new albums go: a library (null until one is chosen) and the folder in it (empty: its top).</summary>
+public sealed record ApiImportInto(string? Library, string Folder);
+
+/// <summary>An album that exists (the one a group goes into).</summary>
+public sealed record ApiAlbumRef(string Id, string Library, string Path);
+
+/// <summary>A file of an import: <c>duplicate</c> = it is in the library already or came twice in this import (it stays out).</summary>
+public sealed record ApiImportItem(string Id, string FileName, string Kind, DateTime? TakenDate, string? City, bool Duplicate, string State, string? Error);
+
+/// <summary>A suggested album: its reason (<c>time</c>, <c>place</c>, <c>folder</c>, <c>screenshots</c>, <c>nodate</c>) and the words the review page shows for it.</summary>
+public sealed record ApiImportGroup(string Id, int Position, string Name, DateTime? StartDate, DateTime? EndDate, string? Place, string Reason, string ReasonText, bool Include,
+    ApiAlbumRef? ExistingAlbum, int ItemCount, IReadOnlyList<ApiImportItem> Items);
+
+/// <summary>An album a group may go into instead of a new folder (those of dates near the import, of the libraries the account may change).</summary>
+public sealed record ApiAlbumChoice(string Id, string Library, string Path, string Name, DateTime? StartDate);
+
+/// <summary>
+/// An import as the review page shows it. Besides the contract: <c>duplicates</c> (the files left out because they are there already), <c>unreadable</c> (the
+/// files that could not be read) and <c>inPlace</c> (a library sorted in place: the files are moved within it, the albums go to its top).
+/// </summary>
+public sealed record ApiImport(string Token, string State, ApiImportFrom Source, int Total, int Done, int Imported, int Skipped, int Failed, string? Message, ApiImportInto Target,
+    IReadOnlyList<ApiImportGroup> Groups, IReadOnlyList<ApiAlbumChoice> AlbumChoices, IReadOnlyList<ApiImportItem> Duplicates, IReadOnlyList<ApiImportItem> Unreadable, bool InPlace);
+
+/// <summary>An import of the history: <c>source</c> is the name of the storage (or the words for an upload of the web).</summary>
+public sealed record ApiImportRow(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate);
+
+/// <summary>What an app sends to start an import of a folder of a storage.</summary>
+public sealed record ApiImportInput(string? Storage, string? Path, bool? Move);
+
+/// <summary>
+/// The decisions of the review: the target (left out or a part null: as it is), per group its name, whether it is imported and the album it goes into (null: a
+/// new folder); groups left out stay as they are. <c>start</c> runs the import.
+/// </summary>
+public sealed record ApiImportDecision(ApiImportTargetInput? Target, IReadOnlyList<ApiImportGroupInput>? Groups, bool? Start);
+
+public sealed record ApiImportTargetInput(string? Library, string? Folder);
+
+public sealed record ApiImportGroupInput(string? Id, string? Name, bool? Include, string? ExistingAlbum);
+
+public static partial class AppLibrary
+{
+    /// <summary>How the history is cut (as the page History reads it).</summary>
+    private const int HistoryTaken = 1000;
+
+    /// <summary>
+    /// What the import page offers the account (<see cref="ImportService.SourcesAsync"/>); forbidden when it may not import at all (no library it may change: the
+    /// web shows no import then).
+    /// </summary>
+    public static async Task<LibraryChange<ApiImportChoices>> ImportChoicesAsync(AppDbContext db, long userId, CancellationToken ct = default)
+    {
+        var choices = await ImportService.SourcesAsync(db, userId, ct);
+        return choices.Targets.Count == 0
+            ? LibraryChange<ApiImportChoices>.Fail(ChangeStatus.Forbidden, Text.T("Api.Error.NoImport"))
+            : LibraryChange<ApiImportChoices>.Success(new ApiImportChoices(
+                choices.Sources.Select(s => new ApiImportSource(IdText(s.Storage.Id), s.Storage.Name, s.CanMove)).ToList(),
+                choices.Targets.Select(t => new ApiImportTarget(IdText(t.Id), t.Name)).ToList()));
+    }
+
+    /// <summary>The folders in a folder of a storage the account may read (the suggestions of the web's picker, <see cref="ImportService.FoldersAsync"/>).</summary>
+    public static async Task<LibraryChange<IReadOnlyList<ApiFolder>>> ImportFoldersAsync(AppDbContext db, StorageConnections connections, long userId, string? storage,
+        string? path, CancellationToken ct = default)
+    {
+        if (Id(storage) is not { } storageId)
+        {
+            return LibraryChange<IReadOnlyList<ApiFolder>>.Fail(ChangeStatus.NotFound);
+        }
+
+        var list = await ImportService.FoldersAsync(db, connections, userId, storageId, path, ct);
+        return list.Ok
+            ? LibraryChange<IReadOnlyList<ApiFolder>>.Success(list.Value!.Folders.Select(f => new ApiFolder(f.Name, f.Path)).ToList())
+            : LibraryChange<IReadOnlyList<ApiFolder>>.Fail(list.Status, list.Message, list.Field);
+    }
+
+    /// <summary>
+    /// Starts an import of a folder of a storage, as the import page does (<see cref="ImportService.CreateFromStorageAsync"/>; the caller wakes the worker). Forbidden
+    /// when the account may not import at all; the refusals of the page on their fields (<c>storage</c>, <c>move</c>, <c>path</c>).
+    /// </summary>
+    public static async Task<LibraryChange<ApiImportStarted>> StartImportAsync(AppDbContext db, long userId, ApiImportInput input, CancellationToken ct = default)
+    {
+        if ((await AlbumService.TargetsAsync(db, userId, ct)).Count == 0)
+        {
+            return LibraryChange<ApiImportStarted>.Fail(ChangeStatus.Forbidden, Text.T("Api.Error.NoImport"));
+        }
+
+        if (Id(input.Storage) is not { } storageId)
+        {
+            return LibraryChange<ApiImportStarted>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.Source"), "storage");
+        }
+
+        var outcome = await ImportService.CreateFromStorageAsync(db, userId, storageId, input.Path, input.Move == true, ct);
+        return outcome.Ok
+            ? LibraryChange<ApiImportStarted>.Success(new ApiImportStarted(outcome.Value.ToString("n")))
+            : LibraryChange<ApiImportStarted>.Fail(ChangeStatus.Invalid, outcome.Error, outcome.Field);
+    }
+
+    /// <summary>An import of the account as the review page shows it; null for an import of somebody else or none (404).</summary>
+    public static async Task<ApiImport?> ImportAsync(AppDbContext db, long userId, string? token, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(token, out var key) || await ImportService.GetAsync(db, userId, key, ct) is not { } view)
+        {
+            return null;
+        }
+
+        var albumIds = view.Groups.Where(g => g.ExistingAlbumId is not null).Select(g => g.ExistingAlbumId!.Value).Distinct().ToList();
+        var albums = await db.Albums.IgnoreQueryFilters().AsNoTracking().Where(a => albumIds.Contains(a.Id)).ToDictionaryAsync(a => a.Id, a => new ApiAlbumRef(IdText(a.Id), IdText(a.StorageId), a.Path), ct);
+        var choices = view.State == ImportState.Review ? await ImportService.AlbumChoicesAsync(db, userId, view, ct) : [];
+        var source = view.Source == ImportSource.Upload
+            ? new ApiImportFrom("upload", null, Text.T("Import.Source.Upload"), null, false)
+            : new ApiImportFrom("storage", view.SourceStorageId is { } sourceId ? IdText(sourceId) : null, view.SourceName, view.SourcePath, view.MoveFiles);
+        return new ApiImport(view.Token.ToString("n"), StateName(view.State), source, view.TotalCount, view.DoneCount, view.ImportedCount, view.SkippedCount, view.FailedCount,
+            view.Message, new ApiImportInto(view.TargetStorageId is { } target ? IdText(target) : null, view.TargetFolder),
+            view.Groups.Select(g => new ApiImportGroup(IdText(g.Id), g.Position, g.Name, g.StartDate, g.EndDate, g.Place, g.Reason, Text.T("Import.Reason." + g.Reason), g.Include,
+                g.ExistingAlbumId is { } album ? albums.GetValueOrDefault(album) : null, g.Items.Count, g.Items.Select(ToApi).ToList())).ToList(),
+            choices.Select(c => new ApiAlbumChoice(IdText(c.Id), IdText(c.StorageId), c.Path, c.Name, c.StartDate)).ToList(),
+            view.Duplicates.Select(ToApi).ToList(), view.Unreadable.Select(ToApi).ToList(), view.InPlace);
+    }
+
+    /// <summary>The thumbnail of a file of an import of the account (the review page shows it), or null when it has none (yet).</summary>
+    public static async Task<byte[]?> ImportThumbAsync(AppDbContext db, ThumbnailCache cache, long userId, string? token, string? item, CancellationToken ct = default)
+        => Guid.TryParse(token, out var key) && Id(item) is { } itemId && await ImportService.ItemHashAsync(db, userId, key, itemId, ct) is { } hash
+            ? await cache.ReadAsync(hash, ThumbKind.Thumb, ct)
+            : null;
+
+    /// <summary>
+    /// The decisions of the review page (<see cref="ImportService.DecideAsync"/>) and, with <c>start</c>, the run (the caller wakes the worker); answers the import.
+    /// Not found for an import of somebody else, a conflict for one that waits for no decision (any more). The first refusal of the page on its field:
+    /// <c>target.library</c>, <c>target.folder</c>, <c>groups</c> (nothing switched on, a group without a number) or <c>group:&lt;id&gt;</c> (a group without a
+    /// name, an album it cannot go into).
+    /// </summary>
+    public static async Task<LibraryChange<ApiImport>> DecideImportAsync(AppDbContext db, long userId, string? token, ApiImportDecision input, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(token, out var key) || await ImportService.GetAsync(db, userId, key, ct) is not { } view)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.NotFound);
+        }
+
+        if (view.State != ImportState.Review)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.ImportNotReview"));
+        }
+
+        long? target = view.TargetStorageId;
+        if (input.Target?.Library is { } library)
+        {
+            if (Id(library) is not { } chosen)
+            {
+                return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.Target"), "target.library");
+            }
+
+            target = chosen;
+        }
+
+        // what the app sent of a group (a name or include left out: as it is), the groups it left out as they are – every group decided, as the page sends
+        // them, so the target is checked whenever a group needs one
+        var sent = new Dictionary<long, ImportGroupDecision>();
+        foreach (var group in input.Groups ?? [])
+        {
+            if (Id(group.Id) is not { } groupId)
+            {
+                return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.ImportGroup"), "groups");
+            }
+
+            long? album = null;
+            if (group.ExistingAlbum is { } existing)
+            {
+                if (Id(existing) is not { } albumId)
+                {
+                    return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.Album"), GroupField(groupId));
+                }
+
+                album = albumId;
+            }
+
+            var current = view.Groups.FirstOrDefault(g => g.Id == groupId);
+            sent[groupId] = new ImportGroupDecision(groupId, group.Name ?? current?.Name, group.Include ?? current?.Include ?? true, album);
+        }
+
+        var groups = view.Groups.Select(g => sent.GetValueOrDefault(g.Id) ?? new ImportGroupDecision(g.Id, g.Name, g.Include, g.ExistingAlbumId)).ToList();
+        var decision = new ImportDecision(target, input.Target?.Folder ?? view.TargetFolder, groups);
+        var start = input.Start == true;
+        var (found, errors) = await ImportService.DecideAsync(db, userId, key, decision, start, ct);
+        if (!found)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.ImportNotReview"));
+        }
+
+        if (errors.FirstOrDefault() is { } error)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, error.Message, error.Field switch
+            {
+                "TargetStorageId" => "target.library",
+                "TargetFolder" => "target.folder",
+                "Groups" => "groups",
+                var field when field.StartsWith("Group", StringComparison.Ordinal) => "group:" + field["Group".Length..],
+                var field => field,
+            });
+        }
+
+        return await ImportAsync(db, userId, token, ct) is { } answer ? LibraryChange<ApiImport>.Success(answer) : LibraryChange<ApiImport>.Fail(ChangeStatus.NotFound);
+    }
+
+    /// <summary>Cancels an import of the account that does not run and is not done (its uploads go); not found for somebody else's, a conflict otherwise.</summary>
+    public static async Task<LibraryChange<bool>> CancelImportAsync(AppDbContext db, long userId, string? token, string dataDirectory, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(token, out var key) || await ImportService.GetAsync(db, userId, key, ct) is null)
+        {
+            return LibraryChange<bool>.Fail(ChangeStatus.NotFound);
+        }
+
+        return await ImportService.CancelAsync(db, userId, key, dataDirectory, ct)
+            ? LibraryChange<bool>.Success(true)
+            : LibraryChange<bool>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.ImportRunning"));
+    }
+
+    /// <summary>The imports of the account, newest first (the page History).</summary>
+    public static async Task<IReadOnlyList<ApiImportRow>> ImportHistoryAsync(AppDbContext db, long userId, CancellationToken ct = default)
+        => (await ImportService.HistoryAsync(db, userId, HistoryTaken, ct)).Select(r => new ApiImportRow(r.Token.ToString("n"),
+            r.Source == ImportSource.Upload ? Text.T("Import.Source.Upload") : r.SourceName ?? string.Empty, StateName(r.State), r.TotalCount, r.ImportedCount, r.SkippedCount,
+            r.FailedCount, Utc(r.CreateDate), r.FinishedDate is { } finished ? Utc(finished) : null)).ToList();
+
+    /// <summary>The field of a group of the review in an error: <c>group:&lt;id&gt;</c>.</summary>
+    public static string GroupField(long groupId) => "group:" + IdText(groupId);
+
+    private static ApiImportItem ToApi(ImportItemView i) => new(IdText(i.Id), i.FileName, i.Type == MediaType.Video ? "video" : "photo", i.TakenDate, i.City,
+        i.DuplicateOfMediaId is not null || i.DuplicateOfItemId is not null, i.State.ToString().ToLowerInvariant(), i.Error);
+
+    private static string StateName(ImportState state) => state.ToString().ToLowerInvariant();
+
+    private static DateTimeOffset Utc(DateTime time) => new(DateTime.SpecifyKind(time, DateTimeKind.Utc));
+}
