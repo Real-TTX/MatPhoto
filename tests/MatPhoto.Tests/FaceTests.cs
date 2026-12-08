@@ -86,7 +86,7 @@ public sealed class FaceTests(ITestOutputHelper output)
             new(7, null, Somebody(), Ignored: true),
         };
 
-        var changes = FaceGrouping.Group(faces, [1, 2, 3, 4, 5, 7], new HashSet<(long, long)>());
+        var changes = FaceGrouping.Group(faces, [new(70, false)], new HashSet<(long, long)>()).Assigned;
         Assert.Equal(70, changes[1]);
         Assert.Equal(70, changes[2]);
         Assert.Equal(70, changes[3]);
@@ -94,16 +94,111 @@ public sealed class FaceTests(ITestOutputHelper output)
         Assert.False(changes.ContainsKey(7));
 
         // a third face of Ben: now he is a new person (a negative number), all three of them
-        faces.Add(new GroupFace(8, null, Near(ben)));
-        var next = FaceGrouping.Group(faces, [8], new HashSet<(long, long)>());
+        faces = [.. faces.Select(f => changes.TryGetValue(f.Id, out var p) ? f with { PersonId = p } : f), new GroupFace(8, null, Near(ben))];
+        var next = FaceGrouping.Group(faces, [new(70, false)], new HashSet<(long, long)>()).Assigned;
         Assert.Equal(3, next.Count);
         Assert.True(next[8] < 0);
         Assert.Equal(next[8], next[4]);
         Assert.Equal(next[8], next[5]);
 
         // a face that is "not Anna" does not go to her
-        var rejected = FaceGrouping.Group([new(1, null, Near(anna)), new(6, 70, Near(anna))], [1], new HashSet<(long, long)> { (1, 70) });
-        Assert.Empty(rejected);
+        var rejected = FaceGrouping.Group([new(1, null, Near(anna)), new(6, 70, Near(anna))], [new(70, false)], new HashSet<(long, long)> { (1, 70) });
+        Assert.True(rejected.IsEmpty);
+    }
+
+    /// <summary>Two people of random features (in 128 dimensions nearly at right angles) and faces at a chosen likeness to them.</summary>
+    private sealed class Faces(int seed)
+    {
+        private readonly Random _random = new(seed);
+        private long _next = 1;
+
+        public float[] Somebody() => FaceEngine.Normalize(Enumerable.Range(0, 128).Select(_ => (float)(_random.NextDouble() - 0.5)).ToArray());
+
+        public float[] Near(float[] centre) => FaceEngine.Normalize(centre.Select(v => v + (float)(_random.NextDouble() - 0.5) * 0.04f).ToArray());
+
+        /// <summary>Features with exactly this cosine to <paramref name="centre"/>, the rest of them random.</summary>
+        public float[] At(float[] centre, float cosine)
+        {
+            var other = Somebody();
+            var along = FaceGrouping.Dot(other, centre);
+            var across = FaceEngine.Normalize(other.Select((v, i) => v - along * centre[i]).ToArray());
+            return FaceEngine.Normalize(centre.Select((v, i) => cosine * v + MathF.Sqrt(1 - cosine * cosine) * across[i]).ToArray());
+        }
+
+        public GroupFace Face(float[] features, long? person = null, bool confirmed = false, float? align = null) => new(_next++, person, features, confirmed, AlignError: align);
+    }
+
+    [Fact]
+    public void A_face_between_two_people_joins_neither_and_chains_none_together()
+    {
+        var f = new Faces(17);
+        var anna = f.Somebody();
+        var ben = f.Somebody();
+        List<GroupFace> faces = [f.Face(f.Near(anna), 70), f.Face(f.Near(anna), 70), f.Face(f.Near(anna), 70), f.Face(f.Near(ben), 71), f.Face(f.Near(ben), 71), f.Face(f.Near(ben), 71)];
+
+        // as alike to Anna as to Ben (0.7 to both: once enough for the old grouping, which joined it to one of them and then everything alike to it)
+        var between = f.Face(FaceEngine.Normalize(anna.Zip(ben, (a, b) => a + b).ToArray()));
+        var grouping = FaceGrouping.Group([.. faces, between], [new(70, false), new(71, false)], new HashSet<(long, long)>());
+        Assert.True(grouping.IsEmpty);
+
+        // a face near Anna joins her, even turned aside when it is alike enough
+        var near = f.Face(f.At(anna, 0.7f), align: 12);
+        Assert.Equal(70, FaceGrouping.Group([.. faces, near], [new(70, false), new(71, false)], new HashSet<(long, long)>()).Assigned[near.Id]);
+    }
+
+    [Fact]
+    public void A_face_turned_aside_needs_more_to_join_and_starts_nobody()
+    {
+        var f = new Faces(19);
+        var anna = f.Somebody();
+        var carl = f.Somebody();
+        List<GroupFace> faces = [f.Face(f.Near(anna), 70), f.Face(f.Near(anna), 70), f.Face(f.Near(anna), 70)];
+        var ahead = f.Face(f.At(anna, 0.58f), align: 3);
+        var aside = f.Face(f.At(anna, 0.58f), align: 12);
+        var grouping = FaceGrouping.Group([.. faces, ahead, aside], [new(70, false)], new HashSet<(long, long)>());
+        Assert.Equal(70, grouping.Assigned[ahead.Id]);
+        Assert.False(grouping.Assigned.ContainsKey(aside.Id));
+
+        // three faces of Carl, all turned aside: no person of them; looking ahead they are one
+        List<GroupFace> turned = [f.Face(f.Near(carl), align: 14), f.Face(f.Near(carl), align: 14), f.Face(f.Near(carl), align: 14)];
+        Assert.True(FaceGrouping.Group(turned, [], new HashSet<(long, long)>()).IsEmpty);
+        var clear = FaceGrouping.Group([.. turned.Select(t => t with { AlignError = 2 })], [], new HashSet<(long, long)>());
+        Assert.Single(clear.Assigned.Values.Distinct());
+        Assert.Equal(3, clear.Assigned.Count);
+    }
+
+    [Fact]
+    public void One_person_in_two_groups_becomes_one_a_stranger_leaves_and_decisions_stay()
+    {
+        var f = new Faces(23);
+        var anna = f.Somebody();
+        var stranger = f.Somebody();
+        List<GroupFace> faces =
+        [
+            f.Face(f.Near(anna), 70), f.Face(f.Near(anna), 70), f.Face(f.Near(anna), 70), f.Face(f.Near(anna), 70),
+            f.Face(f.Near(anna), 71), f.Face(f.Near(anna), 71),
+        ];
+
+        // Anna in two groups: the smaller one joins the larger, its faces with it
+        var grouping = FaceGrouping.Group(faces, [new(70, false), new(71, false)], new HashSet<(long, long)>());
+        Assert.Equal(71, Assert.Single(grouping.Merged).Key);
+        Assert.Equal(70, grouping.Merged[71]);
+        Assert.Equal([70, 70], grouping.Assigned.Values);
+
+        // a named person stays, whatever its size; two named people are never joined; nor is a hidden one
+        Assert.Equal(71, FaceGrouping.Group(faces, [new(70, false), new(71, true)], new HashSet<(long, long)>()).Merged[70]);
+        Assert.True(FaceGrouping.Group(faces, [new(70, true), new(71, true)], new HashSet<(long, long)>()).IsEmpty);
+        Assert.True(FaceGrouping.Group(faces, [new(70, false), new(71, false, Hidden: true)], new HashSet<(long, long)>()).IsEmpty);
+
+        // a face of one that is "not" the other keeps them apart
+        Assert.True(FaceGrouping.Group(faces, [new(70, false), new(71, false)], new HashSet<(long, long)> { (faces[4].Id, 70) }).IsEmpty);
+
+        // a stranger in Anna's group leaves it; one a person put there stays
+        var odd = f.Face(stranger, 70);
+        var put = f.Face(f.Somebody(), 70, confirmed: true);
+        var tidy = FaceGrouping.Group([.. faces.Take(4), odd, put], [new(70, false)], new HashSet<(long, long)>());
+        Assert.Equal([odd.Id], tidy.Released);
+        Assert.Empty(tidy.Assigned);
     }
 
     [Fact]

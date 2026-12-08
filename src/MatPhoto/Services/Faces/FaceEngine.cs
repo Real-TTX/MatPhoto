@@ -4,8 +4,11 @@ using Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace MatPhoto.Services.Faces;
 
-/// <summary>A face found on a picture: its box relative to the picture (0 to 1), how sure the detector was, and its features (128 numbers of length 1).</summary>
-public sealed record FoundFace(float X, float Y, float Width, float Height, float Score, float[] Embedding);
+/// <summary>
+/// A face found on a picture: its box relative to the picture (0 to 1), how sure the detector was, its features (128 numbers of length 1) and how far its five
+/// points lie from those of a face looking straight ahead (<see cref="FaceEngine.AlignError"/>).
+/// </summary>
+public sealed record FoundFace(float X, float Y, float Width, float Height, float Score, float[] Embedding, float AlignError = 0);
 
 /// <summary>A face as the detector sees it, in pixels of the picture it looked at: the box and five points (the eyes, the nose, the corners of the mouth).</summary>
 public sealed record DetectedFace(float X, float Y, float Width, float Height, float Score, (float X, float Y)[] Landmarks);
@@ -148,7 +151,8 @@ public sealed class FaceEngine : IDisposable
             var embedding = Embed(aligned);
             var x = Math.Clamp(face.X / width, 0f, 1f);
             var y = Math.Clamp(face.Y / height, 0f, 1f);
-            found.Add(new FoundFace(x, y, Math.Clamp(face.Width / width, 0f, 1f - x), Math.Clamp(face.Height / height, 0f, 1f - y), face.Score, embedding));
+            found.Add(new FoundFace(x, y, Math.Clamp(face.Width / width, 0f, 1f - x), Math.Clamp(face.Height / height, 0f, 1f - y), face.Score, embedding,
+                AlignError(face.Landmarks)));
         }
 
         return found;
@@ -273,6 +277,25 @@ public sealed class FaceEngine : IDisposable
         var a = (float)(dot / norm);
         var b = (float)(cross / norm);
         return (a, b, tx - (a * fx - b * fy), ty - (b * fx + a * fy));
+    }
+
+    /// <summary>
+    /// How far the five points of a face lie from the template once the face is turned and scaled onto it (the root of the mean square, in pixels of the face of
+    /// 112 × 112): a face looking straight ahead 2 to 4, one turned aside, looking down or half hidden (a hand, a kiss, a hood) much more – its features are
+    /// less sure.
+    /// </summary>
+    public static float AlignError((float X, float Y)[] landmarks)
+    {
+        var (a, b, tx, ty) = Similarity(landmarks, Template);
+        double sum = 0;
+        for (var i = 0; i < landmarks.Length; i++)
+        {
+            var u = a * landmarks[i].X - b * landmarks[i].Y + tx - Template[i].X;
+            var v = b * landmarks[i].X + a * landmarks[i].Y + ty - Template[i].Y;
+            sum += u * u + v * v;
+        }
+
+        return (float)Math.Sqrt(sum / landmarks.Length);
     }
 
     /// <summary>The face turned and scaled onto the template: 112 × 112 RGB, every pixel read back from the picture (bilinear; black outside of it).</summary>

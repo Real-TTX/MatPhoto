@@ -73,7 +73,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   storage at once with its sidecar and the time of the device, the same folder the same day, waiting after its import left a file and `(2)` then, nobody
   else's, chosen again and gone with its record –, the data volume for a library without one; named anew with its records and switched off),
   duplicates, lists, shared links (what a link shows, expiry, withdrawal), an import with the sidecars – own, Lightroom's in another case – and the times of
-  the files (copied; moved: the sidecars leave the source; an upload with a sidecar of its folder and the time of the device), people (grouping, naming, joining, "not this person", forgetting; names through the
+  the files (copied; moved: the sidecars leave the source; an upload with a sidecar of its folder and the time of the device), people (grouping – a person of two people and a person twice grouped anew once, the larger part keeping its number, a named one as it is –, naming, joining, "not this person", forgetting; names through the
   sidecars both ways: regions ThixPhoto wrote read by the scan, a face the grouping puts to a named person named in its sidecar, a name given in MatPhoto in
   every sidecar of the person with the regions of others kept, a star of the web keeping them, a name another app took away leaving the face without it). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: the edit page moves an album only when "Liegt in" was changed, a save keeps the name of the folder while its date and title stay, a path of the apps of any length a dated title makes and no part too long for a file system (more than 255 characters, or more than 120 and 255 bytes in UTF-8: 400, not the storage's 500), the line of an album in the suggestions of the search ("in Urlaube"), the card of an album says the number before the dates, a scan keeps the places changes touched while it runs however long it reads (`LibraryChanges`; a folder whose album record a change made covers only that record), names, dates, places, scopes, the import suggestion, dHash,
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German.
@@ -185,7 +185,7 @@ src/MatPhoto
   Infrastructure.cs          HealthCheck (--healthcheck), Database.MigrateWithRetry, SecurityHeaders (CSP), MaintenanceService (InstanceService.CleanUpAsync every 6 h)
   Data/                      Entities.cs (User, UserSession, Storage(+StorageAccess), Album, Media (+ marks, Develop, DevelopHash, SidecarReader, SidecarFailures, Revision),
                              MediaFavorite, Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item,
-                             Activity, SystemSetting (+ DevelopKeys, VideoPrepare, VideoCacheGb), TrashItem, AppToken, DeviceLink, ImportFolder (a folder of the
+                             Activity, SystemSetting (+ DevelopKeys, VideoPrepare, VideoCacheGb, FaceGrouping), TrashItem, AppToken, DeviceLink, ImportFolder (a folder of the
                              import folder of a library and whose it is: web | device), Device (a phone of a person by its X-Mat-Device id: library, selection,
                              AutoSort), BackupItem (a file of a device: asset + resource, hash, size, path, Waiting | Imported | There | Discarded, MediaId);
                              Storage.ImportPath (the import folder, `Imports`), ImportSession.Inbox/Automatic; Media's videos: AudioCodec,
@@ -196,7 +196,8 @@ src/MatPhoto
                              album a record the trash of an album deleted lay in; Videos: the play of the videos, every video of before Pending for the worker to probe;
                              VideoEdits: `Media.VideoEdit`, `StripState`, the trigger also counts `VideoEdit` and `DurationMs`; FavoriteRevision: a row of
                              `MediaFavorite` coming or going gives its photo the next revision; DeviceBackup: ImportFolder, Device, BackupItem, the import folder
-                             `Imports` for every library that is not read-only – not where albums lie in `Imports` or the default import folder is there)
+                             `Imports` for every library that is not read-only – not where albums lie in `Imports` or the default import folder is there; FaceQuality:
+                             `Face.AlignError`, `SystemSetting.FaceGrouping`, every photo with faces looked at once more)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
                              the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore/Backup: MatMobile's people, smart import,
                              Explore and the backup of a device – `backup/*` with the header X-Mat-Device, `import/waiting` – over PeopleService, ImportService,
@@ -235,8 +236,14 @@ src/MatPhoto
                              /s/{token}/media/{id}/thumb|preview|original, /s/{token}/zip: the page of a link, without an account; a developed picture that cannot be
                              made now is answered undeveloped with `X-MatPhoto-Picture: undeveloped` and `no-store`, the API's pictures too)
   Services/Faces/           the people: FaceEngine (ONNX Runtime: YuNet finds faces in 640 × 640 with five points, the face is turned onto the ArcFace template
-                             112 × 112, SFace makes 128 numbers of length 1), FaceGrouping (pure: a face joins the person of the most alike face ≥ 0.42, else 3 alike
-                             faces ≥ 0.47 make a new person without a name), FaceWorker (hosted: previews of the cache, newest first, then grouping), FaceCrops
+                             112 × 112, SFace makes 128 numbers of length 1; `AlignError`: how far the five points lie from the template once aligned – 2 to 4 for a face
+                             looking ahead, much more turned aside or half hidden), FaceGrouping (pure, by the CENTRES of the people – never by one alike face, which
+                             chained two women into one person of 386 faces: a face nobody decided about leaves its person below 0.45 to its centre; a face without a
+                             person joins the person whose centre is most alike, 0.55 – 0.62 turned aside (AlignError > 8) or unsure (score < 0.86) – and 0.05 more
+                             than the next; clear faces left over make new people by average linkage ≥ 0.55, 3 or more; people with centres ≥ 0.6 become one – never
+                             two named, never a hidden one, never against a "not this person"; `Revision`), FaceWorker (hosted: previews of the cache, newest first –
+                             a face found again where one was keeps its person –, then grouping; a new `FaceGrouping.Revision` groups the people nobody decided about –
+                             no name, not hidden, no face confirmed – anew once, a new person mostly of one of them keeps its number), FaceCrops
                              (round pictures of faces), PeopleSidecars (the names in the sidecars: ApplyAsync – the regions a scan read onto the faces –, WriteAsync – the
                              photos whose names changed, `Media.FaceRegionsWanted` –, WantedAsync), PeopleService (business layer: list, name – a name another person has joins them –, merge, hide, "not this
                              person", forget, a face to a person by name (`AssignAsync`: the viewer's "who is this?", splitting a group on the page Edit; a new

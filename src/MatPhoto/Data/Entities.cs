@@ -709,6 +709,12 @@ public sealed class Face : Entity
 
     public float[] Embedding { get; set; } = [];
 
+    /// <summary>
+    /// How far its five points lay from those of a face looking straight ahead (<see cref="Services.Faces.FaceEngine.AlignError"/>, pixels of 112): a face turned
+    /// aside or half hidden needs more to join a person and starts none. Null: found before it was measured (looked at again once, <c>FaceQuality</c>).
+    /// </summary>
+    public float? AlignError { get; set; }
+
     /// <summary>The grouping looked at it (a new face is looked at once; it may still be without a person).</summary>
     public bool Clustered { get; set; }
 
@@ -1228,4 +1234,10 @@ public sealed class SystemSetting : Entity
     /// one at the start makes the key of every development again (<see cref="Services.Library.MarkService.RekeyAsync"/>).
     /// </summary>
     public string? DevelopKeys { get; set; }
+
+    /// <summary>
+    /// The revision of the grouping of faces the people were made with (<see cref="Services.Faces.FaceGrouping.Revision"/>); a lower one: the worker groups the
+    /// people nobody decided about anew once the faces of before were looked at again.
+    /// </summary>
+    public int FaceGrouping { get; set; }
 }

@@ -581,6 +581,9 @@ namespace MatPhoto.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<float?>("AlignError")
+                        .HasColumnType("real");
+
                     b.Property<bool>("Clustered")
                         .HasColumnType("boolean");
 
@@ -1598,6 +1601,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<string>("DevelopKeys")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<int>("FaceGrouping")
+                        .HasColumnType("integer");
 
                     b.Property<bool>("FacesEnabled")
                         .HasColumnType("boolean");

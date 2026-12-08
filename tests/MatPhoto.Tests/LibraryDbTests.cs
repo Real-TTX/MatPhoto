@@ -2970,6 +2970,64 @@ public sealed class LibraryDbTests : IAsyncLifetime
     }
 
     [DbFact]
+    public async Task A_new_grouping_groups_the_people_nobody_decided_about_anew()
+    {
+        var (storage, anna, _) = await SetUpAsync();
+        await ScanAsync(storage.Id);
+        var db = _database!.Db;
+        var photos = await db.Media.OrderBy(m => m.Id).Select(m => m.Id).ToListAsync();
+        var random = new Random(29);
+        float[] Near(float[] centre) => Services.Faces.FaceEngine.Normalize(centre.Select(v => v + (float)(random.NextDouble() - 0.5) * 0.04f).ToArray());
+        float[] Somebody() => Services.Faces.FaceEngine.Normalize(Enumerable.Range(0, 128).Select(_ => (float)(random.NextDouble() - 0.5)).ToArray());
+
+        // the old grouping made one person of two women (chained over a face between them) and another person of Lena again; Max has a name
+        var (lena, mia, max) = (Somebody(), Somebody(), Somebody());
+        var both = new Person();
+        var again = new Person();
+        var named = new Person { Name = "Max" };
+        db.People.AddRange(both, again, named);
+        await db.SaveChangesAsync();
+        Face Add(float[] features, long person) => db.Faces.Add(new Face
+        {
+            MediaId = photos[db.Faces.Local.Count % photos.Count], X = 0.1f * (db.Faces.Local.Count % 8), Y = 0.1f, Width = 0.08f, Height = 0.1f, Score = 0.9f,
+            Embedding = Near(features), PersonId = person, Clustered = true, AlignError = 3,
+        }).Entity;
+        for (var i = 0; i < 6; i++)
+        {
+            Add(lena, both.Id);
+        }
+
+        for (var i = 0; i < 4; i++)
+        {
+            Add(mia, both.Id);
+            Add(lena, again.Id);
+            Add(max, named.Id);
+        }
+
+        await db.SaveChangesAsync();
+        var worker = ActivatorUtilities.CreateInstance<Services.Faces.FaceWorker>(_services!, new Services.Faces.FaceEngine(Path.Combine(_folder!.Root, "no-models")));
+        Assert.True(await worker.OutdatedAsync(CancellationToken.None));
+
+        // anew: Lena is one person – the number of the group most of her faces were in –, Mia another one, Max stays as he is
+        await worker.GroupAsync(CancellationToken.None, anew: true);
+        db.ChangeTracker.Clear();
+        Assert.False(await worker.OutdatedAsync(CancellationToken.None));
+        Assert.Equal(10, await db.Faces.CountAsync(f => f.PersonId == both.Id));
+        Assert.Null(await db.People.Where(p => p.Id == again.Id && p.UpdateState != SoftEntity.Deleted).FirstOrDefaultAsync());
+        var miaPerson = await db.Faces.Where(f => f.PersonId != both.Id && f.PersonId != named.Id).Select(f => f.PersonId).Distinct().SingleAsync();
+        Assert.Equal(4, await db.Faces.CountAsync(f => f.PersonId == miaPerson));
+        Assert.Equal(4, await db.Faces.CountAsync(f => f.PersonId == named.Id));
+        var people = await Services.Faces.PeopleService.ListAsync(db, anna.Id, new Services.Faces.PeopleCriteria(null, null, "count", true, 1, 50));
+        Assert.Equal(3, people.Items.Count);
+        Assert.All(await db.People.Where(p => p.Id == both.Id || p.Id == miaPerson).ToListAsync(), p => Assert.NotNull(p.CoverFaceId));
+
+        // nothing more to do the next time
+        await worker.GroupAsync(CancellationToken.None, anew: true);
+        db.ChangeTracker.Clear();
+        Assert.Equal(10, await db.Faces.CountAsync(f => f.PersonId == both.Id));
+    }
+
+    [DbFact]
     public async Task Faces_become_people_a_person_names_joins_and_forgets()
     {
         var (storage, anna, ben) = await SetUpAsync();
