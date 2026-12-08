@@ -24,13 +24,16 @@ public static partial class AppLibrary
     /// <summary>The kinds of the scopes of <c>explore/media</c>: the automatic albums of Explore, the people and the favourites (no albums, lists or searches).</summary>
     private static readonly string[] ExploreKinds = ["place", "camera", "year", "person", "favorites", .. MediaScope.TypeKinds];
 
-    /// <summary>Explore of the account (<see cref="LibraryService.ExploreAsync"/>, <see cref="PeopleService.TopAsync"/> while the recognition is on).</summary>
-    public static async Task<ApiExplore> ExploreAsync(AppDbContext db, long userId, LibraryOptions options, CancellationToken ct = default)
+    /// <summary>
+    /// Explore of the account (<see cref="LibraryService.ExploreAsync(AppDbContext, long, bool, CancellationToken)"/>, <see cref="PeopleService.TopAsync"/> while the
+    /// recognition is on); <paramref name="all"/> gives every place, country and camera instead of those with the most photos (<c>explore?all=true</c>: the page "all" of an app).
+    /// </summary>
+    public static async Task<ApiExplore> ExploreAsync(AppDbContext db, long userId, LibraryOptions options, bool all = false, CancellationToken ct = default)
     {
-        var explore = await LibraryService.ExploreAsync(db, userId, ct);
+        var explore = await LibraryService.ExploreAsync(db, userId, all, ct);
         var people = options.FacesEnabled ? await PeopleService.TopAsync(db, userId, ExplorePeople, ct) : [];
-        var all = new[] { explore.Places, explore.Countries, explore.Types, explore.Cameras, explore.Years };
-        var covers = all.SelectMany(cards => cards).Where(c => c.CoverHash is not null && c.CoverId is not null).Select(c => c.CoverId!.Value).Distinct().ToList();
+        var sections = new[] { explore.Places, explore.Countries, explore.Types, explore.Cameras, explore.Years };
+        var covers = sections.SelectMany(cards => cards).Where(c => c.CoverHash is not null && c.CoverId is not null).Select(c => c.CoverId!.Value).Distinct().ToList();
         var libraries = await db.Media.AsNoTracking().Where(m => covers.Contains(m.Id)).ToDictionaryAsync(m => m.Id, m => m.StorageId, ct);
         IReadOnlyList<ApiExploreCard> Cards(IReadOnlyList<ExploreCard> cards) => cards.Select(c => new ApiExploreCard(c.Scope, c.Title, c.Subtitle, c.Count, c.Icon,
             c.CoverHash is not null && c.CoverId is { } cover && libraries.TryGetValue(cover, out var library) ? new ApiMediaRef(IdText(library), IdText(cover)) : null)).ToList();

@@ -2518,6 +2518,52 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Empty(empty.Years);
         Assert.Empty(empty.Cameras);
         Assert.Empty(await ReadAsync<List<MediaRefDto>>(await carl.GetAsync(url("year:2024"))));
+        Assert.Empty((await ReadAsync<ExploreDto>(await carl.GetAsync("explore?all=true"))).Places);
+    }
+
+    [DbFact]
+    public async Task Explore_all_has_every_place_and_camera_not_only_those_with_the_most_photos()
+    {
+        var photos = await PhotoIdsAsync();
+        using var api = Client(await SignInAsync(_anna));
+
+        // 50 towns and 30 cameras, each a copy of a photo: the town 01 has two photos and comes first
+        await WithDbAsync(async db =>
+        {
+            var model = await db.Media.AsNoTracking().FirstAsync(m => m.Id == photos["IMG_2041.JPG"]);
+            for (var i = 1; i <= 50; i++)
+            {
+                var copy = await db.Media.AsNoTracking().FirstAsync(m => m.Id == model.Id);
+                copy.Id = 0;
+                copy.Path = $"Kopien/Kopie {i:00}.jpg";
+                copy.FileName = $"Kopie {i:00}.jpg";
+                copy.City = $"Ort {(i == 50 ? 1 : i):00}";
+                copy.Country = "Deutschland";
+                copy.CountryCode = "DE";
+                copy.CameraModel = $"Kamera {Math.Min(i, 30):00}";
+                db.Media.Add(copy);
+            }
+
+            await db.SaveChangesAsync();
+            return 0;
+        });
+
+        // the page Explore: the 48 towns and the 24 cameras with the most photos
+        var shown = await ReadAsync<ExploreDto>(await api.GetAsync("explore"));
+        Assert.Equal(48, shown.Places.Count);
+        Assert.Equal(("place:DE/Ort 01", 2), (shown.Places[0].Scope, shown.Places[0].Count));
+        Assert.Equal(24, shown.Cameras.Count);
+
+        // all of them: every town and every camera, the same order; the types and years as always
+        var all = await ReadAsync<ExploreDto>(await api.GetAsync("explore?all=true"));
+        Assert.Equal(49, all.Places.Count);
+        Assert.Equal(shown.Places.Select(p => p.Scope), all.Places.Take(48).Select(p => p.Scope));
+        Assert.Equal(31, all.Cameras.Count);
+        Assert.Contains(all.Cameras, c => c.Title == "Canon EOS R6");
+        Assert.Equal(shown.Years, all.Years);
+        Assert.Equal(shown.Types, all.Types);
+        Assert.Equal(all.Places.Count, (await ReadAsync<ExploreDto>(await api.GetAsync("explore?all=True"))).Places.Count);
+        Assert.Equal(48, (await ReadAsync<ExploreDto>(await api.GetAsync("explore?all=false"))).Places.Count);
     }
 
     // ---- the backup of devices (docs/DEVICE-BACKUP.md) ---------------------------------------------------------------------------------------

@@ -779,12 +779,12 @@ public static class AppApiEndpoints
             Result(await AppLibrary.CancelImportAsync(db, me.RequiredId, token, configuration["DataDirectory"] ?? "/data", ct), _ => Results.Json(new { ok = true }, Json)));
     }
 
-    /// <summary>Explore: the automatic albums of the web page Explore and the photos of one of them.</summary>
+    /// <summary>Explore: the automatic albums of the web page Explore (<c>?all=true</c>: every place, country and camera) and the photos of one of them.</summary>
     private static void MapExplore(RouteGroupBuilder api, AuthorizationPolicy policy)
     {
         var explore = api.MapGroup("explore").RequireAuthorization(policy);
-        explore.MapGet("", async (AppDbContext db, CurrentUser me, LibrarySettings settings, CancellationToken ct) =>
-            Results.Json(await AppLibrary.ExploreAsync(db, me.RequiredId, settings.Current, ct), Json));
+        explore.MapGet("", async (bool? all, AppDbContext db, CurrentUser me, LibrarySettings settings, CancellationToken ct) =>
+            Results.Json(await AppLibrary.ExploreAsync(db, me.RequiredId, settings.Current, all == true, ct), Json));
 
         explore.MapGet("media", async (string? scope, AppDbContext db, CurrentUser me, CancellationToken ct) =>
             Result(await AppLibrary.ExploreMediaAsync(db, me.RequiredId, scope, ct), media => Results.Json(media, Json)));

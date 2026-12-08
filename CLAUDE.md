@@ -101,7 +101,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   storage with real files: sources and targets – 403 without a library to import into –, the folders, the refusals of the start on their fields, the analysis
   to the review with its groups, duplicates and album choices, the thumbnail, the refusals of the decision on `target.library`, `target.folder`, `group:<id>`
   and `groups`, saved, then started into an album there and a new one, the run to done with the files moved, 409 for a decision or a cancel while it runs, a
-  cancelled import, the history newest first, another account's 404) and Explore (the cards with their covers, the people while the recognition is on, the
+  cancelled import, the history newest first, another account's 404) and Explore (the cards with their covers – the 48 towns and 24 cameras with the most photos, every one with `?all=true` –, the people while the recognition is on, the
   photos of a year, a camera, a type, the favourites and a person newest first, 400 on `scope` for albums, lists, searches and what cannot be read) and the
   backup of a device (the header X-Mat-Device – 400 `device` without it –, the device made at its first call and kept by its id after a new sign-in, another
   person's of the same id another and invisible, `PUT`/`PATCH` and their 400/403/404/409 on their fields with nothing changed; `files` stored once – hashed,

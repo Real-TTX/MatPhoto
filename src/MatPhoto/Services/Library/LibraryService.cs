@@ -368,24 +368,35 @@ public static class LibraryService
         return added.Count;
     }
 
+    /// <summary>The most places and cameras of <see cref="ExploreAsync(AppDbContext, long, bool, CancellationToken)"/> with <c>all</c>: what a person's photos have, with room.</summary>
+    public const int ExploreAllLimit = 2000;
+
     /// <summary>The automatic albums: places (towns and countries), types, cameras and years, each with its number of photos and a cover.</summary>
-    public static async Task<ExploreModel> ExploreAsync(AppDbContext db, long userId, CancellationToken ct = default)
+    public static Task<ExploreModel> ExploreAsync(AppDbContext db, long userId, CancellationToken ct = default) => ExploreAsync(db, userId, all: false, ct);
+
+    /// <summary>
+    /// The automatic albums: the 48 towns and countries and the 24 cameras with the most photos as the page Explore shows them, or with <paramref name="all"/>
+    /// every one of them (up to <see cref="ExploreAllLimit"/>: the page of all places or cameras of an app); types and years are always all.
+    /// </summary>
+    public static async Task<ExploreModel> ExploreAsync(AppDbContext db, long userId, bool all, CancellationToken ct = default)
     {
         var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
         var query = Shown(db, visible);
+        var placeLimit = all ? ExploreAllLimit : 48;
+        var cameraLimit = all ? ExploreAllLimit : 24;
 
         var cities = await query.Where(m => m.City != null && m.CountryCode != null)
             .GroupBy(m => new { m.CountryCode, m.City, m.Country })
             .Select(g => new { g.Key.CountryCode, g.Key.City, g.Key.Country, Count = g.Count(), Cover = g.Max(m => m.Id) })
-            .OrderByDescending(g => g.Count).Take(48).ToListAsync(ct);
+            .OrderByDescending(g => g.Count).ThenBy(g => g.City).Take(placeLimit).ToListAsync(ct);
         var countries = await query.Where(m => m.CountryCode != null)
             .GroupBy(m => new { m.CountryCode, m.Country })
             .Select(g => new { g.Key.CountryCode, g.Key.Country, Count = g.Count(), Cover = g.Max(m => m.Id) })
-            .OrderByDescending(g => g.Count).Take(48).ToListAsync(ct);
+            .OrderByDescending(g => g.Count).ThenBy(g => g.CountryCode).Take(placeLimit).ToListAsync(ct);
         var cameras = await query.Where(m => m.CameraModel != null)
             .GroupBy(m => new { m.CameraModel, m.CameraMake })
             .Select(g => new { g.Key.CameraModel, g.Key.CameraMake, Count = g.Count(), Cover = g.Max(m => m.Id) })
-            .OrderByDescending(g => g.Count).Take(24).ToListAsync(ct);
+            .OrderByDescending(g => g.Count).ThenBy(g => g.CameraModel).Take(cameraLimit).ToListAsync(ct);
         var years = await query.GroupBy(m => m.SortDate.Year)
             .Select(g => new { Year = g.Key, Count = g.Count(), Cover = g.Max(m => m.Id) })
             .OrderByDescending(g => g.Year).ToListAsync(ct);

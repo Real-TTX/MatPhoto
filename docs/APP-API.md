@@ -370,6 +370,8 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   | null }` – `scope` is the text of `explore/media` (`place:DE`, `place:DE/Hamburg`, `camera:<model>`, `year:2023`, a type: `videos`, `screenshots`,
   `selfies`, `panoramas`, `live`, `animated`, `raw`, `nodate`, `noplace`), `title`/`subtitle` the German words of the page (a camera's subtitle is its make),
   `icon` the name of the web's icon, `cover` the photo on the web's card (the one of the card read last, the highest id) – null while it has no thumbnail yet.
+  **`?all=true`** (since 8.12.2026): every town, country and camera (up to 2,000 each, `LibraryService.ExploreAllLimit`), the same order – the page "all
+  places" of the iOS app; types, years and people as without it. An older MatPhoto ignores the parameter and answers the cards with the most photos.
 - **`GET explore/media?scope=<scope>`** → `[{ "library": "1", "id": "47" }]`, newest first – the photos of the scope as the view page of Explore shows them
   (`MediaScope.Parse`, `LibraryService.QueryAsync`), in one array (ids only): the scopes of the cards, **`favorites`** (the account's hearts) and
   `person:<id>`. **400** `{ field: "scope" }` for a scope that cannot be read (`year:abc`) or is none of these (`album:…`, `list:…`, `search:…`, `all`, none);
