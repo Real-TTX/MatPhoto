@@ -315,6 +315,56 @@ public sealed class RejectedTests : IAsyncLifetime
     }
 
     [DbFact]
+    public async Task A_photo_the_timer_trashed_and_put_back_stays_rejected_with_a_new_moment_and_the_next_pass_leaves_it()
+    {
+        var photos = await PhotoIdsAsync();
+        var id = photos["IMG_2041.JPG"];
+        var sidecar = Path.Combine(Photos, Summer, "IMG_2041.JPG.xmp");
+        var now = (await FlagAsync(id, PhotoFlag.Reject)).RejectedAt;
+        var old = PhotoMarks.Second(DateTime.UtcNow.AddDays(-40));
+        await WithDbAsync(db => db.Media.Where(m => m.Id == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.RejectedAt, old)));
+        await File.WriteAllTextAsync(sidecar, (await File.ReadAllTextAsync(sidecar)).Replace(PhotoMarks.RejectedText(now)!, PhotoMarks.RejectedText(old)!,
+            StringComparison.Ordinal)); // the sidecar says the same as the record: rejected 40 days ago
+        Assert.Contains(PhotoMarks.RejectedText(old)!, await File.ReadAllTextAsync(sidecar), StringComparison.Ordinal);
+        await WithDbAsync(db => db.Storages.Where(s => s.Id == _storage.Id).ExecuteUpdateAsync(u => u.SetProperty(s => s.RejectedTrashDays, 30)));
+        Assert.Equal(1, await WithDbAsync(db => RejectedService.TrashExpiredAsync(db, Connections, DateTime.UtcNow)));
+        Assert.False(File.Exists(Path.Combine(Photos, Summer, "IMG_2041.JPG")));
+
+        // put back (the web's and the apps' restore): still rejected, the days counting from now – in the record and in the sidecar
+        var before = DateTime.UtcNow.AddSeconds(-1);
+        var item = Assert.Single((await WithDbAsync(db => TrashService.ListAsync(db, _anna.Id, _storage.Id)))!);
+        var restored = await WithDbAsync(db => TrashService.RestoreAsync(db, Connections, _anna.Id, _storage.Id, [item.Id]));
+        Assert.True(restored.Ok, restored.Message);
+        var record = await WithDbAsync(db => db.Media.SingleAsync(m => m.Id == id));
+        Assert.Equal(PhotoFlag.Reject, record.Flag);
+        Assert.InRange(Assert.IsType<DateTime>(record.RejectedAt), PhotoMarks.Second(before), DateTime.UtcNow.AddSeconds(1));
+        Assert.Contains($"thixphoto:RejectedAt=\"{PhotoMarks.RejectedText(record.RejectedAt)}\"", await File.ReadAllTextAsync(sidecar), StringComparison.Ordinal);
+        Assert.Equal(1, await CountAsync(_anna.Id, new MediaScope("rejected")));
+
+        // the next pass leaves it, and so does one 29 days later; after 31 days it goes again
+        Assert.Equal(0, await WithDbAsync(db => RejectedService.TrashExpiredAsync(db, Connections, DateTime.UtcNow)));
+        Assert.Equal(0, await WithDbAsync(db => RejectedService.TrashExpiredAsync(db, Connections, DateTime.UtcNow.AddDays(29))));
+        Assert.True(File.Exists(Path.Combine(Photos, Summer, "IMG_2041.JPG")));
+
+        // a reject without a moment (Lightroom's) put back stays without one: the timer never takes it
+        await WithDbAsync(db => MediaActions.TrashAsync(db, Connections, _anna.Id, [photos["IMG_2050.JPG"]]));
+        var lightroom = Path.Combine(Photos, ".matphoto-trash");
+        var trashed = Directory.GetFiles(lightroom, "IMG_2050.JPG", SearchOption.AllDirectories).Single();
+        await File.WriteAllTextAsync(trashed + ".xmp", """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+             <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="-1"/>
+            </rdf:RDF></x:xmpmeta>
+            """);
+        var other = Assert.Single((await WithDbAsync(db => TrashService.ListAsync(db, _anna.Id, _storage.Id)))!);
+        await WithDbAsync(db => db.Media.Where(m => m.Id == photos["IMG_2050.JPG"]).ExecuteUpdateAsync(u => u.SetProperty(m => m.Flag, PhotoFlag.Reject)));
+        Assert.True((await WithDbAsync(db => TrashService.RestoreAsync(db, Connections, _anna.Id, _storage.Id, [other.Id]))).Ok);
+        Assert.Null(await WithDbAsync(db => db.Media.Where(m => m.Id == photos["IMG_2050.JPG"]).Select(m => m.RejectedAt).SingleAsync()));
+        Assert.DoesNotContain("RejectedAt", await File.ReadAllTextAsync(Path.Combine(Photos, Summer, "IMG_2050.JPG.xmp")), StringComparison.Ordinal);
+        Assert.Equal(1, await WithDbAsync(db => RejectedService.TrashExpiredAsync(db, Connections, DateTime.UtcNow.AddDays(31)))); // IMG_2041 again, never IMG_2050
+        Assert.True(File.Exists(Path.Combine(Photos, Summer, "IMG_2050.JPG")));
+    }
+
+    [DbFact]
     public async Task The_days_of_a_library_are_one_of_the_choices()
     {
         var detail = await WithDbAsync(async db =>

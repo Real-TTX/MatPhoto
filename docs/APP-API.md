@@ -472,6 +472,10 @@ flag stays reject, removed when it leaves reject. A reject without it (Lightroom
   favourites. The people (`people`, `people/{id}`, `people/{id}/media`) count and show them without the rejected photos too.
 - **`GET explore/media?scope=rejected`** → `[{ "library", "id" }]`: every rejected photo of every library the account sees, newest first (the view
   Abgelehnt of the web). *Alle in den Papierkorb* of an app is the trash it has: `POST libraries/{lib}/media/trash` with those ids.
+- **`POST libraries/{lib}/trash/restore`**: a photo that comes back still rejected (with a moment) gets `rejectedAt` = now – sidecar and record, as the web's
+  restore and ThixPhoto do –, so the timer does not trash it again at its next pass; a reject without a moment stays without one.
+- **`POST libraries/{lib}/trash/restore`**: a photo that comes back still rejected (with a moment) gets `rejectedAt` = now – sidecar and record, as the web's
+  restore and ThixPhoto do –, so the timer does not trash it again at its next pass; a reject without a moment stays without one.
 
 ## In the web
 

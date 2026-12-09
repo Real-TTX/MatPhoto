@@ -111,7 +111,9 @@ more alike the examples than the counter-examples (cosine of image embeddings; t
 - **The timer:** a setting of the library, `rejectedTrashDays` = 0 (off, the default), 7, 30 or 90. MatPhoto: Administration → Storages → a library, tab
   General; its background trashes (through `TrashService`, recorded) every photo whose `RejectedAt` is older. A folder library of ThixPhoto keeps it in its
   manifest; the computer that has the library open trashes them (through its trash, journal line), so every computer does the same. ThixPhoto and the iOS
-  app show MatPhoto's setting read-only.
+  app show MatPhoto's setting read-only. **A photo put back from the trash that is still rejected** gets `RejectedAt` = now (sidecar and record), else the
+  timer would trash it again at its next pass (decided 9.12.2026, ThixPhoto and MatPhoto alike; MatPhoto: the web's and the apps' `trash/restore`). A reject
+  without `RejectedAt` stays without one when it is put back – the timer never takes it.
 - **App API of MatPhoto:** Media `marks.rejectedAt` (string or null; an older MatPhoto sends none); `GET libraries` → `rejectedTrashDays`; `GET explore` and
   `explore/media` leave rejected photos out; `explore/media?scope=rejected` → the rejected photos of every library the account sees, newest first; *Alle in
   den Papierkorb* of an app = the trash it has (`trash` with those ids). `media` and `changes` keep answering every photo (the apps' indexes need them).

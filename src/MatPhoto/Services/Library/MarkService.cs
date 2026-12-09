@@ -276,6 +276,30 @@ public static class MarkService
         Apply(media, newMarks, newDevelop, entry, current?.Video);
     }
 
+    /// <summary>
+    /// A photo put back from the trash that is still rejected (its sidecar says so, with the moment of its rejection): the moment becomes <paramref name="now"/> in
+    /// the sidecar and the record (not saved yet), so the timer of its library (<see cref="RejectedService.TrashExpiredAsync"/>) does not trash it again at its
+    /// next pass – ThixPhoto does the same. A reject without a moment (Lightroom's, or of before) stays without one: the timer never takes it.
+    /// </summary>
+    internal static async Task RestampRejectedAsync(IStorageProvider provider, Media media, DateTime now, CancellationToken ct)
+    {
+        var own = XmpSidecar.SidecarOf(media.Path);
+        using var hold = await HoldSidecarAsync(media.StorageId, own, ct);
+        var adobe = await AdobeSidecarAsync(provider, media.Path, media.Type, ct);
+        var existing = await ReadTextAsync(provider, own, ct) ?? (adobe is null ? null : await ReadTextAsync(provider, adobe, ct));
+        var current = existing is null ? null : XmpSidecar.Read(existing);
+        var marks = (current?.Marks ?? PhotoMarks.Of(media)).Normalized();
+        if (marks.Flag != PhotoFlag.Reject || marks.RejectedAt is null)
+        {
+            return;
+        }
+
+        var stamped = marks with { RejectedAt = PhotoMarks.Second(now) };
+        var develop = Stored(current?.Develop ?? DevelopSettings.FromJson(media.Develop));
+        await WriteTextAsync(provider, own, XmpSidecar.Write(existing, stamped, develop, media.Width > 0 && media.Height > 0 ? (media.Width, media.Height) : null), ct);
+        Apply(media, stamped, develop, await provider.GetAsync(own, ct), current?.Video ?? VideoEdit.FromJson(media.VideoEdit));
+    }
+
     /// <summary>The development as the sidecar keeps it: in range, the sliders whole numbers, the exposure in hundredths (so the record says what the file says).</summary>
     public static DevelopSettings Stored(DevelopSettings settings)
     {

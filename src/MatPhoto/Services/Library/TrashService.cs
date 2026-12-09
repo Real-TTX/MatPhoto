@@ -171,6 +171,19 @@ public static class TrashService
             media.FileModified = DateTime.SpecifyKind(entry.Modified, DateTimeKind.Utc);
         }
 
+        // still rejected: its days count from now, else the timer of the library would trash it again at its next pass (docs/INBOX-RULES.md)
+        if ((media.Traits & MediaTraits.LiveVideo) == 0)
+        {
+            try
+            {
+                await MarkService.RestampRejectedAsync(provider, media, DateTime.UtcNow, ct);
+            }
+            catch (StorageException ex)
+            {
+                StorageErrors.Log?.LogInformation("The moment of the rejection of {Path} could not be renewed: {Message}", target, ex.Message);
+            }
+        }
+
         return media;
     }
 

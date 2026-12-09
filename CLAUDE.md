@@ -121,7 +121,8 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   selection), what leaves the memories (timeline, its head, favourites, a type, a year, a person, the search unless filtered by reject, Explore, the people, the
   covers of albums and lists – a chosen one too –, a link: its pages, pictures and ZIP) and what keeps it (album and list, hidden by the switch), the view
   Abgelehnt newest first and "Alle in den Papierkorb" (a Viewer refused, an Editor into the recorded trash, restorable), the timer (off by default, never a
-  read-only library, only photos rejected longer ago with their moment, one taken back stays, the activity log), the days of a library one of the choices.
+  read-only library, only photos rejected longer ago with their moment, one taken back stays, the activity log; a photo it trashed and put back stays rejected with a new moment in record and sidecar and the next
+  passes leave it, a Lightroom reject put back keeps no moment), the days of a library one of the choices.
   `MarksTests`: the sidecar format (names of FORMAT.md, `thixphoto:RejectedAt` written, read, kept and removed, Lightroom's −1 without it, the face regions as Lightroom writes them read and as ThixPhoto writes them written – the centre,
   `stDim`, `thixphoto:NotNames`, a pet region kept, a star leaving them –, foreign properties kept, −1 = rejected, no DTD, the new tools with Adobe's and ThixPhoto's names, unsigned
   where Adobe writes no sign; the owned properties against the reader version), the key of a development (one of before keeps it; Lightroom's colour noise
@@ -345,7 +346,9 @@ Duplikate – the web has no page of the trash) and `explore/media?scope=rejecte
 Papierkorb" (`RejectedService.TrashAllAsync`, `POST /live/rejected/trash`) and the timer of a library (`Storage.RejectedTrashDays`: 0 off, 7, 30, 90; tab
 General of a storage; `RejectedService.TrashExpiredAsync`, hourly in `ImportWorker`, never a read-only, switched-off or unreachable library) go through the
 recorded trash (`MediaActions.TrashOfLibrariesAsync`, each photo read again once its storage is held – one taken back meanwhile stays), the timer with an
-activity `rejected`. Keys: X rejects, U takes the flag away, P picks – in the viewer and in the grid on the selection or the focused tile; a photo that leaves the
+activity `rejected`. A photo put back from the trash that is still rejected gets the moment of now (`MarkService.RestampRejectedAsync` in
+`TrashService.RestoreAsync`, web and apps: sidecar and record – the timer would else trash it again at its next pass; ThixPhoto alike); a reject without a
+moment stays without one. Keys: X rejects, U takes the flag away, P picks – in the viewer and in the grid on the selection or the focused tile; a photo that leaves the
 grid it is shown in goes out of it (the viewer goes on with the next one).
 **Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API is the only delete
 for good, of recorded items only. Where an item goes back follows a move of its album meanwhile (`MovePathsAsync` rewrites `OriginalPath` below the folder that
