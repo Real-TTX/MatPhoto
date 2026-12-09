@@ -7,6 +7,7 @@ using MatPhoto.Services.Library;
 using MatPhoto.Services.Storages;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Net.Http.Headers;
 
@@ -528,6 +529,7 @@ public static class AppApiEndpoints
         string dataDirectory)
     {
         var ct = http.RequestAborted;
+        AllowSlowBody(http);
         if (device.LibraryId is null)
         {
             return Error(StatusCodes.Status409Conflict, Text.T("Api.Error.BackupNoLibrary"), "library");
@@ -629,7 +631,7 @@ public static class AppApiEndpoints
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException && !ct.IsCancellationRequested)
         {
-            return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.BackupMultipart"), "file");
+            return BodyFailed(http, ex, Text.T("Api.Error.BackupMultipart"));
         }
         finally
         {
@@ -638,6 +640,35 @@ public static class AppApiEndpoints
                 File.Delete(temp);
             }
         }
+    }
+
+    /// <summary>
+    /// An upload of a file may pause: iOS lets a background upload of a phone go as it pleases, a large video waits seconds between its pieces.
+    /// Kestrel's minimum data rate (240 bytes a second after 5 s) would end such a body halfway – and the app would read the end as a bad request.
+    /// </summary>
+    private static void AllowSlowBody(HttpContext http)
+    {
+        if (http.Features.Get<IHttpMinRequestBodyDataRateFeature>() is { } rate)
+        {
+            rate.MinDataRate = null;
+        }
+    }
+
+    /// <summary>
+    /// The body of an upload could not be read: a malformed multipart is 400 (`malformed`); a body that broke off (the connection, a timeout) is 408 –
+    /// nothing wrong with the file, the app sends it again. Both are logged.
+    /// </summary>
+    private static IResult BodyFailed(HttpContext http, Exception ex, string malformed)
+    {
+        var log = http.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("MatPhoto.Apps.Upload");
+        if (ex is InvalidDataException)
+        {
+            log?.LogInformation("An upload of {Path} was no readable multipart: {Message}", http.Request.Path.Value, ex.Message);
+            return Error(StatusCodes.Status400BadRequest, malformed, "file");
+        }
+
+        log?.LogInformation("An upload of {Path} ({Length} bytes) broke off: {Message}", http.Request.Path.Value, http.Request.ContentLength, ex.Message);
+        return Error(StatusCodes.Status408RequestTimeout, Text.T("Api.Error.BodyAborted"), "file");
     }
 
     /// <summary>The JSON of a request that may have none (an empty body is <c>{}</c>); 400 for one that is no JSON.</summary>
@@ -867,6 +898,7 @@ public static class AppApiEndpoints
             return Error(StatusCodes.Status403Forbidden, Text.T("Marks.Error.ReadOnly"));
         }
 
+        AllowSlowBody(http);
         if (!MediaTypeHeaderValue.TryParse(http.Request.ContentType, out var type) || !type.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase)
             || HeaderUtilities.RemoveQuotes(type.Boundary).Value is not { Length: > 0 and <= 200 } boundary)
         {
@@ -960,7 +992,7 @@ public static class AppApiEndpoints
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException && !ct.IsCancellationRequested)
         {
-            return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Multipart"), "file");
+            return BodyFailed(http, ex, Text.T("Api.Error.Multipart"));
         }
         finally
         {

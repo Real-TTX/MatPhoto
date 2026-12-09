@@ -125,6 +125,7 @@
   "Api.Error.BackupNoInbox": { "en": "This library has no import folder: an administrator can set one up.", "de": "Diese Bibliothek hat keinen Importordner: Ein Administrator kann ihn einrichten." },
   "Api.Error.BackupKnown": { "en": "items is a list of at most {0} files, each with asset and resource (photo, video or pairedVideo).", "de": "items ist eine Liste von höchstens {0} Dateien, jede mit asset und resource (photo, video oder pairedVideo)." },
   "Api.Error.BackupMultipart": { "en": "A backup needs asset, resource and file (multipart/form-data).", "de": "Eine Sicherung braucht asset, resource und file (multipart/form-data)." },
+  "Api.Error.BodyAborted": { "en": "The file did not arrive in full (the transfer broke off). Try again.", "de": "Die Datei kam nicht vollständig an (die Übertragung brach ab). Bitte noch einmal versuchen." },
   "Api.Error.BackupResource": { "en": "resource is photo, video or pairedVideo.", "de": "resource ist photo, video oder pairedVideo." },
   "Api.Error.BackupItems": { "en": "The list names a file that does not wait at this device (any more).", "de": "Die Liste nennt eine Datei, die bei diesem Gerät nicht (mehr) wartet." },
   "Api.Error.BackupOneLibrary": { "en": "Choose files of one library.", "de": "Wähle Dateien einer einzigen Bibliothek." },

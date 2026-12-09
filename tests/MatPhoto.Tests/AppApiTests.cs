@@ -2682,6 +2682,30 @@ public sealed class AppApiTests : IAsyncLifetime
     }
 
     [DbFact]
+    public async Task A_backup_whose_transfer_breaks_off_is_408_and_the_same_file_goes_whole_afterwards()
+    {
+        // iOS uploads a large video in the background as it pleases; a body that ends halfway (the multipart without its end) is no bad
+        // request – the app would leave the video out for good – but 408: nothing was written, it sends the file again
+        using var api = Device(await SignInAsync(_anna), "anna-iphone");
+        await ReadAsync<DeviceDto>(await api.PutAsync("backup/device", JsonBody($$"""{"name":"iPhone","app":"matmobile","library":"{{Library}}"}""")));
+        var movie = Encoding.ASCII.GetBytes("....ftypqt  ").Concat(Enumerable.Repeat((byte)7, 300_000)).ToArray();
+        const string boundary = "matmobile-boundary";
+        var head = Encoding.UTF8.GetBytes(
+            $"--{boundary}\r\nContent-Disposition: form-data; name=\"asset\"\r\n\r\nasset-9\r\n" +
+            $"--{boundary}\r\nContent-Disposition: form-data; name=\"resource\"\r\n\r\nvideo\r\n" +
+            $"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"IMG_7310.MOV\"\r\nContent-Type: video/quicktime\r\n\r\n");
+        var broken = new ByteArrayContent([.. head, .. movie.Take(100_000)]);
+        broken.Headers.ContentType = MediaTypeHeaderValue.Parse($"multipart/form-data; boundary={boundary}");
+        Assert.Equal("file", (await ErrorAsync(await api.PostAsync("backup/files", broken), HttpStatusCode.RequestTimeout)).Field);
+        Assert.Equal(0, await WithDbAsync(db => db.BackupItems.CountAsync(b => b.Asset == "asset-9")));
+        var folder = Path.Combine(Photos, "Imports", "Backup Anna iPhone");
+        Assert.False(Directory.Exists(folder) && Directory.EnumerateFiles(folder, "IMG_7310*", SearchOption.AllDirectories).Any());
+
+        var item = await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-9", "video", movie, "IMG_7310.MOV", "2026-12-01T10:00:00Z")));
+        Assert.Equal(("waiting", (long)movie.Length), (item.State, item.Size));
+    }
+
+    [DbFact]
     public async Task A_device_backs_up_each_file_once_into_its_folder()
     {
         using var api = Device(await SignInAsync(_anna), "anna-iphone");
