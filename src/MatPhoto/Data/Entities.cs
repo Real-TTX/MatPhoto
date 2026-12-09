@@ -190,6 +190,15 @@ public sealed class Storage : SoftEntity
     /// </summary>
     public string? ImportPath { get; set; } = DefaultImportPath;
 
+    /// <summary>The days a rejected photo of this library may stay before the background moves it into the trash.</summary>
+    public static readonly int[] RejectedTrashChoices = [0, 7, 30, 90];
+
+    /// <summary>
+    /// After how many days a rejected photo (<see cref="Media.RejectedAt"/>) goes into the trash by itself (<c>Services.Library.RejectedService</c>, recorded,
+    /// restorable): 0 = never (the default), 7, 30 or 90. A reject without its moment – Lightroom's, or of before – never goes by the timer.
+    /// </summary>
+    public int RejectedTrashDays { get; set; }
+
     public ICollection<StorageAccessEntry> Access { get; set; } = [];
 }
 
@@ -428,6 +437,13 @@ public sealed class Media : SoftEntity
     public short Rating { get; set; }
 
     public PhotoFlag Flag { get; set; }
+
+    /// <summary>
+    /// When the photo was rejected (UTC, <c>thixphoto:RejectedAt</c> of the sidecar): set in the write that makes the flag reject, kept while it stays reject, gone
+    /// when it leaves reject. Null for a reject without it (Lightroom's, or of before) – rejected all the same, but never trashed by the timer of its library
+    /// (<see cref="Storage.RejectedTrashDays"/>).
+    /// </summary>
+    public DateTime? RejectedAt { get; set; }
 
     public ColorLabel Label { get; set; }
 

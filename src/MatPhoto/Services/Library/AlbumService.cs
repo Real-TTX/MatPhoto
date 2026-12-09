@@ -1423,14 +1423,15 @@ public static class AlbumService
                 r.Start,
                 r.End,
                 r.Count,
-                Cover = r.Album.CoverMediaId
-                    ?? media.Where(m => m.AlbumId == r.Album.Id && m.ThumbState == ThumbState.Ready && (m.Traits & MediaTraits.LiveVideo) == 0)
+                // a rejected photo is on no cover, also not as the chosen one (docs/INBOX-RULES.md)
+                Cover = media.Where(m => m.Id == r.Album.CoverMediaId && m.Flag != PhotoFlag.Reject).Select(m => (long?)m.Id).FirstOrDefault()
+                    ?? media.Where(m => m.AlbumId == r.Album.Id && m.ThumbState == ThumbState.Ready && (m.Traits & MediaTraits.LiveVideo) == 0 && m.Flag != PhotoFlag.Reject)
                         .OrderBy(m => m.SortDate).Select(m => (long?)m.Id).FirstOrDefault()
                     ?? media.Where(m => m.AlbumId == albums
                                 .Where(c => c.StorageId == r.Album.StorageId && c.MediaCount > 0
                                     && string.Compare(EF.Functions.Collate(c.Path, Bytes), r.Album.Path + "/") > 0 && string.Compare(EF.Functions.Collate(c.Path, Bytes), r.Album.Path + "0") < 0)
                                 .OrderBy(c => c.StartDate).ThenBy(c => c.Id).Select(c => (long?)c.Id).FirstOrDefault()
-                            && m.ThumbState == ThumbState.Ready && (m.Traits & MediaTraits.LiveVideo) == 0)
+                            && m.ThumbState == ThumbState.Ready && (m.Traits & MediaTraits.LiveVideo) == 0 && m.Flag != PhotoFlag.Reject)
                         .OrderBy(m => m.SortDate).Select(m => (long?)m.Id).FirstOrDefault(),
 
                 // below it, with no album between

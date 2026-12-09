@@ -186,6 +186,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
             e.Property(x => x.Revision).ValueGeneratedOnAddOrUpdate();
             e.HasIndex(x => new { x.StorageId, x.Revision });
             e.HasIndex(x => x.Rating).HasFilter("\"Rating\" > 0");
+
+            // the rejected photos: the view Abgelehnt and the timer of a library (RejectedService)
+            e.HasIndex(x => new { x.StorageId, x.RejectedAt }).HasFilter("\"Flag\" = 2");
             e.HasQueryFilter(x => x.UpdateState != SoftEntity.Deleted);
         });
 

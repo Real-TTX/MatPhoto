@@ -29,6 +29,13 @@ public sealed record PhotoMarks
 
     public PhotoFlag Flag { get; init; }
 
+    /// <summary>
+    /// When the photo was rejected (UTC, to the second; <c>thixphoto:RejectedAt</c>): only with <see cref="PhotoFlag.Reject"/> (<see cref="Normalized"/> drops it
+    /// otherwise). <see cref="MarkService"/> sets it in the write that makes the flag reject and keeps it while the flag stays reject (<see cref="Stamped"/>); null
+    /// for a reject without it (Lightroom's, or of before), which the timer of a library never trashes.
+    /// </summary>
+    public DateTime? RejectedAt { get; init; }
+
     public ColorLabel Label { get; init; }
 
     /// <summary>Keywords; a hierarchy is written with <c>|</c> (<c>Familie|Julius</c>).</summary>
@@ -52,7 +59,7 @@ public sealed record PhotoMarks
         && Creator.Length == 0 && Copyright.Length == 0 && Faces.Count == 0;
 
     public bool Equals(PhotoMarks? other) =>
-        other is not null && Rating == other.Rating && Flag == other.Flag && Label == other.Label && Title == other.Title && Caption == other.Caption
+        other is not null && Rating == other.Rating && Flag == other.Flag && RejectedAt == other.RejectedAt && Label == other.Label && Title == other.Title && Caption == other.Caption
         && Creator == other.Creator && Copyright == other.Copyright && Keywords.SequenceEqual(other.Keywords, StringComparer.Ordinal) && Faces.SequenceEqual(other.Faces);
 
     public override int GetHashCode() => HashCode.Combine(Rating, Flag, Label, Title, Caption, Keywords.Count);
@@ -62,6 +69,7 @@ public sealed record PhotoMarks
     {
         Rating = m.Rating,
         Flag = m.Flag,
+        RejectedAt = m.RejectedAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
         Label = m.Label,
         Keywords = m.Keywords ?? [],
         Title = m.Title ?? string.Empty,
@@ -76,6 +84,7 @@ public sealed record PhotoMarks
     {
         m.Rating = (short)Math.Clamp(Rating, 0, 5);
         m.Flag = Flag;
+        m.RejectedAt = Flag == PhotoFlag.Reject ? RejectedAt : null;
         m.Label = Label;
         m.Keywords = [.. Keywords];
         m.Title = Title.Length == 0 ? null : Title;
@@ -110,12 +119,43 @@ public sealed record PhotoMarks
         {
             Rating = Math.Clamp(rating, 0, 5),
             Flag = flag,
+            RejectedAt = flag == PhotoFlag.Reject && RejectedAt is { } at ? Second(at) : null,
             Keywords = keywords,
             Title = Cut(Title, TitleMax),
             Caption = Cut(Caption, CaptionMax),
             Creator = Cut(Creator, CreatorMax),
             Copyright = Cut(Copyright, CopyrightMax),
         };
+    }
+
+    /// <summary>A moment as the sidecar keeps it: UTC, to the second.</summary>
+    public static DateTime Second(DateTime at)
+    {
+        var utc = at.Kind == DateTimeKind.Local ? at.ToUniversalTime() : DateTime.SpecifyKind(at, DateTimeKind.Utc);
+        return new DateTime(utc.Ticks - utc.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+    }
+
+    /// <summary>
+    /// The marks of a write: <paramref name="wanted"/> (what a person or an app sent) with the moment of the rejection as it follows from <paramref name="before"/>
+    /// (what the sidecar says now): <paramref name="now"/> when the flag becomes reject, the moment it had while it stays reject (none for a reject without one –
+    /// Lightroom's, or of before), none when it leaves reject. What a client sends as the moment never counts.
+    /// </summary>
+    public static PhotoMarks Stamped(PhotoMarks before, PhotoMarks wanted, DateTime now) => wanted with
+    {
+        RejectedAt = wanted.Flag != PhotoFlag.Reject ? null : before.Flag == PhotoFlag.Reject ? before.RejectedAt : Second(now),
+    };
+
+    /// <summary>The moment of a rejection as the sidecar and the API write it: <c>2026-12-09T10:15:00Z</c>.</summary>
+    public static string? RejectedText(DateTime? at) => at is { } value ? Second(value).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) : null;
+
+    /// <summary>The moment of a rejection from ISO 8601 text (<c>2026-12-09T10:15:00Z</c>, an offset, no zone = UTC); null for anything else.</summary>
+    public static DateTime? RejectedOf(string? text)
+    {
+        var value = (text ?? string.Empty).Trim();
+        return value.Length >= 19 && value[4] == '-' && value[10] == 'T'
+            && DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) && at.Year >= 1900
+                ? Second(at.UtcDateTime)
+                : null;
     }
 
     public static string FlagName(PhotoFlag flag) => flag switch

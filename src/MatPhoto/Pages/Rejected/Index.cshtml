@@ -1,0 +1,31 @@
+@page "/Rejected"
+@model MatPhoto.Pages.Rejected.IndexModel
+@{
+    ViewData["Title"] = L["Rejected.Title"].Value;
+    ViewData["PageSub"] = Model.Sub;
+    ViewData["NavKey"] = "rejected";
+    ViewData["Width"] = "wide";
+}
+@section TopActions {
+    <partial name="_GridZoom" />
+}
+
+@if (Model.Summary.Count > 0)
+{
+    <div class="mat-alert mat-alert--info md-rejected" role="note">
+        @Ui.Icon("x-circle")
+        <div class="mat-alert__body">
+            <p>@L["Rejected.Text"]</p>
+            @if (Model.Summary.CanTrash)
+            {
+                <button type="button" class="mat-btn mat-btn--danger mat-btn--sm" data-rejected-trash data-count="@Model.Summary.Count">@Ui.Icon("trash")<span>@L["Rejected.TrashAll"]</span></button>
+            }
+        </div>
+    </div>
+}
+
+<partial name="_PhotoGrid" model="@(new GridModel("rejected", L["Rejected.Title"].Value, "x-circle", L["Rejected.Empty"].Value, L["Rejected.EmptyText"].Value))" />
+
+@section Scripts {
+    <script type="module" src="~/js/photos.js" asp-append-version="true"></script>
+}

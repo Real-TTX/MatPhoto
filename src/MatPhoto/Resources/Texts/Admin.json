@@ -116,6 +116,7 @@
   "Activity.Action.import": { "en": "Import", "de": "Import" },
   "Activity.Action.album": { "en": "Album", "de": "Album" },
   "Activity.Action.trash": { "en": "Moved to the trash", "de": "In den Papierkorb" },
+  "Activity.Action.rejected": { "en": "Rejected photos to the trash", "de": "Abgelehnte in den Papierkorb" },
   "Activity.Action.storage": { "en": "Storage", "de": "Speicher" },
   "Activity.Action.setting": { "en": "Settings", "de": "Einstellungen" },
   "Activity.Action.person": { "en": "Person", "de": "Person" },

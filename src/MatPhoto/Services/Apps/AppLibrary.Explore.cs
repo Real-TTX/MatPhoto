@@ -21,8 +21,11 @@ public static partial class AppLibrary
     /// <summary>The people Explore shows (named first, then the most photos), as the web page does.</summary>
     public const int ExplorePeople = 12;
 
-    /// <summary>The kinds of the scopes of <c>explore/media</c>: the automatic albums of Explore, the people and the favourites (no albums, lists or searches).</summary>
-    private static readonly string[] ExploreKinds = ["place", "camera", "year", "person", "favorites", .. MediaScope.TypeKinds];
+    /// <summary>
+    /// The kinds of the scopes of <c>explore/media</c>: the automatic albums of Explore, the people, the favourites and the rejected photos (no albums, lists or
+    /// searches). Every one but <c>rejected</c> leaves the rejected photos out.
+    /// </summary>
+    private static readonly string[] ExploreKinds = ["place", "camera", "year", "person", "favorites", "rejected", .. MediaScope.TypeKinds];
 
     /// <summary>
     /// Explore of the account (<see cref="LibraryService.ExploreAsync(AppDbContext, long, bool, CancellationToken)"/>, <see cref="PeopleService.TopAsync"/> while the
@@ -42,7 +45,8 @@ public static partial class AppLibrary
 
     /// <summary>
     /// The photos of an automatic album, newest first, as the view page of Explore shows them (<see cref="MediaScope.Parse"/>, <see cref="LibraryService.QueryAsync"/>):
-    /// a place, a camera, a year, a type, a person or the favourites. Invalid (field <c>scope</c>) for a scope that cannot be read or is none of these; not found for
+    /// a place, a camera, a year, a type, a person or the favourites – without the rejected photos –, or <c>rejected</c>: every rejected photo of every library the
+    /// account sees. Invalid (field <c>scope</c>) for a scope that cannot be read or is none of these; not found for
     /// a person the account sees no photo of.
     /// </summary>
     public static async Task<LibraryChange<IReadOnlyList<ApiMediaRef>>> ExploreMediaAsync(AppDbContext db, long userId, string? scope, CancellationToken ct = default)

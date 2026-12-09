@@ -118,6 +118,7 @@
             <md-field name="IsLibrary" kind="switch" label="@L["Storages.Field.Library"]" value="@Model.IsLibrary.ToString()" hint="@L["Storages.Field.Library.Hint"]" />
             <md-field name="ScanIntervalMinutes" kind="number" label="@L["Storages.Field.Interval"]" value="@Model.ScanIntervalMinutes" min="0" max="10080" inputmode="numeric" show-if="IsLibrary" show-value="true" hint="@L["Storages.Field.Interval.Hint"]" />
             <md-field name="ExcludeFolders" label="@L["Storages.Field.Exclude"]" value="@Model.ExcludeFolders" maxlength="1000" optional mono show-if="IsLibrary" show-value="true" hint="@L["Storages.Field.Exclude.Hint"]" placeholder="Backup; tmp" autocomplete="off" />
+            <md-field name="RejectedTrashDays" kind="select" label="@L["Storages.Field.Rejected"]" value="@Model.RejectedTrashDays.ToString(System.Globalization.CultureInfo.InvariantCulture)" options="Model.RejectedChoices" show-if="IsLibrary" show-value="true" hint="@L["Storages.Field.Rejected.Hint"]" />
         </div>
     </div>
 

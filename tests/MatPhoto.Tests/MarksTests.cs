@@ -150,6 +150,58 @@ public sealed class MarksTests
     }
 
     [Fact]
+    public void The_moment_of_a_rejection_goes_through_the_sidecar_and_leaves_with_the_reject()
+    {
+        // written beside the reject as ISO 8601 UTC to the second, read back the same
+        var at = new DateTime(2026, 12, 9, 10, 15, 0, 123, DateTimeKind.Utc);
+        var rejected = new PhotoMarks { Flag = PhotoFlag.Reject, RejectedAt = at, Rating = 2 }.Normalized();
+        var text = XmpSidecar.Write(null, rejected, DevelopSettings.Default);
+        Assert.Contains("thixphoto:RejectedAt=\"2026-12-09T10:15:00Z\"", text, StringComparison.Ordinal);
+        var read = XmpSidecar.Read(text)!.Marks;
+        Assert.Equal((PhotoFlag.Reject, new DateTime(2026, 12, 9, 10, 15, 0, DateTimeKind.Utc)), (read.Flag, read.RejectedAt));
+        Assert.Equal(DateTimeKind.Utc, read.RejectedAt!.Value.Kind);
+        Assert.Equal(read, XmpSidecar.Read(XmpSidecar.Write(text, read, DevelopSettings.Default))!.Marks);
+
+        // another zone is read as its moment in UTC; what is no moment is none
+        Assert.Equal(new DateTime(2026, 12, 9, 9, 15, 0, DateTimeKind.Utc), PhotoMarks.RejectedOf("2026-12-09T10:15:00+01:00"));
+        Assert.Null(PhotoMarks.RejectedOf("gestern"));
+        Assert.Null(PhotoMarks.RejectedOf("2026-12-09"));
+
+        // the flag leaves reject: the moment goes from the record of the marks and from the file (a write replaces it, an owned property)
+        var picked = read with { Flag = PhotoFlag.Pick };
+        Assert.Null(picked.Normalized().RejectedAt);
+        Assert.DoesNotContain("RejectedAt", XmpSidecar.Write(text, picked.Normalized(), DevelopSettings.Default), StringComparison.Ordinal);
+
+        // a moment beside no reject is not read (another program took the flag away and left it)
+        Assert.Null(XmpSidecar.Read(text.Replace("thixphoto:Flag=\"reject\"", "thixphoto:Flag=\"pick\"", StringComparison.Ordinal))!.Marks.RejectedAt);
+    }
+
+    [Fact]
+    public void A_reject_of_lightroom_has_no_moment_and_keeps_none()
+    {
+        // Lightroom rejects with xmp:Rating -1 and writes no moment: rejected all the same, never trashed by the timer
+        const string lightroom = """
+            <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+             <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="-1"/>
+            </rdf:RDF></x:xmpmeta>
+            """;
+        var read = XmpSidecar.Read(lightroom)!.Marks;
+        Assert.Equal((PhotoFlag.Reject, (DateTime?)null), (read.Flag, read.RejectedAt));
+
+        // a write keeps it without one while it stays rejected (a star, a keyword), and a new rejection gets the moment of now
+        var now = new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
+        Assert.Null(PhotoMarks.Stamped(read, read with { Keywords = ["Zähler"] }, now).RejectedAt);
+        var none = read with { Flag = PhotoFlag.None };
+        var again = PhotoMarks.Stamped(none, none with { Flag = PhotoFlag.Reject }, now);
+        Assert.Equal(now, again.RejectedAt);
+        Assert.Equal(now, PhotoMarks.Stamped(again, again with { Rating = 3, RejectedAt = null }, now.AddDays(5)).RejectedAt); // kept while it stays reject
+        Assert.Equal(now, PhotoMarks.Stamped(again, again with { RejectedAt = now.AddYears(-3) }, now.AddDays(5)).RejectedAt); // what a client sends never counts
+        Assert.Null(PhotoMarks.Stamped(again, again with { Flag = PhotoFlag.None }, now).RejectedAt);
+        Assert.Contains("xmp:Rating=\"-1\"", XmpSidecar.Write(lightroom, read, DevelopSettings.Default), StringComparison.Ordinal);
+        Assert.DoesNotContain("RejectedAt", XmpSidecar.Write(lightroom, read, DevelopSettings.Default), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void The_key_of_a_development_is_the_same_in_every_culture()
     {
         var hash = new string('a', 64);
@@ -485,10 +537,10 @@ public sealed class MarksTests
         // The sidecar owns these properties. Another one: raise XmpSidecar.ReaderVersion (the next scan reads every sidecar again, else the records of unchanged
         // sidecars never get it, and a write drops it from the file) and write the new list here. 3: mwg-rs:Regions (the faces) – read with the marks, written
         // only when the faces change (PeopleSidecars), so it is no owned property. 4: the video properties (thixphoto:TrimStart, TrimEnd, PosterTime, Mute) – owned
-        // by a video edit only (XmpSidecar.VideoProperties), a change of marks leaves them.
+        // by a video edit only (XmpSidecar.VideoProperties), a change of marks leaves them. 5: thixphoto:RejectedAt, the moment of a rejection (the timer of a library).
         var owned = string.Join(' ', XmpSidecar.OwnedProperties.Select(name => $"{(name.Namespace == XmpSidecar.Thix ? "thixphoto" : name.Namespace == XmpSidecar.Crs ? "crs" : "other")}:{name.LocalName}"));
-        Assert.Equal((4, "other:Rating other:Label other:subject other:hierarchicalSubject other:title other:description other:creator other:rights crs:ConvertToGrayscale "
-            + "thixphoto:Flag thixphoto:Rotation thixphoto:FlipHorizontal crs:Exposure2012 crs:Contrast2012 crs:Highlights2012 crs:Shadows2012 crs:Whites2012 "
+        Assert.Equal((5, "other:Rating other:Label other:subject other:hierarchicalSubject other:title other:description other:creator other:rights crs:ConvertToGrayscale "
+            + "thixphoto:Flag thixphoto:RejectedAt thixphoto:Rotation thixphoto:FlipHorizontal crs:Exposure2012 crs:Contrast2012 crs:Highlights2012 crs:Shadows2012 crs:Whites2012 "
             + "crs:Blacks2012 crs:IncrementalTemperature crs:IncrementalTint crs:Vibrance crs:Saturation crs:Clarity2012 crs:Dehaze crs:Sharpness "
             + "crs:PostCropVignetteAmount crs:Texture crs:GrainAmount crs:LuminanceSmoothing crs:ColorNoiseReduction crs:SplitToningShadowHue "
             + "crs:SplitToningShadowSaturation crs:SplitToningHighlightHue crs:SplitToningHighlightSaturation crs:SplitToningBalance thixphoto:Enhance thixphoto:Sky "

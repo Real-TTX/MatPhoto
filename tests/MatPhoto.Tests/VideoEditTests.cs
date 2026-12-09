@@ -135,7 +135,7 @@ public sealed class VideoEditTests
         var video = new Media { Type = MediaType.Video, ContentHash = new string('a', 64), DurationMs = 6000 };
         MarkService.ApplySidecar(video, new Services.Storages.StorageEntry("x.mov.xmp", "x.mov.xmp", false, text.Length, DateTime.UtcNow), XmpSidecar.Read(text));
         Assert.Equal(new VideoEdit { TrimStartMs = 1000, Mute = true }, VideoEdit.FromJson(video.VideoEdit));
-        Assert.Equal(4, XmpSidecar.ReaderVersion);
+        Assert.True(XmpSidecar.ReaderVersion >= 4, "the reader learnt the video properties: every sidecar is read again once");
     }
 
     /// <summary>The reading rules, the same inputs as ThixPhoto's tests of <c>VideoEdit.Range</c> and <c>PosterMs</c>: duration, start, end, poster → range and poster.</summary>

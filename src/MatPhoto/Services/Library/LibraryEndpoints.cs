@@ -136,12 +136,13 @@ public static class LibraryEndpoints
         var shared = app.MapGroup("/s/{token}").AllowAnonymous();
         shared.MapGet("/live/timeline", async (string token, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory) =>
             await OpenShareAsync(token, http, db, settings, memory) is { } view
-                ? Timeline(await LibraryService.BucketsAsync(db, view.OwnerId, view.Scope, http.RequestAborted))
+                ? Timeline(await LibraryService.BucketsAsync(db, view.OwnerId, view.Scope, http.RequestAborted, rejected: RejectedPhotos.Hidden))
                 : Results.NotFound());
 
         shared.MapGet("/live/items", async (string token, string? bucket, int? offset, int? limit, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory) =>
             await OpenShareAsync(token, http, db, settings, memory) is { } view
-                ? Items(await LibraryService.ItemsAsync(db, view.OwnerId, view.Scope, bucket ?? string.Empty, offset ?? 0, limit ?? 500, http.RequestAborted), favorites: false)
+                ? Items(await LibraryService.ItemsAsync(db, view.OwnerId, view.Scope, bucket ?? string.Empty, offset ?? 0, limit ?? 500, http.RequestAborted,
+                    rejected: RejectedPhotos.Hidden), favorites: false)
                 : Results.NotFound());
 
         shared.MapGet("/live/media/{id:long}", async (string token, long id, HttpContext http, AppDbContext db, LibrarySettings settings, IMemoryCache memory, VideoTools tools) =>
@@ -194,12 +195,26 @@ public static class LibraryEndpoints
         // ---- the JSON of the grids and the viewer ----------------------------------------------------------------------------------
         var live = app.MapGroup("/live").AddEndpointFilter(Antiforgery);
 
-        live.MapGet("/timeline", async (string? scope, HttpContext http, AppDbContext db, CurrentUser me, CancellationToken ct) =>
-            Timeline(await LibraryService.BucketsAsync(db, me.RequiredId, MediaScope.Parse(scope), ct, GridFilter(http.Request.Query))));
+        // ?rejected=hide: the switch "Abgelehnte ausblenden" of an album or a list (the other grids leave them out anyway)
+        live.MapGet("/timeline", async (string? scope, string? rejected, HttpContext http, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            Timeline(await LibraryService.BucketsAsync(db, me.RequiredId, MediaScope.Parse(scope), ct, GridFilter(http.Request.Query), RejectedOf(rejected))));
 
-        live.MapGet("/items", async (string? scope, string? bucket, int? offset, int? limit, HttpContext http, AppDbContext db, CurrentUser me, CancellationToken ct) =>
-            Items(await LibraryService.ItemsAsync(db, me.RequiredId, MediaScope.Parse(scope), bucket ?? string.Empty, offset ?? 0, limit ?? 500, ct, GridFilter(http.Request.Query)),
-                favorites: true));
+        live.MapGet("/items", async (string? scope, string? bucket, int? offset, int? limit, string? rejected, HttpContext http, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            Items(await LibraryService.ItemsAsync(db, me.RequiredId, MediaScope.Parse(scope), bucket ?? string.Empty, offset ?? 0, limit ?? 500, ct, GridFilter(http.Request.Query),
+                RejectedOf(rejected)), favorites: true));
+
+        // the view Abgelehnt: "Alle in den Papierkorb" – every rejected photo the person sees, through the recorded trash (only where they are an Editor)
+        live.MapPost("/rejected/trash", async (AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+        {
+            var result = await RejectedService.TrashAllAsync(db, connections, me.RequiredId, ct);
+            return Results.Json(new
+            {
+                moved = result.Moved,
+                refused = result.Refused,
+                errors = result.Errors,
+                message = Text.T("Trash.Moved", result.Moved) + (result.Refused > 0 ? " " + Text.T("Trash.Refused", result.Refused) : string.Empty),
+            }, Json);
+        });
 
         // ---- the marks: stars, flag, colour, keywords, title, caption (written into the sidecar beside the file) ----------------------------
         live.MapPost("/media/{id:long}/marks", async (long id, MarksRequest body, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
@@ -366,7 +381,7 @@ public static class LibraryEndpoints
             var lists = await CollectionService.ListAsync(db, me.RequiredId, new CollectionCriteria(text, null, "name", false, 1, 4), ct);
             var visible = await StorageAccess.VisibleIdsAsync(db, me.RequiredId, ct);
             var like = "%" + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
-            var places = await LibraryService.Shown(db, visible).Where(m => m.City != null && EF.Functions.ILike(m.City, like))
+            var places = await LibraryService.Kept(LibraryService.Shown(db, visible)).Where(m => m.City != null && EF.Functions.ILike(m.City, like))
                 .GroupBy(m => new { m.CountryCode, m.City, m.Country }).Select(g => new { g.Key.CountryCode, g.Key.City, g.Key.Country, Count = g.Count() })
                 .OrderByDescending(g => g.Count).Take(4).ToListAsync(ct);
             var people = await Faces.PeopleService.ListAsync(db, me.RequiredId, new Faces.PeopleCriteria(text, "named", "count", true, 1, 4), ct);
@@ -609,6 +624,10 @@ public static class LibraryEndpoints
         http.Response.Headers.ETag = etag.ToString();
         return Results.Bytes(data, "image/jpeg");
     }
+
+    /// <summary>What a grid of the web does with the rejected photos: <c>?rejected=hide</c> leaves them out of an album or a list too.</summary>
+    private static RejectedPhotos RejectedOf(string? rejected) =>
+        string.Equals(rejected, "hide", StringComparison.OrdinalIgnoreCase) ? RejectedPhotos.Hidden : RejectedPhotos.ByScope;
 
     /// <summary>The filter of a grid from its address: <c>r</c> at least so many stars, <c>flag</c> pick/reject/none, <c>label</c> a colour, <c>kw</c> a keyword.</summary>
     private static MarkFilter? GridFilter(IQueryCollection query)

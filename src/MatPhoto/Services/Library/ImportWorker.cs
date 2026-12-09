@@ -26,8 +26,28 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         {
             await Task.Delay(TimeSpan.FromSeconds(3), stoppingToken);
             var autoSort = DateTime.UtcNow;
+            var rejected = DateTime.UtcNow.AddMinutes(2);
             while (!stoppingToken.IsCancellationRequested)
             {
+                // the timer of the libraries for the rejected photos, once an hour (docs/INBOX-RULES.md)
+                if (DateTime.UtcNow >= rejected)
+                {
+                    rejected = DateTime.UtcNow.Add(RejectedService.TimerInterval);
+                    try
+                    {
+                        using var scope = scopes.CreateScope();
+                        var moved = await RejectedService.TrashExpiredAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), connections, DateTime.UtcNow, stoppingToken);
+                        if (moved > 0)
+                        {
+                            log.LogInformation("{Count} rejected photos went into the trash by the timer of their library.", moved);
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        log.LogWarning(ex, "The timer of the rejected photos failed; it tries again in an hour.");
+                    }
+                }
+
                 // the devices whose files are sorted by themselves, once a minute
                 if (DateTime.UtcNow >= autoSort)
                 {

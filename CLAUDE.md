@@ -102,7 +102,10 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   to the review with its groups, duplicates and album choices, the thumbnail, the refusals of the decision on `target.library`, `target.folder`, `group:<id>`
   and `groups`, saved, then started into an album there and a new one, the run to done with the files moved, 409 for a decision or a cancel while it runs, a
   cancelled import, the history newest first, another account's 404) and Explore (the cards with their covers – the 48 towns and 24 cameras with the most photos, every one with `?all=true` –, the people while the recognition is on, the
-  photos of a year, a camera, a type, the favourites and a person newest first, 400 on `scope` for albums, lists, searches and what cannot be read) and the
+  photos of a year, a camera, a type, the favourites and a person newest first, 400 on `scope` for albums, lists, searches and what cannot be read), the rejected
+  photos (`marks.rejectedAt` set by the server through `PUT …/marks` – one the body sends, also of another type, ignored, no 400 –, in the sidecar, the version
+  and the change feed, gone with the flag; `rejectedTrashDays` of a library; Explore and its photos without them, `media` with them, `explore/media?scope=rejected`
+  newest first) and the
   backup of a device (the header X-Mat-Device – 400 `device` without it –, the device made at its first call and kept by its id after a new sign-in, another
   person's of the same id another and invisible, `PUT`/`PATCH` and their 400/403/404/409 on their fields with nothing changed; `files` stored once – hashed,
   `YYYY/YYYY.MM` in the person's zone, the time of the file, `(2)`, the video of a Live Photo under the photo's base name, `there` for a photo of the library
@@ -114,7 +117,12 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   service (they scan, analyse and import when they mean to).
   `StorageProviderTests`: the local folder as a location, an empty folder removed alone (one with a hidden file stays), the pool, the words of every error, a lock (SMB, WebDAV) is `Locked`, an FTP 550 is AccessDenied
   only when it says so – and always to RETR of a file SIZE found (a small FTP server on the loopback, vsftpd's "Failed to open file.").
-  `MarksTests`: the sidecar format (names of FORMAT.md, the face regions as Lightroom writes them read and as ThixPhoto writes them written – the centre,
+  `RejectedTests` (PostgreSQL): the moment of a rejection in the sidecar and the record (kept by a star, read back by the scan, gone with the flag, a
+  selection), what leaves the memories (timeline, its head, favourites, a type, a year, a person, the search unless filtered by reject, Explore, the people, the
+  covers of albums and lists – a chosen one too –, a link: its pages, pictures and ZIP) and what keeps it (album and list, hidden by the switch), the view
+  Abgelehnt newest first and "Alle in den Papierkorb" (a Viewer refused, an Editor into the recorded trash, restorable), the timer (off by default, never a
+  read-only library, only photos rejected longer ago with their moment, one taken back stays, the activity log), the days of a library one of the choices.
+  `MarksTests`: the sidecar format (names of FORMAT.md, `thixphoto:RejectedAt` written, read, kept and removed, Lightroom's −1 without it, the face regions as Lightroom writes them read and as ThixPhoto writes them written – the centre,
   `stDim`, `thixphoto:NotNames`, a pet region kept, a star leaving them –, foreign properties kept, −1 = rejected, no DTD, the new tools with Adobe's and ThixPhoto's names, unsigned
   where Adobe writes no sign; the owned properties against the reader version), the key of a development (one of before keeps it; Lightroom's colour noise
   reduction of 0 to 25 draws nothing and has one key, alone it is no development; noise reduction, grain and foliage get a new one), a develop change keeps
@@ -183,7 +191,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
 src/MatPhoto
   Program.cs                 composition root: services, cookie auth (+ MatIdentity), antiforgery header, razor conventions, rate limit, static files, endpoints
   Infrastructure.cs          HealthCheck (--healthcheck), Database.MigrateWithRetry, SecurityHeaders (CSP), MaintenanceService (InstanceService.CleanUpAsync every 6 h)
-  Data/                      Entities.cs (User, UserSession, Storage(+StorageAccess), Album, Media (+ marks, Develop, DevelopHash, SidecarReader, SidecarFailures, Revision),
+  Data/                      Entities.cs (User, UserSession, Storage(+StorageAccess), Album, Media (+ marks with RejectedAt, Develop, DevelopHash, SidecarReader, SidecarFailures, Revision),
                              MediaFavorite, Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item,
                              Activity, SystemSetting (+ DevelopKeys, VideoPrepare, VideoCacheGb, FaceGrouping), TrashItem, AppToken, DeviceLink, ImportFolder (a folder of the
                              import folder of a library and whose it is: web | device), Device (a phone of a person by its X-Mat-Device id: library, selection,
@@ -197,7 +205,8 @@ src/MatPhoto
                              VideoEdits: `Media.VideoEdit`, `StripState`, the trigger also counts `VideoEdit` and `DurationMs`; FavoriteRevision: a row of
                              `MediaFavorite` coming or going gives its photo the next revision; DeviceBackup: ImportFolder, Device, BackupItem, the import folder
                              `Imports` for every library that is not read-only – not where albums lie in `Imports` or the default import folder is there; FaceQuality:
-                             `Face.AlignError`, `SystemSetting.FaceGrouping`, every photo with faces looked at once more)
+                             `Face.AlignError`, `SystemSetting.FaceGrouping`, every photo with faces looked at once more; RejectedAt: `Media.RejectedAt`,
+                             `Storage.RejectedTrashDays`, the index of the rejected photos per library, the trigger also counts `RejectedAt`)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
                              the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore/Backup: MatMobile's people, smart import,
                              Explore and the backup of a device – `backup/*` with the header X-Mat-Device, `import/waiting` – over PeopleService, ImportService,
@@ -211,7 +220,8 @@ src/MatPhoto
                              LibraryService (grids by MediaScope in month buckets, details, favourites, Explore, search), AlbumService (folders: the list – the albums
                              at the top, a search of all –, the page of an album – its crumbs, the albums inside –, the folder suggestions, create, THE move – another
                              name and/or another folder or album, the web's save and the apps' rename –, trash; by path for the apps), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar,
-                             dismiss), MediaActions (trash, move), TrashService (recorded trash: list, restore, empty), MarkService (marks and development: sidecar first,
+                             dismiss), MediaActions (trash, move), TrashService (recorded trash: list, restore, empty), RejectedService (the rejected photos: the view Abgelehnt, "Alle in den Papierkorb", the
+                             timer of a library), MarkService (marks and development: sidecar first,
                              then the record; the scan's sync of sidecars), Marks (PhotoMarks, DevelopSettings with Merge, MarkFilter), XmpSidecar (FORMAT.md of
                              ThixPhoto; ReaderVersion), DevelopEngine (ThixPhoto's develop pipeline on Magick pixels, with its constants: geometry, noise reduction
                              with radii by the long edge of the whole picture before the crop and Lightroom's colour noise 25 as its zero, Verstärken, tone and colour
@@ -231,7 +241,7 @@ src/MatPhoto
                              VideoEdit (what is set on a video, its reading rules and key; `VideoChanges.Merge`), VideoPosters (the tiles of edited videos), VideoService (business layer of the play: what a request
                              gets, the numbers, retry, eviction, the housekeeping), VideoEndpoints (/media/{id}/play, /s/{token}/media/{id}/play), MetadataReader (MetadataExtractor,
                              dates from names), GeoPlaces (offline towns), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),
-                             ImportWorker (hosted: analysis and run; every minute the automatic sorting of the devices), MediaFormats, AlbumNames, MediaScope, LibraryEndpoints (/media/{id}/thumb|preview|original,
+                             ImportWorker (hosted: analysis and run; every minute the automatic sorting of the devices, hourly the timer of the rejected photos), MediaFormats, AlbumNames, MediaScope, LibraryEndpoints (/media/{id}/thumb|preview|original,
                              /import/{token}/thumb|preview|original/{item}: the review page shows the files large, /live/*, /s/{token}/live/timeline|items|media/{id},
                              /s/{token}/media/{id}/thumb|preview|original, /s/{token}/zip: the page of a link, without an account; a developed picture that cannot be
                              made now is answered undeveloped with `X-MatPhoto-Picture: undeveloped` and `no-store`, the API's pictures too)
@@ -254,7 +264,7 @@ src/MatPhoto
   Platform/                  MatPhotoPlatform (tiles, settings, actions scanAll/checkStorages/cleanUp, launcher, widgets, health), MatPhotoIdentityUsers
   Controls/                  ONE code base per control: <md-field>, <md-buttons>, <md-table>, <md-tabs>/<md-tab>
   Pages/                     Photos (timeline), Explore (+View?scope=), People (Index, View/{id} with "who is this?", Edit/{id}), Albums (Index, View/{id}, Edit), Lists (Index, View/{id}, Edit), Shares (Index, Edit: the links of the person), Link (`/s/{token}`, anonymous, `_LayoutShare`), Favorites, Search,
-                             Duplicates, Import (Index with "Wartet auf dich" on top and the library of an upload, Review/{token}, History), Account (+ Devices: the
+                             Duplicates, Rejected (the view Abgelehnt: the scope `rejected`, "Alle in den Papierkorb"), Import (Index with "Wartet auf dich" on top and the library of an upload, Review/{token}, History), Account (+ Devices: the
                              phones that back up and the connected apps, Devices/Remove: what becomes of the folder, Apps: the old address, Apps/Link: the code of a
                              device), Admin (Users, Storages: Edit/Access/Import, Devices: every device and the folders nobody owns, Scans, System with tabs,
                              Connections, Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _AlbumCards (the album list, the albums inside an album) and _AlbumCard (one card, also of the search), _GridZoom
@@ -322,6 +332,21 @@ from the sidecars read again; a restore from the trash makes the key again too. 
 comes to the apps, and the `version` of a photo with a development changes with it; `SidecarFailures` becoming more than 0 or 0 again too: `developRead`;
 a heart set or taken away – a row of `MediaFavorite`, trigger `FavoriteRevision` – too: every Media carries the `favorite` of the account that asks, never part
 of `version`); never write it from code.
+**Rejected photos** (`docs/INBOX-RULES.md`, step 1): the flag reject means "not kept". The sidecar carries `thixphoto:RejectedAt` (ISO 8601 UTC to the second,
+an owned property; `ReaderVersion` 5), copied into `Media.RejectedAt`: `MarkService` sets it in the write that turns the flag to reject (`PhotoMarks.Stamped`, from the
+flag the sidecar has – web, selection, API; what a client sends as the moment never counts), keeps it while the flag stays reject, takes it away with the
+reject; a reject without it (Lightroom's −1, or of before) stays rejected and is never trashed by the timer. A rejected photo leaves the memories
+(`RejectedPhotos`, `LibraryService.QueryAsync`/`WithRejected`/`Kept`): the timeline and its numbers, the favourites, Explore (cards, numbers, covers, view pages
+– web and apps), the people (`PeopleService.KeptFaces`: their numbers and covers; a person of rejected photos alone is not listed, their page still opens), the
+search and the suggested places, the covers of albums and lists (also a chosen one), and shared links (`RejectedPhotos.Hidden`: pages, pictures, the ZIP); an
+album and a list keep it (the tile dimmed, `is-rejected`) unless the switch "Abgelehnte ausblenden" of the grid (`localStorage` `md-hide-rejected`,
+`?rejected=hide`) hides it; a grid filtered by the flag reject shows it anywhere (`RejectedFor`). The scope `rejected` is the page Abgelehnt (menu below
+Duplikate – the web has no page of the trash) and `explore/media?scope=rejected` of the apps; `media` and `changes` of the API answer every photo. "Alle in den
+Papierkorb" (`RejectedService.TrashAllAsync`, `POST /live/rejected/trash`) and the timer of a library (`Storage.RejectedTrashDays`: 0 off, 7, 30, 90; tab
+General of a storage; `RejectedService.TrashExpiredAsync`, hourly in `ImportWorker`, never a read-only, switched-off or unreachable library) go through the
+recorded trash (`MediaActions.TrashOfLibrariesAsync`, each photo read again once its storage is held – one taken back meanwhile stays), the timer with an
+activity `rejected`. Keys: X rejects, U takes the flag away, P picks – in the viewer and in the grid on the selection or the focused tile; a photo that leaves the
+grid it is shown in goes out of it (the viewer goes on with the next one).
 **Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API is the only delete
 for good, of recorded items only. Where an item goes back follows a move of its album meanwhile (`MovePathsAsync` rewrites `OriginalPath` below the folder that
 moved, and the paths of the records of the albums trashed in it): it comes back into its album where that is now, not into a new album at the old place. Only

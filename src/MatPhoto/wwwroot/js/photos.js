@@ -12,6 +12,8 @@ const GAP = 4;
 const SIZES = { s: 120, m: 190, l: 280 };
 const PHONE = 600;
 const sizeKey = 'md-grid-size';
+// the switch "Abgelehnte ausblenden" of the albums and lists, remembered on this device
+const hideRejectedKey = 'md-hide-rejected';
 
 const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 // the addresses: of the library, or of a link for people without an account (/s/{token}/…, set by the grid of such a page)
@@ -94,6 +96,9 @@ class PhotoGrid {
     this.viewer = null;
     this.frame = 0;
     this.filter = this.share ? { r: '', flag: '', label: '' } : readFilter();
+    // an album and a list show their rejected photos dimmed, unless the switch hides them (the other grids leave them out on the server)
+    this.keepsRejected = /^(album|list):/.test(this.scope);
+    this.hideRejected = this.keepsRejected && !this.share && localStorage.getItem(hideRejectedKey) === '1';
     this.selectionBar = new SelectionBar(this, root.querySelector('[data-selbar]'));
     if (!this.share) this.filterBar();
     this.wire();
@@ -103,7 +108,19 @@ class PhotoGrid {
   /** The part of the address of /live/timeline and /live/items that filters by the marks. */
   get filterQuery() {
     const f = this.filter;
-    return (f.r ? `&r=${encodeURIComponent(f.r)}` : '') + (f.flag ? `&flag=${encodeURIComponent(f.flag)}` : '') + (f.label ? `&label=${encodeURIComponent(f.label)}` : '');
+    return (f.r ? `&r=${encodeURIComponent(f.r)}` : '') + (f.flag ? `&flag=${encodeURIComponent(f.flag)}` : '') + (f.label ? `&label=${encodeURIComponent(f.label)}` : '')
+      + (this.hideRejected ? '&rejected=hide' : '');
+  }
+
+  /**
+   * Whether the grid shows a photo of this flag (1 pick, 2 reject): a rejected photo is no memory (docs/INBOX-RULES.md) – the timeline, the favourites, Explore,
+   * the people and the search leave it out, an album and a list show it dimmed (or not, with the switch), the view Abgelehnt shows only those. A grid filtered
+   * by a flag keeps what it shows until it is read again.
+   */
+  keeps(flag) {
+    if (this.filter.flag) return true;
+    if (this.scope === 'rejected') return flag === 2;
+    return flag !== 2 || (this.keepsRejected && !this.hideRejected);
   }
 
   /** The filter above the grid: stars, flag, colour (kept in the address, so a link and the back button keep it). */
@@ -118,6 +135,16 @@ class PhotoGrid {
       select('r', t('Grid.Rating'), [['', t('Grid.AnyRating')], ...[1, 2, 3, 4, 5].map(n => [String(n), '★'.repeat(n) + (n < 5 ? ' ' + t('Grid.OrMore') : '')])]),
       select('flag', t('Grid.Flag'), [['', t('Grid.AnyFlag')], ['pick', t('Grid.Picked')], ['reject', t('Grid.Rejected')], ['none', t('Grid.Unflagged')]]),
       select('label', t('Grid.Label'), [['', t('Grid.AnyLabel')], ...LABELS.slice(1).map(l => [l, t('Grid.Label.' + l)]), ['none', t('Grid.NoLabel')]]));
+    if (this.keepsRejected) {
+      const box = el('input', { type: 'checkbox', name: 'hideRejected' });
+      box.checked = this.hideRejected;
+      box.addEventListener('change', () => {
+        localStorage.setItem(hideRejectedKey, box.checked ? '1' : '0');
+        this.hideRejected = box.checked;
+        this.setFilter(this.filter);
+      });
+      bar.append(el('label', { class: 'mat-check md-gridfilter__check' }, box, el('span', { class: 'mat-check__text', text: t('Grid.HideRejected') })));
+    }
     this.status.before(bar);
   }
 
@@ -150,13 +177,33 @@ class PhotoGrid {
 
   setMarks(ids, change) {
     const set = new Set(ids);
+    const gone = [];
     for (const item of this.flat()) {
       if (!set.has(item.i)) continue;
       if (change.rating !== undefined) item.r = change.rating;
       if (change.flag !== undefined) item.p = Math.max(0, FLAGS.indexOf(change.flag));
       if (change.label !== undefined) item.c = Math.max(0, LABELS.indexOf(change.label));
+      if (!this.keeps(item.p)) gone.push(item.i);
     }
-    this.redraw();
+    // rejected (or no longer rejected in the view Abgelehnt): out of this grid
+    if (gone.length) this.remove(gone); else this.redraw();
+  }
+
+  /** The keys of Lightroom on the selection, or on the photo whose tile has the focus: P pick, X reject, U neither. */
+  async flagKey(key) {
+    const flag = { p: 'pick', x: 'reject', u: 'none' }[key.toLowerCase()];
+    const focused = document.activeElement?.closest?.('.md-tile');
+    const ids = this.selected.size ? [...this.selected] : focused && this.canvas.contains(focused) ? [Number(focused.dataset.id)] : [];
+    if (!flag || !ids.length) return false;
+    try {
+      const data = await request('POST', '/live/media/marks', { ids, flag });
+      // what could not be changed stays: read the grid again to know exactly
+      if (data.refused || data.errors?.length) this.setFilter(this.filter); else this.setMarks(ids, { flag });
+      toast(data.message, data.refused ? 'warning' : 'success');
+    } catch (e) {
+      toast(e.body?.error || (e.status === 0 ? t('Grid.Offline') : t('Grid.Failed')), 'danger');
+    }
+    return true;
   }
 
   get target() {
@@ -193,7 +240,15 @@ class PhotoGrid {
 
     this.canvas.addEventListener('click', e => this.onClick(e));
     this.canvas.addEventListener('keydown', e => {
-      if ((e.key === ' ' || e.key === 'x') && e.target.closest('.md-tile')) { e.preventDefault(); this.toggle(Number(e.target.closest('.md-tile').dataset.id), e.shiftKey); }
+      if (e.key === ' ' && e.target.closest('.md-tile')) { e.preventDefault(); this.toggle(Number(e.target.closest('.md-tile').dataset.id), e.shiftKey); }
+    });
+    // P, X, U (Lightroom's keys) on the selection or the tile with the focus – not while the viewer, a dialog or a field has them
+    document.addEventListener('keydown', e => {
+      if (this.share || e.ctrlKey || e.metaKey || e.altKey || this.viewer?.isOpen || document.querySelector('dialog[open]')) return;
+      if (e.target.closest?.('input, textarea, select, [contenteditable="true"]') || !/^[pxu]$/i.test(e.key)) return;
+      if (!this.selected.size && !e.target.closest?.('.md-tile')) return;
+      e.preventDefault();
+      this.flagKey(e.key);
     });
     // a long press selects on a touch screen
     let timer = 0, pressed = null;
@@ -990,8 +1045,17 @@ class Viewer {
       const again = field === 'keyword' ? this.info.querySelector('input[name="keyword"]') : null;
       if (again) again.focus();
       else if (!this.node.contains(document.activeElement)) this.node.focus({ preventScroll: true });
-      this.grid.setMarks([id], { rating: data.marks.rating, flag: data.marks.flag, label: data.marks.label });
       if (change.keywords) knownKeywords = null;
+      const marks = { rating: data.marks.rating, flag: data.marks.flag, label: data.marks.label };
+      if (this.grid.item(id) && !this.grid.keeps(Math.max(0, FLAGS.indexOf(data.marks.flag)))) {
+        // rejected in a grid of memories (or taken back in the view Abgelehnt): it leaves the grid, the viewer goes on with the next photo
+        const next = (await this.grid.neighbour(id, 1)) || (await this.grid.neighbour(id, -1));
+        this.grid.setMarks([id], marks);
+        toast(data.marks.flag === 'reject' ? t('Grid.RejectedGone') : t('Grid.UnrejectedGone'), 'success');
+        if (next) { history.replaceState({ viewer: next.i }, '', `#m${next.i}`); this.show(next.i); } else this.close();
+        return;
+      }
+      this.grid.setMarks([id], marks);
     } catch (e) {
       toast(e.body?.error || t('Grid.Failed'), 'danger');
     }
@@ -1230,12 +1294,12 @@ class Viewer {
     else if (e.key === ' ' && !this.stage.querySelector('video')) { e.preventDefault(); this.toggleSlideshow(); }
   }
 
-  /** The keys of Lightroom: 0–5 stars, P pick, X reject, U neither, 6–9 red, yellow, green, blue (again: off). True when the key was one of them. */
+  /** The keys of Lightroom: 0–5 stars, P pick (again: off), X reject, U neither, 6–9 red, yellow, green, blue (again: off). True when the key was one of them. */
   markKey(key) {
     const m = this.detail.marks;
     if (/^[0-5]$/.test(key)) this.setMarks({ rating: Number(key) });
     else if (key === 'p' || key === 'P') this.setMarks({ flag: m.flag === 'pick' ? 'none' : 'pick' });
-    else if (key === 'x' || key === 'X') this.setMarks({ flag: m.flag === 'reject' ? 'none' : 'reject' });
+    else if (key === 'x' || key === 'X') { if (m.flag !== 'reject') this.setMarks({ flag: 'reject' }); }
     else if (key === 'u' || key === 'U') this.setMarks({ flag: 'none' });
     else if (/^[6-9]$/.test(key)) {
       const label = LABELS[Number(key) - 5];
@@ -1346,6 +1410,24 @@ document.addEventListener('click', e => {
   const next = order[Math.min(2, Math.max(0, order.indexOf(current) + (b.dataset.gridZoom === 'in' ? 1 : -1)))];
   localStorage.setItem(sizeKey, next);
   document.dispatchEvent(new CustomEvent('md:grid-size', { detail: next }));
+});
+
+// the view Abgelehnt: "Alle in den Papierkorb" – asks first, then the recorded trash (restorable), then the page again
+document.querySelector('[data-rejected-trash]')?.addEventListener('click', async e => {
+  const button = e.currentTarget;
+  const count = Number(button.dataset.count) || 0;
+  const ok = await window.MatUi.confirm(t('Rejected.TrashAllConfirm', count), { danger: true, ok: t('Rejected.TrashAll'), title: t('Rejected.TrashAll') });
+  if (!ok) return;
+  button.disabled = true;
+  try {
+    const data = await request('POST', '/live/rejected/trash');
+    toast(data.message, data.refused || data.errors?.length ? 'warning' : 'success');
+    if (data.errors?.length) await window.MatUi.alert(data.errors.join('\n'), { title: t('Grid.TrashErrors') });
+    location.reload();
+  } catch (err) {
+    button.disabled = false;
+    toast(err.body?.error || (err.status === 0 ? t('Grid.Offline') : t('Grid.Failed')), 'danger');
+  }
 });
 
 for (const root of document.querySelectorAll('[data-photo-grid]')) new PhotoGrid(root);

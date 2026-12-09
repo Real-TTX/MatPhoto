@@ -45,10 +45,16 @@ public static class PeopleService
     private static IQueryable<Face> VisibleFaces(AppDbContext db, long[] visible)
         => db.Faces.AsNoTracking().Where(f => !f.IsIgnored && visible.Contains(f.Media!.StorageId) && (f.Media.Traits & MediaTraits.LiveVideo) == 0);
 
+    /// <summary>
+    /// The faces of the memories (the list of the people, their numbers and covers): of no rejected photo (docs/INBOX-RULES.md). A person with rejected photos alone
+    /// is not listed; their page still opens (<see cref="GetAsync"/>).
+    /// </summary>
+    private static IQueryable<Face> KeptFaces(AppDbContext db, long[] visible) => VisibleFaces(db, visible).Where(f => f.Media!.Flag != PhotoFlag.Reject);
+
     public static async Task<PeopleList> ListAsync(AppDbContext db, long userId, PeopleCriteria c, CancellationToken ct = default)
     {
         var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
-        var rows = await VisibleFaces(db, visible).Where(f => f.PersonId != null)
+        var rows = await KeptFaces(db, visible).Where(f => f.PersonId != null)
             .GroupBy(f => f.PersonId!.Value)
             .Select(g => new { PersonId = g.Key, Photos = g.Select(f => f.MediaId).Distinct().Count(), AnyFace = g.Max(f => f.Id) })
             .ToListAsync(ct);
@@ -60,9 +66,9 @@ public static class PeopleService
             return new PersonCard(p.Id, p.Name, r.Photos, p.CoverFaceId ?? r.AnyFace, p.IsHidden);
         }).ToList();
 
-        // a cover the viewer cannot see is replaced by a face they can see
+        // a cover the viewer cannot see (or of a rejected photo) is replaced by a face they can see
         var covers = cards.Where(x => x.CoverFaceId is not null).Select(x => x.CoverFaceId!.Value).ToList();
-        var seen = (await VisibleFaces(db, visible).Where(f => covers.Contains(f.Id)).Select(f => f.Id).ToListAsync(ct)).ToHashSet();
+        var seen = (await KeptFaces(db, visible).Where(f => covers.Contains(f.Id)).Select(f => f.Id).ToListAsync(ct)).ToHashSet();
         cards = cards.Select(x => x.CoverFaceId is { } f && !seen.Contains(f) ? x with { CoverFaceId = rows.First(r => r.PersonId == x.Id).AnyFace } : x).ToList();
 
         var total = cards.Count(x => !x.Hidden);
@@ -101,13 +107,16 @@ public static class PeopleService
             return null;
         }
 
-        var faces = VisibleFaces(db, visible).Where(f => f.PersonId == personId);
-        var photos = await faces.Select(f => f.MediaId).Distinct().CountAsync(ct);
-        if (photos == 0)
+        var all = VisibleFaces(db, visible).Where(f => f.PersonId == personId);
+        if (!await all.AnyAsync(ct))
         {
             return null;
         }
 
+        // the number and the cover of the memories: without the rejected photos (a person with rejected photos alone shows those)
+        var kept = KeptFaces(db, visible).Where(f => f.PersonId == personId);
+        var faces = await kept.AnyAsync(ct) ? kept : all;
+        var photos = await faces.Select(f => f.MediaId).Distinct().CountAsync(ct);
         var cover = person.CoverFaceId is { } c && await faces.AnyAsync(f => f.Id == c, ct) ? c : await faces.MaxAsync(f => (long?)f.Id, ct);
         return new PersonDetail(person.Id, person.Name, person.IsHidden, photos, cover, await CanEditAsync(db, userId, personId, ct));
     }

@@ -105,5 +105,13 @@
   "Duplicates.Wasted": { "en": "{0} could be freed", "de": "{0} ließen sich freigeben" },
 
   "Trash.Moved": { "en": "{0} moved to the trash folder of the storage.", "de": "{0} in den Papierkorb-Ordner des Speichers verschoben." },
-  "Trash.Refused": { "en": "{0} could not be moved: their storage is read-only or you may not change it.", "de": "{0} konnten nicht verschoben werden: Ihr Speicher ist schreibgeschützt oder du darfst ihn nicht ändern." }
+  "Trash.Refused": { "en": "{0} could not be moved: their storage is read-only or you may not change it.", "de": "{0} konnten nicht verschoben werden: Ihr Speicher ist schreibgeschützt oder du darfst ihn nicht ändern." },
+
+  "Rejected.Title": { "en": "Rejected", "de": "Abgelehnt" },
+  "Rejected.Sub": { "en": "{0} rejected photos, newest first", "de": "{0} abgelehnte Fotos, die neuesten zuerst" },
+  "Rejected.Text": { "en": "Rejected photos are not kept as memories: they stay out of the timeline, the favourites, Explore, the people and shared links, and are shown dimmed in their album. Press X to reject a photo, U to take the flag away.", "de": "Abgelehnte Fotos sind keine Erinnerungen: Sie bleiben aus der Zeitleiste, den Favoriten, Entdecken, den Personen und geteilten Links heraus und erscheinen in ihrem Album abgeblendet. Mit X lehnst du ein Foto ab, mit U nimmst du die Markierung wieder weg." },
+  "Rejected.TrashAll": { "en": "Move all to the trash", "de": "Alle in den Papierkorb" },
+  "Rejected.Empty": { "en": "No rejected photos", "de": "Keine abgelehnten Fotos" },
+  "Rejected.EmptyText": { "en": "Reject a photo with X in the grid or the viewer: it leaves the timeline and waits here.", "de": "Lehne ein Foto mit X im Raster oder in der Ansicht ab: Es verlässt die Zeitleiste und wartet hier." },
+  "Rejected.Activity": { "en": "{0} photos rejected more than {1} days ago moved to the trash", "de": "{0} Fotos, vor mehr als {1} Tagen abgelehnt, in den Papierkorb verschoben" }
 }

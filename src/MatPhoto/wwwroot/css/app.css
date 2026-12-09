@@ -496,6 +496,11 @@ a.md-viewer__person-main:hover { background: var(--mat-surface-2); }
 /* the filter above a grid */
 .md-gridfilter { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--mat-space-2); margin-bottom: var(--mat-space-3); color: var(--mat-text-muted); }
 .md-gridfilter .mat-select { width: auto; min-width: 9rem; }
+.md-gridfilter__check { align-items: center; color: var(--mat-text); }
+.md-gridfilter__check input { margin: 0; }
+/* the view Abgelehnt: what it is, and "Alle in den Papierkorb" under the words */
+.md-rejected .mat-alert__body { display: flex; flex-direction: column; align-items: flex-start; gap: var(--mat-space-2); }
+.md-rejected .mat-alert__body p { margin: 0; }
 
 /* the marks in the info of the viewer */
 .md-marks { display: flex; flex-direction: column; gap: var(--mat-space-3); margin: 0 0 var(--mat-space-5); padding-bottom: var(--mat-space-4); border-bottom: 1px solid var(--mat-border); }

@@ -32,10 +32,10 @@ public sealed class AppApiTests : IAsyncLifetime
 
     private sealed record DeviceToken(string Token, string AccountName);
 
-    private sealed record LibraryDto(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat);
+    private sealed record LibraryDto(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat, int RejectedTrashDays = 0);
 
     private sealed record MarksDto(int Rating, string Flag, string Label, IReadOnlyList<string> Keywords, string Title, string Caption, string Creator, string Copyright,
-        IReadOnlyList<FaceDto>? Faces = null);
+        IReadOnlyList<FaceDto>? Faces = null, string? RejectedAt = null);
 
     private sealed record FaceDto(double X, double Y, double Width, double Height, string Name, IReadOnlyList<string> NotNames);
 
@@ -2610,6 +2610,56 @@ public sealed class AppApiTests : IAsyncLifetime
     }
 
     private Task<long> SessionIdAsync(string token) => WithDbAsync(db => db.ImportSessions.Where(s => s.Token == Guid.Parse(token)).Select(s => s.Id).SingleAsync());
+
+    [DbFact]
+    public async Task A_rejection_has_its_moment_leaves_explore_and_has_a_scope_of_its_own()
+    {
+        var photos = await PhotoIdsAsync();
+        using var api = Client(await SignInAsync(_anna));
+        var library = Assert.Single(await ReadAsync<List<LibraryDto>>(await api.GetAsync("libraries")));
+        Assert.Equal(0, library.RejectedTrashDays);
+        await WithDbAsync(db => db.Storages.Where(s => s.Id == _storage.Id).ExecuteUpdateAsync(u => u.SetProperty(s => s.RejectedTrashDays, 30)));
+        Assert.Equal(30, Assert.Single(await ReadAsync<List<LibraryDto>>(await api.GetAsync("libraries"))).RejectedTrashDays);
+
+        // PUT …/marks with flag reject: the server sets the moment, in the answer, the sidecar and the change feed
+        var photo = await MediaAsync(api, "IMG_2047.JPG");
+        Assert.Null(photo.Marks!.RejectedAt);
+        var since = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+        var url = $"libraries/{Library}/media/{photo.Id}/marks";
+        var rejected = await ReadAsync<MediaDto>(await api.PutAsync(url, JsonBody(Marks(0, flag: "reject"))));
+        var at = rejected.Marks!.RejectedAt;
+        Assert.Matches(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", at);
+        Assert.InRange(DateTimeOffset.Parse(at!, System.Globalization.CultureInfo.InvariantCulture), DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.NotEqual(photo.Version, rejected.Version);
+        Assert.Contains($"thixphoto:RejectedAt=\"{at}\"", await File.ReadAllTextAsync(Path.Combine(Photos, Summer, "IMG_2047.JPG.xmp")));
+        var feed = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={since}"));
+        Assert.Equal(at, Assert.Single(feed.Items, m => m.Id == photo.Id).Marks!.RejectedAt);
+
+        // the iOS app sends every mark it has, the moment too: no 400, and the server alone decides it (kept while it stays reject, whatever is sent)
+        await Task.Delay(1100);
+        var body = JsonSerializer.Serialize(new MarksDto(2, "reject", "none", [], "", "", "", "", null, "2020-01-01T00:00:00Z"), Json);
+        var starred = await ReadAsync<MediaDto>(await api.PutAsync(url, JsonBody(body)));
+        Assert.Equal((2, at), (starred.Marks!.Rating, starred.Marks.RejectedAt));
+        Assert.Equal(at, (await ReadAsync<MediaDto>(await api.PutAsync(url, JsonBody("""{"rating":2,"flag":"reject","rejectedAt":12}""")))).Marks!.RejectedAt);
+        Assert.Equal(at, (await ReadAsync<MediaDto>(await api.GetAsync($"libraries/{Library}/media/{photo.Id}"))).Marks!.RejectedAt);
+
+        // media and the change feed answer every photo; Explore and its photos leave it out; explore/media?scope=rejected has the rejected ones, newest first
+        Assert.Equal(3, (await AllMediaAsync(api)).Count);
+        var explore = await ReadAsync<ExploreDto>(await api.GetAsync("explore"));
+        Assert.Equal(2, Assert.Single(explore.Cameras).Count);
+        Assert.Equal([("year:2025", 1), ("year:2024", 1)], explore.Years.Select(y => (y.Scope, y.Count)));
+        var explored = (string scope) => $"explore/media?scope={Uri.EscapeDataString(scope)}";
+        Assert.Equal([photos["IMG_2041.JPG"].ToString()], (await ReadAsync<List<MediaRefDto>>(await api.GetAsync(explored("year:2024")))).Select(m => m.Id));
+        Assert.Equal([new MediaRefDto(Library, photo.Id)], await ReadAsync<List<MediaRefDto>>(await api.GetAsync(explored("rejected"))));
+        await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{photos["P1050101.JPG"]}/marks", JsonBody(Marks(-1))));
+        Assert.Equal([photos["P1050101.JPG"].ToString(), photo.Id], (await ReadAsync<List<MediaRefDto>>(await api.GetAsync(explored("rejected")))).Select(m => m.Id));
+
+        // out of reject: the moment goes
+        var back = await ReadAsync<MediaDto>(await api.PutAsync(url, JsonBody(Marks(2))));
+        Assert.Equal(("none", (string?)null), (back.Marks!.Flag, back.Marks.RejectedAt));
+        Assert.DoesNotContain("RejectedAt", await File.ReadAllTextAsync(Path.Combine(Photos, Summer, "IMG_2047.JPG.xmp")));
+        Assert.Equal([photos["P1050101.JPG"].ToString()], (await ReadAsync<List<MediaRefDto>>(await api.GetAsync(explored("rejected")))).Select(m => m.Id));
+    }
 
     [DbFact]
     public async Task A_device_is_made_at_its_first_call_and_kept_by_its_id()

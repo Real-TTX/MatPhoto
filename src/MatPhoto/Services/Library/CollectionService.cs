@@ -49,7 +49,10 @@ public static class CollectionService
         {
             c.Id, c.Name, c.Description, c.Colour, c.IsShared, c.OwnerId, Owner = c.Owner!.DisplayName, c.UpdateDate, c.SmartFilter, c.StorageId,
             Count = c.Items.Count(i => visible.Contains(i.Media!.StorageId) && i.Media.UpdateState != SoftEntity.Deleted),
-            Cover = c.CoverMediaId ?? c.Items.Where(i => visible.Contains(i.Media!.StorageId) && i.Media.UpdateState != SoftEntity.Deleted && i.Media.ThumbState == ThumbState.Ready)
+            // a rejected photo is on no cover, also not as the chosen one (docs/INBOX-RULES.md)
+            Cover = c.Items.Where(i => i.MediaId == c.CoverMediaId && i.Media!.Flag != PhotoFlag.Reject).Select(i => (long?)i.MediaId).FirstOrDefault()
+                ?? c.Items.Where(i => visible.Contains(i.Media!.StorageId) && i.Media.UpdateState != SoftEntity.Deleted && i.Media.ThumbState == ThumbState.Ready
+                    && i.Media.Flag != PhotoFlag.Reject)
                 .OrderBy(i => i.Position).Select(i => (long?)i.MediaId).FirstOrDefault(),
         });
         rows = (criteria.Sort, criteria.Descending) switch
@@ -93,7 +96,8 @@ public static class CollectionService
         }
 
         var query = LibraryService.Filter(LibraryService.Shown(db, storageId is { } library ? visible.Where(v => v == library).ToArray() : visible), filter);
-        return (await query.CountAsync(ct), await query.Where(m => m.ThumbState == ThumbState.Ready).OrderByDescending(m => m.SortDate).Select(m => (long?)m.Id).FirstOrDefaultAsync(ct));
+        return (await query.CountAsync(ct), await LibraryService.Kept(query).Where(m => m.ThumbState == ThumbState.Ready).OrderByDescending(m => m.SortDate)
+            .Select(m => (long?)m.Id).FirstOrDefaultAsync(ct));
     }
 
     /// <summary>The lists a person can add photos to (theirs and the shared ones), for the dialog "Add to list".</summary>

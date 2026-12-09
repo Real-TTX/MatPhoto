@@ -1,7 +1,8 @@
 # Throwaway photos and the rules of the inbox – concept
 
 > Status: **approved as written** (9.12.2026): "Abgelehnt" is the mark of a throwaway photo, the timer is off by default. Concerns MatPhoto, ThixPhoto and
-> MatMobile together. Nothing built yet; the image model of step 4 is chosen by a test first.
+> MatMobile together. **Step 1 built in MatPhoto** (9.12.2026: `thixphoto:RejectedAt`, the views, *Abgelehnt*, the timer, the API – `docs/APP-API.md`
+> "Rejected photos"); ThixPhoto and the iOS app follow. The image model of step 4 is chosen by a test first.
 
 ## The problem
 
@@ -122,4 +123,6 @@ more alike the examples than the counter-examples (cosine of image embeddings; t
 - **"Abgelehnt" is the mark of a throwaway photo** (decided 9.12.2026): one gesture, Lightroom understands it. A photo culled with *Abgelehnt* in Lightroom
   leaves the timeline too – that is what Lightroom's reject means as well.
 - The timer is **off** by default.
+- MatPhoto's web has no page of the trash: its menu shows *Abgelehnt* below *Duplikate* (built 9.12.2026). X in the web's viewer always rejects (Lightroom's key;
+  before it switched the reject off again), U takes the flag away; in the grid P, X and U act on the selection or the tile with the focus (X selected a tile before).
 - Open: the image model (size versus quality on the CPU of ve-docker-2 and a laptop) – a test with the photos of the library before step 4.

@@ -38,7 +38,8 @@ public sealed record SharedFile(long Id, Storage Storage, string Path, string Fi
 /// <summary>
 /// Links for people without an account (<c>/s/{token}</c>): one album or one list, seen through the eyes of the person who made the link – what they may see of it, as
 /// long as they may see it, are active, the link has not expired and sharing is on. Every request of a visitor starts with <see cref="OpenAsync"/>; a photo outside
-/// the album or the list does not exist for the link (404). A person shares what they may see; only they change their link, an administrator may also withdraw it.
+/// the album or the list does not exist for the link (404), nor does a rejected photo of it (<see cref="RejectedPhotos.Hidden"/>: no page, no picture, not in the ZIP). A
+/// person shares what they may see; only they change their link, an administrator may also withdraw it.
 /// </summary>
 public static class ShareService
 {
@@ -237,7 +238,7 @@ public static class ShareService
     /// <summary>A photo of the link (or the video of a Live Photo of it); null when it is not part of what the link shows.</summary>
     public static async Task<SharedFile?> FileAsync(AppDbContext db, SharedView view, long mediaId, CancellationToken ct = default)
     {
-        var query = await LibraryService.QueryAsync(db, view.OwnerId, view.Scope, ct);
+        var query = await LibraryService.QueryAsync(db, view.OwnerId, view.Scope, ct, RejectedPhotos.Hidden);
         if (query is null)
         {
             return null;
@@ -261,7 +262,7 @@ public static class ShareService
     /// <summary>Every file of the link for the ZIP (with the videos of the Live Photos), in the order of the grid.</summary>
     public static async Task<IReadOnlyList<SharedFile>> FilesAsync(AppDbContext db, SharedView view, CancellationToken ct = default)
     {
-        var query = await LibraryService.QueryAsync(db, view.OwnerId, view.Scope, ct);
+        var query = await LibraryService.QueryAsync(db, view.OwnerId, view.Scope, ct, RejectedPhotos.Hidden);
         if (query is null)
         {
             return [];

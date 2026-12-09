@@ -18,12 +18,22 @@ public static class MediaActions
         var writable = await StorageAccess.WritableIdsAsync(db, userId, ct);
         var found = await db.Media.AsNoTracking().Where(m => mediaIds.Contains(m.Id)).Select(m => new { m.Id, m.StorageId }).ToListAsync(ct);
         var refused = mediaIds.Count - found.Count(m => writable.Contains(m.StorageId));
+        return await TrashOfLibrariesAsync(db, connections, userId, found.Where(m => writable.Contains(m.StorageId)).Select(m => (m.Id, m.StorageId)).ToList(), refused, null, ct);
+    }
+
+    /// <summary>
+    /// The trash of photos somebody may change (<paramref name="userId"/>, null: the background, <see cref="RejectedService"/>): each photo is read again once its
+    /// storage is held, and one that <paramref name="still"/> refuses then (a rejected photo taken back meanwhile) stays where it is and counts as refused.
+    /// </summary>
+    internal static async Task<TrashResult> TrashOfLibrariesAsync(AppDbContext db, StorageConnections connections, long? userId, IReadOnlyList<(long Id, long StorageId)> found,
+        int refused, Func<Media, bool>? still, CancellationToken ct)
+    {
         var errors = new List<string>();
         var moved = 0;
         var stamp = TrashService.Stamp();
         var touched = new HashSet<long>();
         var begun = false;
-        foreach (var group in found.Where(m => writable.Contains(m.StorageId)).GroupBy(m => m.StorageId))
+        foreach (var group in found.GroupBy(m => m.StorageId))
         {
             var storage = await db.Storages.AsNoTracking().FirstAsync(s => s.Id == group.Key, begun ? CancellationToken.None : ct); // once begun, every library
             var provider = connections.Create(storage);
@@ -43,6 +53,12 @@ public static class MediaActions
                 if (photo is null)
                 {
                     moved++;
+                    continue;
+                }
+
+                if (still is not null && !still(photo))
+                {
+                    refused++;
                     continue;
                 }
 

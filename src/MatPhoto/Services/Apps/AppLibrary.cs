@@ -11,14 +11,17 @@ namespace MatPhoto.Services.Apps;
 
 // The shapes of the API for apps (ThixPhoto's docs/MATPHOTO-API.md, version 1), camelCase on the wire.
 
-public sealed record ApiLibrary(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat);
+/// <summary>A library of the account; <paramref name="RejectedTrashDays"/>: after how many days its rejected photos go into the trash by themselves (0 = never).</summary>
+public sealed record ApiLibrary(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat, int RejectedTrashDays = 0);
 
 /// <summary>
 /// The marks of a photo. <paramref name="Faces"/>: the face regions its sidecar names (MWG; <see cref="FaceRegion"/>: x, y, width, height from the top left of the
 /// photo upright and undeveloped, name, notNames) – read only: <c>PUT …/marks</c> keeps them, the names are given in MatPhoto (or in ThixPhoto in a folder library).
+/// <paramref name="RejectedAt"/>: the moment of the rejection (ISO 8601 UTC, <c>thixphoto:RejectedAt</c>) while the flag is reject; null otherwise and for a reject
+/// without it (Lightroom's, or of before) – read only: the server alone sets it (<c>PUT …/marks</c> ignores what an app sends).
 /// </summary>
 public sealed record ApiMarks(int Rating, string Flag, string Label, IReadOnlyList<string> Keywords, string Title, string Caption, string Creator, string Copyright,
-    IReadOnlyList<FaceRegion>? Faces = null);
+    IReadOnlyList<FaceRegion>? Faces = null, string? RejectedAt = null);
 
 public sealed record ApiMedia(
     string Id,
@@ -71,7 +74,10 @@ public sealed record ApiTrashItem(string Id, string OriginalPath, string FileNam
 
 public sealed record ApiCollection(string Id, string Name, string Description, IReadOnlyList<string> MediaIds, MarkFilter? SmartFilter, DateTimeOffset UpdateDate);
 
-/// <summary>What an app sends to set the marks of a photo (every part; what is left out is empty).</summary>
+/// <summary>
+/// What an app sends to set the marks of a photo (every part; what is left out is empty). A <c>rejectedAt</c> the app sends along is ignored: the moment of a
+/// rejection follows the flag its sidecar has (<see cref="PhotoMarks.Stamped"/>).
+/// </summary>
 public sealed record ApiMarksInput(int? Rating, string? Flag, string? Label, string[]? Keywords, string? Title, string? Caption, string? Creator, string? Copyright);
 
 public sealed record ApiCollectionInput(string? Id, string? Name, string? Description, string[]? MediaIds, MarkFilter? SmartFilter);
@@ -94,7 +100,9 @@ public static partial class AppLibrary
         var grants = (await StorageAccess.ListForPersonAsync(db, userId, ct)).Where(g => g.IsLibrary).ToList();
         var ids = grants.Select(g => g.Id).ToArray();
         var counts = await LibraryService.Shown(db, ids).GroupBy(m => m.StorageId).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct);
-        return grants.Select(g => new ApiLibrary(g.Id.ToString(CultureInfo.InvariantCulture), g.Name, counts.GetValueOrDefault(g.Id), g.Role >= AccessRole.Editor, options.AlbumDateFormat))
+        var days = await db.Storages.AsNoTracking().Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.RejectedTrashDays, ct);
+        return grants.Select(g => new ApiLibrary(g.Id.ToString(CultureInfo.InvariantCulture), g.Name, counts.GetValueOrDefault(g.Id), g.Role >= AccessRole.Editor, options.AlbumDateFormat,
+            days.GetValueOrDefault(g.Id)))
             .ToList();
     }
 
@@ -537,7 +545,7 @@ public static partial class AppLibrary
             m.Latitude,
             m.Longitude,
             new ApiMarks(m.Rating, PhotoMarks.FlagName(m.Flag), PhotoMarks.LabelName(m.Label), m.Keywords ?? [], m.Title ?? string.Empty, m.Caption ?? string.Empty,
-                m.Creator ?? string.Empty, m.Copyright ?? string.Empty, FaceRegion.Parse(m.FaceRegions)),
+                m.Creator ?? string.Empty, m.Copyright ?? string.Empty, FaceRegion.Parse(m.FaceRegions), m.Flag == PhotoFlag.Reject ? PhotoMarks.RejectedText(m.RejectedAt) : null),
             m.Type == MediaType.Video || develop.IsDefault ? null : develop,
             VersionOf(m),
             PictureVersionOf(m),
@@ -591,6 +599,12 @@ public static partial class AppLibrary
         if (m.VideoEdit is { } video)
         {
             text += "\nvideo " + video;
+        }
+
+        // the moment of a rejection (a photo without one keeps the fingerprint it had before it was part of it)
+        if (m.Flag == PhotoFlag.Reject && PhotoMarks.RejectedText(m.RejectedAt) is { } rejected)
+        {
+            text += "\nrejected " + rejected;
         }
 
         // the names of the faces (a photo without any keeps the fingerprint it had before they were part of it)

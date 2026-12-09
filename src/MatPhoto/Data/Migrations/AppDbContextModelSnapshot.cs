@@ -17,7 +17,7 @@ namespace MatPhoto.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -1175,6 +1175,9 @@ namespace MatPhoto.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<DateTime?>("RejectedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<long>("Revision")
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("bigint");
@@ -1264,6 +1267,9 @@ namespace MatPhoto.Data.Migrations
                     b.HasIndex("CountryCode", "City");
 
                     b.HasIndex("StorageId", "Path");
+
+                    b.HasIndex("StorageId", "RejectedAt")
+                        .HasFilter("\"Flag\" = 2");
 
                     b.HasIndex("StorageId", "Revision");
 
@@ -1490,6 +1496,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<string>("PrivateKeyProtected")
                         .HasMaxLength(20000)
                         .HasColumnType("character varying(20000)");
+
+                    b.Property<int>("RejectedTrashDays")
+                        .HasColumnType("integer");
 
                     b.Property<string>("RootPath")
                         .IsRequired()

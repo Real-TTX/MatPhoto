@@ -55,6 +55,9 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections) :
 
     [BindProperty] public string ExcludeFolders { get; set; } = string.Empty;
 
+    /// <summary>After how many days a rejected photo of the library goes into the trash by itself (0 = never).</summary>
+    [BindProperty] public int RejectedTrashDays { get; set; }
+
     [BindProperty] public string Note { get; set; } = string.Empty;
 
     public bool IsNew => Id is null;
@@ -85,6 +88,9 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections) :
 
     public List<Choice> AuthChoices { get; } = [new("false", Text.T("Storages.Auth.Password")), new("true", Text.T("Storages.Auth.Key"))];
 
+    public List<Choice> RejectedChoices { get; } = Storage.RejectedTrashChoices
+        .Select(days => new Choice(days.ToString(System.Globalization.CultureInfo.InvariantCulture), days == 0 ? Text.T("Storages.Rejected.Never") : Text.T("Storages.Rejected.Days", days))).ToList();
+
     public async Task<IActionResult> OnGetAsync()
     {
         if (Id is { } id)
@@ -111,6 +117,7 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections) :
             IsLibrary = l.IsLibrary;
             ScanIntervalMinutes = l.ScanIntervalMinutes;
             ExcludeFolders = l.ExcludeFolders ?? string.Empty;
+            RejectedTrashDays = l.RejectedTrashDays;
             Note = l.Note ?? string.Empty;
             LastScanDate = l.LastScanDate;
             LastScanResult = l.LastScanResult;
@@ -179,7 +186,7 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections) :
     }
 
     private StorageInput Input() => new(Name, Kind, RootPath, Host, Port, Share, Username, Password, ClearPassword, Domain, WebDavUrl, UseTls, AcceptAnyCertificate, UseKey, PrivateKey,
-        IsReadOnly, IsActive, IsLibrary, ScanIntervalMinutes, ExcludeFolders, Note);
+        IsReadOnly, IsActive, IsLibrary, ScanIntervalMinutes, ExcludeFolders, Note, RejectedTrashDays);
 
     /// <summary>The page again after a post: the stored state (secrets, status) comes from the business layer, the fields keep what was typed.</summary>
     private async Task<IActionResult> RedrawAsync()

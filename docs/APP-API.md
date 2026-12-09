@@ -454,9 +454,29 @@ installation preselected; the files are on the storage at once, with the time of
 file), then the analysis and the review as before (a folder of the upload still names its album); a cancelled upload's files stay and wait, and after its
 import ran a later upload of the day goes into `… (2)`. A library without an import folder takes the uploads into the data volume as before.
 
+## Rejected photos: the moment, Explore, the scope `rejected` (built 2026-12-09)
+
+Step 1 of `docs/INBOX-RULES.md`: a rejected photo (`marks.flag` `reject`) is no memory. Its sidecar carries **`thixphoto:RejectedAt`** – the moment of the
+rejection, ISO 8601 UTC to the second (`2026-12-09T10:15:00Z`), written by the write that turns the flag to reject (also through `xmp:Rating −1`), kept while the
+flag stays reject, removed when it leaves reject. A reject without it (Lightroom's, or of before) is rejected all the same and never trashed by the timer.
+`XmpSidecar.ReaderVersion` 5: every sidecar is read once more for it.
+
+- **Media**: `marks.rejectedAt` – `"2026-12-09T10:15:00Z"` while the flag is reject and the sidecar has the moment, else `null` (an older MatPhoto sends
+  none). It is part of `version` (a photo without it keeps its fingerprint) and comes through the change feed. **Read only**: `PUT …/marks` with flag
+  `reject` sets it as the web does – the server alone decides the moment from the flag the sidecar has; a `rejectedAt` the body carries (the iOS app sends every
+  mark it has) is ignored, never a 400. `media` and `changes` keep answering **every** photo, the rejected ones too (the apps' indexes need them).
+- **`GET libraries`** → each library also has **`rejectedTrashDays`**: 0 (off, the default), 7, 30 or 90 – after so many days from `rejectedAt` MatPhoto
+  moves a rejected photo into the recorded trash by itself (Administration → Storages → a library, tab General; hourly, restorable through `trash`). The apps
+  show it read-only.
+- **`GET explore`** and **`GET explore/media`** leave the rejected photos out: no count, no year, no cover, no photo of a card, of a person or of the
+  favourites. The people (`people`, `people/{id}`, `people/{id}/media`) count and show them without the rejected photos too.
+- **`GET explore/media?scope=rejected`** → `[{ "library", "id" }]`: every rejected photo of every library the account sees, newest first (the view
+  Abgelehnt of the web). *Alle in den Papierkorb* of an app is the trash it has: `POST libraries/{lib}/media/trash` with those ids.
+
 ## In the web
 
-The viewer shows and sets the marks (stars, pick/reject, colour, keywords with suggestions, title, caption; keys 0–5, P, X, U, 6–9 like Lightroom); the selection
+The viewer shows and sets the marks (stars, pick/reject, colour, keywords with suggestions, title, caption; keys 0–5, P, X, U, 6–9 like Lightroom – P, X and U
+also in the grid on the selection or the tile with the focus); the selection
 sets stars, flag, colour or a keyword for many photos at once; tiles show the marks; every grid has a filter (stars, flag, colour, kept in the address); the search
 finds keywords, titles and captions. A developed photo is shown developed everywhere and can be downloaded developed. A video is edited in the viewer ("Video
 bearbeiten", an Editor: the range with two handles and I/O, the turn, the mirror, the sound, the cover picture with T, back to the original; `POST /live/media/{id}/video`

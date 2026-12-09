@@ -71,17 +71,48 @@ public sealed record ExploreCard(string Scope, string Title, string? Subtitle, i
 
 public sealed record ExploreModel(IReadOnlyList<ExploreCard> Places, IReadOnlyList<ExploreCard> Countries, IReadOnlyList<ExploreCard> Types, IReadOnlyList<ExploreCard> Cameras, IReadOnlyList<ExploreCard> Years);
 
+/// <summary>What a grid does with the rejected photos (<see cref="PhotoFlag.Reject"/>: "not kept", docs/INBOX-RULES.md).</summary>
+public enum RejectedPhotos
+{
+    /// <summary>As the scope says (<see cref="MediaScope.KeepsRejected"/>): an album and a list show them (dimmed), the view <c>rejected</c> only them, every other grid leaves them out.</summary>
+    ByScope,
+
+    /// <summary>Left out also of an album and a list: a shared link, the switch "Abgelehnte ausblenden" of an album or a list.</summary>
+    Hidden,
+
+    /// <summary>Shown in any grid: a grid filtered by the flag reject.</summary>
+    Shown,
+}
+
 /// <summary>
 /// The library as people see it: the grids (timeline, album, list, favourites, the automatic albums, the search) in months for endless scrolling, the details of one
 /// photo, favourites, Explore. Every function first takes the storages the person may see (<see cref="StorageAccess.VisibleIdsAsync"/>); a photo outside of them, or of a
-/// list that is not theirs, does not exist for them (null = 404).
+/// list that is not theirs, does not exist for them (null = 404). A rejected photo is no memory (<see cref="RejectedPhotos"/>): it leaves the timeline, the favourites,
+/// Explore, the people and the search, and stays in its album and its lists.
 /// </summary>
 public static class LibraryService
 {
     public const int MaxItemsPerCall = 1000;
 
-    /// <summary>The photos of a scope the person may see (the video half of a Live Photo and the files not read yet left out); null when the scope is not theirs.</summary>
-    public static async Task<IQueryable<Media>?> QueryAsync(AppDbContext db, long userId, MediaScope scope, CancellationToken ct = default)
+    /// <summary>
+    /// The photos of a scope the person may see (the video half of a Live Photo and the files not read yet left out); null when the scope is not theirs. The rejected
+    /// photos as <paramref name="rejected"/> says (<see cref="RejectedPhotos"/>); a scope exists by all of its photos (a person with rejected photos alone is there).
+    /// </summary>
+    public static async Task<IQueryable<Media>?> QueryAsync(AppDbContext db, long userId, MediaScope scope, CancellationToken ct = default,
+        RejectedPhotos rejected = RejectedPhotos.ByScope)
+        => await ScopeAsync(db, userId, scope, ct) is { } query ? WithRejected(query, scope, rejected) : null;
+
+    /// <summary>The rejected photos of a query as a grid of <paramref name="scope"/> shows them.</summary>
+    public static IQueryable<Media> WithRejected(IQueryable<Media> query, MediaScope scope, RejectedPhotos rejected) =>
+        scope.IsRejected || rejected == RejectedPhotos.Shown || (rejected == RejectedPhotos.ByScope && scope.KeepsRejected) ? query : Kept(query);
+
+    /// <summary>The photos that are no rejected ones (the memories).</summary>
+    public static IQueryable<Media> Kept(IQueryable<Media> query) => query.Where(m => m.Flag != PhotoFlag.Reject);
+
+    /// <summary>What a grid with this filter does with the rejected photos: a filter by the flag reject asks for them.</summary>
+    public static RejectedPhotos RejectedFor(MarkFilter? filter, RejectedPhotos rejected) => filter?.Flag == PhotoFlag.Reject ? RejectedPhotos.Shown : rejected;
+
+    private static async Task<IQueryable<Media>?> ScopeAsync(AppDbContext db, long userId, MediaScope scope, CancellationToken ct)
     {
         var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
         var query = Shown(db, visible);
@@ -143,15 +174,21 @@ public static class LibraryService
                 return query.Where(m => m.SortDate.Year == year);
             case "search":
                 return Search(db, query, scope.Value ?? string.Empty);
+            case "rejected":
+                return query.Where(m => m.Flag == PhotoFlag.Reject);
             default:
                 return query;
         }
     }
 
-    /// <summary>The months of a grid with their numbers (a list: one bucket with all of it); <paramref name="filter"/> narrows it (stars, flag, colour …).</summary>
-    public static async Task<IReadOnlyList<TimelineBucket>?> BucketsAsync(AppDbContext db, long userId, MediaScope scope, CancellationToken ct = default, MarkFilter? filter = null)
+    /// <summary>
+    /// The months of a grid with their numbers (a list: one bucket with all of it); <paramref name="filter"/> narrows it (stars, flag, colour …; the flag reject
+    /// shows the rejected photos in any grid), <paramref name="rejected"/> says what becomes of the rejected photos otherwise.
+    /// </summary>
+    public static async Task<IReadOnlyList<TimelineBucket>?> BucketsAsync(AppDbContext db, long userId, MediaScope scope, CancellationToken ct = default, MarkFilter? filter = null,
+        RejectedPhotos rejected = RejectedPhotos.ByScope)
     {
-        var query = await QueryAsync(db, userId, scope, ct);
+        var query = await QueryAsync(db, userId, scope, ct, RejectedFor(filter, rejected));
         if (query is null)
         {
             return null;
@@ -174,9 +211,9 @@ public static class LibraryService
 
     /// <summary>The tiles of one bucket (a month <c>2023-11</c>, or <c>all</c> of a list), <paramref name="limit"/> at a time.</summary>
     public static async Task<IReadOnlyList<GridItem>?> ItemsAsync(AppDbContext db, long userId, MediaScope scope, string bucket, int offset, int limit, CancellationToken ct = default,
-        MarkFilter? filter = null)
+        MarkFilter? filter = null, RejectedPhotos rejected = RejectedPhotos.ByScope)
     {
-        var query = await QueryAsync(db, userId, scope, ct);
+        var query = await QueryAsync(db, userId, scope, ct, RejectedFor(filter, rejected));
         if (query is null)
         {
             return null;
@@ -381,7 +418,7 @@ public static class LibraryService
     public static async Task<ExploreModel> ExploreAsync(AppDbContext db, long userId, bool all, CancellationToken ct = default)
     {
         var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
-        var query = Shown(db, visible);
+        var query = Kept(Shown(db, visible)); // a rejected photo is no memory: no card, no count, no cover
         var placeLimit = all ? ExploreAllLimit : 48;
         var cameraLimit = all ? ExploreAllLimit : 24;
 
@@ -430,6 +467,7 @@ public static class LibraryService
     public static string TitleOf(MediaScope scope) => scope.Kind switch
     {
         "favorites" => Localization.Text.T("Favorites.Title"),
+        "rejected" => Localization.Text.T("Rejected.Title"),
         "place" => scope.Place.City ?? GeoPlaces.CountryName(scope.Place.Country),
         "camera" => scope.Value ?? string.Empty,
         "year" => (scope.Id ?? 0).ToString(CultureInfo.InvariantCulture),
@@ -456,7 +494,7 @@ public static class LibraryService
     public static async Task<(int Photos, int Videos, int Pending)> CountsAsync(AppDbContext db, long userId, CancellationToken ct = default)
     {
         var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
-        var shown = Shown(db, visible);
+        var shown = Kept(Shown(db, visible));
         var photos = await shown.CountAsync(m => m.Type == MediaType.Photo, ct);
         var videos = await shown.CountAsync(m => m.Type == MediaType.Video, ct);
         var pending = await db.Media.CountAsync(m => visible.Contains(m.StorageId) && m.ThumbState == ThumbState.Pending, ct);

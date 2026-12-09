@@ -260,7 +260,10 @@ public static class MarkService
         var adobe = await AdobeSidecarAsync(provider, media.Path, media.Type, ct);
         var existing = await ReadTextAsync(provider, own, ct) ?? (adobe is null ? null : await ReadTextAsync(provider, adobe, ct));
         var current = existing is null ? null : XmpSidecar.Read(existing);
-        var newMarks =(marks ?? current?.Marks ?? PhotoMarks.Of(media)).Normalized() with { Faces = faces ?? current?.Marks.Faces ?? PhotoMarks.Of(media).Faces };
+        // the moment of a rejection follows the flag the sidecar has now: set when it becomes reject, kept while it stays, gone when it leaves (docs/INBOX-RULES.md)
+        var before = (current?.Marks ?? PhotoMarks.Of(media)).Normalized();
+        var newMarks = (marks is null ? before : PhotoMarks.Stamped(before, marks.Normalized(), DateTime.UtcNow))
+            with { Faces = faces ?? current?.Marks.Faces ?? PhotoMarks.Of(media).Faces };
         var currentDevelop = current?.Develop ?? DevelopSettings.FromJson(media.Develop);
         var newDevelop = Stored(changeDevelop is null ? currentDevelop : changeDevelop(currentDevelop));
         var unchanged = current is not null && current.Marks == newMarks && Stored(current.Develop) == newDevelop;

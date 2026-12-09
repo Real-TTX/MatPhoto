@@ -29,7 +29,7 @@ public sealed class IndexModel(AppDbContext db, LibrarySettings settings, Curren
         }
 
         View = view;
-        Count = await (await LibraryService.QueryAsync(db, view.OwnerId, view.Scope, ct))!.CountAsync(ct);
+        Count = await (await LibraryService.QueryAsync(db, view.OwnerId, view.Scope, ct, RejectedPhotos.Hidden))!.CountAsync(ct);
 
         // a visit of the person who made the link is not counted
         if (me.Id != view.OwnerId)

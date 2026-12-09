@@ -13,7 +13,8 @@ public sealed record SidecarContent(PhotoMarks Marks, DevelopSettings Develop, V
 /// The XMP sidecar of a photo (<c>IMG_0001.JPG.xmp</c>): plain XML that Lightroom, Bridge, darktable, digiKam and ThixPhoto read. MatPhoto writes only the
 /// properties of ThixPhoto's FORMAT.md and keeps everything else in the file as it was (a sidecar of Lightroom keeps its tone curve, its masks, its history):
 /// <list type="bullet">
-/// <item><c>xmp:Rating</c> (0–5; −1 = rejected), <c>xmp:Label</c> (Red, Yellow, Green, Blue, Purple), <c>thixphoto:Flag</c> (pick, reject)</item>
+/// <item><c>xmp:Rating</c> (0–5; −1 = rejected), <c>xmp:Label</c> (Red, Yellow, Green, Blue, Purple), <c>thixphoto:Flag</c> (pick, reject),
+/// <c>thixphoto:RejectedAt</c> (the moment of the rejection, ISO 8601 UTC: only beside a reject)</item>
 /// <item><c>dc:subject</c> and <c>lr:hierarchicalSubject</c> (keywords, <c>Familie|Julius</c>), <c>dc:title</c>, <c>dc:description</c>, <c>dc:creator</c>, <c>dc:rights</c></item>
 /// <item><c>crs:Exposure2012</c>, <c>crs:Contrast2012</c>, <c>crs:Highlights2012</c>, <c>crs:Shadows2012</c>, <c>crs:Whites2012</c>, <c>crs:Blacks2012</c>,
 /// <c>crs:IncrementalTemperature</c>, <c>crs:IncrementalTint</c>, <c>crs:Vibrance</c>, <c>crs:Saturation</c>, <c>crs:Clarity2012</c>, <c>crs:Dehaze</c>,
@@ -37,9 +38,10 @@ public static class XmpSidecar
     /// version that read its sidecar (<see cref="Media.SidecarReader"/>) and the next scan reads every sidecar an older version read again – else the record of an
     /// unchanged sidecar keeps a development without the new properties (rendered without them, sent to the apps without them, written back without them).
     /// 1: marks, Lightroom's basic panel, ThixPhoto's geometry; 2: texture, grain, noise reduction, split toning and ThixPhoto's own tools; 3: the face regions
-    /// (<c>mwg-rs:Regions</c>); 4: the video properties (<c>thixphoto:TrimStart</c>, <c>TrimEnd</c>, <c>PosterTime</c>, <c>Mute</c>), owned by a video edit only.
+    /// (<c>mwg-rs:Regions</c>); 4: the video properties (<c>thixphoto:TrimStart</c>, <c>TrimEnd</c>, <c>PosterTime</c>, <c>Mute</c>), owned by a video edit only;
+    /// 5: the moment of a rejection (<c>thixphoto:RejectedAt</c>, the timer of a library).
     /// </summary>
-    public const int ReaderVersion = 4;
+    public const int ReaderVersion = 5;
 
     public static readonly XNamespace X = "adobe:ns:meta/";
     public static readonly XNamespace Rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -110,7 +112,7 @@ public static class XmpSidecar
     public static IReadOnlyList<XName> OwnedProperties { get; } =
     [
         Xmp + "Rating", Xmp + "Label", Dc + "subject", Lr + "hierarchicalSubject", Dc + "title", Dc + "description", Dc + "creator", Dc + "rights",
-        Crs + "ConvertToGrayscale", Thix + "Flag", Thix + "Rotation", Thix + "FlipHorizontal",
+        Crs + "ConvertToGrayscale", Thix + "Flag", Thix + "RejectedAt", Thix + "Rotation", Thix + "FlipHorizontal",
         .. ToneProperties.Select(property => Crs + property.Name),
         .. OwnToneProperties.Select(property => Thix + property.Name),
         .. GeometryProperties.Select(property => Thix + property.Name),
@@ -223,6 +225,7 @@ public static class XmpSidecar
         {
             Rating = Math.Clamp(rating, 0, 5),
             Flag = flag,
+            RejectedAt = flag == PhotoFlag.Reject ? PhotoMarks.RejectedOf(Simple(descriptions, Thix + "RejectedAt")) : null,
             Label = PhotoMarks.LabelOf(Simple(descriptions, Xmp + "Label")) ?? ColorLabel.None,
             Keywords = [.. keywords.Where(keyword => keyword.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)],
             Title = Array(descriptions, Dc + "title").FirstOrDefault() ?? string.Empty,
@@ -317,6 +320,11 @@ public static class XmpSidecar
         if (marks.Flag != PhotoFlag.None)
         {
             target.SetAttributeValue(Thix + "Flag", PhotoMarks.FlagName(marks.Flag));
+        }
+
+        if (marks.Flag == PhotoFlag.Reject && PhotoMarks.RejectedText(marks.RejectedAt) is { } rejected)
+        {
+            target.SetAttributeValue(Thix + "RejectedAt", rejected);
         }
 
         foreach (var (name, get, _, _, _) in ToneProperties)

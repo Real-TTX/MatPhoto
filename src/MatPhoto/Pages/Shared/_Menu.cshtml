@@ -3,10 +3,11 @@
 @inject MatPhoto.Services.Library.LibrarySettings Library
 @*
     The menus (SHELL-01 .. SHELL-19): one panel per menu of the switcher at the foot (SHELL-15), the one of the page shown.
-    - photos:   Import (the main action), Photos, Explore, People (when the recognition is on), Albums, Favourites, Duplicates, Imports, Shared links (when sharing is on), the lists of the person
+    - photos:   Import (the main action), Photos, Explore, People (when the recognition is on), Albums, Favourites, Duplicates, Rejected (the view Abgelehnt; the web
+                has no page of the trash), Imports, Shared links (when sharing is on), the lists of the person
     - settings: profile, password, devices (the phones that back up and the connected apps), my data
     - admin:    users, storages, devices, scans, connections, activity, system (administrators only)
-    A page names what it shows: ViewData["NavKey"] ("photos", "explore", "people", "albums", "favorites", "duplicates", "imports", "shares", "list-4").
+    A page names what it shows: ViewData["NavKey"] ("photos", "explore", "people", "albums", "favorites", "duplicates", "rejected", "imports", "shares", "list-4").
 *@
 @{
     var m = Model.Menu;
@@ -33,6 +34,7 @@
         <li><a class="@Cls(key == "albums")" href="/Albums" aria-current="@Cur(key == "albums")">@Ui.Icon("album")<span>@L["Albums.Title"]</span></a></li>
         <li><a class="@Cls(key == "favorites")" href="/Favorites" aria-current="@Cur(key == "favorites")">@Ui.Icon("heart")<span>@L["Favorites.Title"]</span></a></li>
         <li><a class="@Cls(key == "duplicates")" href="/Duplicates" aria-current="@Cur(key == "duplicates")">@Ui.Icon("duplicate")<span>@L["Duplicates.Title"]</span></a></li>
+        <li><a class="@Cls(key == "rejected")" href="/Rejected" aria-current="@Cur(key == "rejected")">@Ui.Icon("x-circle")<span>@L["Rejected.Title"]</span></a></li>
         <li>
             <a class="@Cls(key == "imports")" href="/Import/History" aria-current="@Cur(key == "imports")">@Ui.Icon("clock")<span>@L["Import.History"]</span>
                 @if (m.ImportsWaiting > 0)

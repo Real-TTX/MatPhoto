@@ -37,7 +37,8 @@ public sealed record StorageInput(
     bool IsLibrary,
     int ScanIntervalMinutes,
     string? ExcludeFolders,
-    string? Note);
+    string? Note,
+    int RejectedTrashDays = 0);
 
 /// <summary>A storage for the edit page: everything but the secrets (only whether there are some).</summary>
 public sealed record StorageDetail(
@@ -63,7 +64,8 @@ public sealed record StorageDetail(
     string? Note,
     DateTime? LastScanDate,
     string? LastScanResult,
-    StorageStatus? Status);
+    StorageStatus? Status,
+    int RejectedTrashDays = 0);
 
 public sealed record StoragePerson(long UserId, string Name, string Email, AccessRole Role);
 
@@ -166,7 +168,7 @@ public static class StorageAdmin
         var l = await db.Storages.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
         return l is null ? null : new StorageDetail(l.Id, l.Name, l.Kind, l.RootPath, l.Host, l.Port, l.Share, l.Username, l.Domain, l.Url, l.UseTls, l.AcceptAnyCertificate,
             !string.IsNullOrEmpty(l.SecretProtected), !string.IsNullOrEmpty(l.PrivateKeyProtected), l.IsReadOnly, l.IsActive, l.IsLibrary, l.ScanIntervalMinutes, l.ExcludeFolders, l.Note,
-            l.LastScanDate, l.LastScanResult, connections.StatusOf(l.Id));
+            l.LastScanDate, l.LastScanResult, connections.StatusOf(l.Id), l.RejectedTrashDays);
     }
 
     /// <summary>Creates (<paramref name="id"/> null) or changes a storage. Answers its id, or the errors by field (or Denied / not found as null id and no error).</summary>
@@ -534,6 +536,11 @@ public static class StorageAdmin
             errors.Add(new FieldError(nameof(StorageInput.ExcludeFolders), Text.T("Storages.Error.TooLong")));
         }
 
+        if (!Storage.RejectedTrashChoices.Contains(input.RejectedTrashDays))
+        {
+            errors.Add(new FieldError(nameof(StorageInput.RejectedTrashDays), Text.T("Storages.Error.RejectedDays")));
+        }
+
         if ((input.Note ?? string.Empty).Length > 1000)
         {
             errors.Add(new FieldError(nameof(StorageInput.Note), Text.T("Storages.Error.TooLong")));
@@ -555,6 +562,7 @@ public static class StorageAdmin
         l.ScanIntervalMinutes = Math.Clamp(input.ScanIntervalMinutes, 0, 10080);
         l.ExcludeFolders = Clean(input.ExcludeFolders);
         l.Note = Clean(input.Note);
+        l.RejectedTrashDays = input.RejectedTrashDays;
         var remote = input.Kind is StorageKind.Smb or StorageKind.Sftp or StorageKind.Ftp;
         l.RootPath = input.Kind switch
         {
