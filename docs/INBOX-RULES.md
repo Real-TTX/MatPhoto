@@ -97,6 +97,26 @@ more alike the examples than the counter-examples (cosine of image embeddings; t
 3. **Rules without AI** (Art, Quelle, Kamera, Seitenverhältnis, Zeitraum) and *Ablehnen* / *Aufräumen?* in the review – web, iOS app, ThixPhoto.
 4. **The image model**: "ähnlich wie abgelehnte Fotos" and "Inhalt (AI)".
 
+## Step 1 – what the three apps share
+
+- **Sidecar:** `thixphoto:RejectedAt` = the moment of the rejection, ISO 8601 UTC (`2026-12-09T10:15:00Z`). Written in the same write that turns the flag to
+  reject (also through `xmp:Rating −1`), kept while the flag stays reject, removed when it leaves reject. A reject without it (Lightroom's, or of before) is
+  rejected all the same but **never trashed by the timer**. ThixPhoto's FORMAT.md lists it; MatPhoto's `XmpSidecar` owns it (raise `ReaderVersion`).
+- **What leaves the memories:** the timeline (all photos), Favoriten, Entdecken (cards, counts, covers and their grids), the people (their photos and
+  covers), the covers of albums, lists and people, the search unless its filter asks for *Abgelehnt*, shared links (pages, ZIP). **Albums and lists** show
+  their rejected photos dimmed; *Abgelehnte ausblenden* (remembered per device) hides them. A grid filtered by flag *Abgelehnt* shows them anywhere.
+- **The view Abgelehnt** (menu: below Papierkorb): every rejected photo of the library, newest first, with **Alle in den Papierkorb** (Editor, asks first,
+  through the usual trash – restorable).
+- **The timer:** a setting of the library, `rejectedTrashDays` = 0 (off, the default), 7, 30 or 90. MatPhoto: Administration → Storages → a library, tab
+  General; its background trashes (through `TrashService`, recorded) every photo whose `RejectedAt` is older. A folder library of ThixPhoto keeps it in its
+  manifest; the computer that has the library open trashes them (through its trash, journal line), so every computer does the same. ThixPhoto and the iOS
+  app show MatPhoto's setting read-only.
+- **App API of MatPhoto:** Media `marks.rejectedAt` (string or null; an older MatPhoto sends none); `GET libraries` → `rejectedTrashDays`; `GET explore` and
+  `explore/media` leave rejected photos out; `explore/media?scope=rejected` → the rejected photos of every library the account sees, newest first; *Alle in
+  den Papierkorb* of an app = the trash it has (`trash` with those ids). `media` and `changes` keep answering every photo (the apps' indexes need them).
+- **Gestures:** X rejects, U takes the flag away (grids and photo views of ThixPhoto and the web); the iOS app: *Ablehnen* in the viewer's bar and in the
+  context menu of a photo.
+
 ## Decisions
 
 - **"Abgelehnt" is the mark of a throwaway photo** (decided 9.12.2026): one gesture, Lightroom understands it. A photo culled with *Abgelehnt* in Lightroom
