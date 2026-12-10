@@ -48,6 +48,11 @@ public static class LibrarySetup
         services.AddSingleton<Faces.FaceCrops>();
         services.AddSingleton<Faces.FaceWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<Faces.FaceWorker>());
+
+        // the image model of the inbox (docs/INBOX-RULES.md, step 4), beside the face models
+        services.AddSingleton(sp => new Images.ImageModel(sp.GetRequiredService<IConfiguration>()["ModelsDirectory"] ?? Path.Combine(AppContext.BaseDirectory, "models")));
+        services.AddSingleton<Images.ImageEmbeddingWorker>();
+        services.AddHostedService(sp => sp.GetRequiredService<Images.ImageEmbeddingWorker>());
         return services;
     }
 }

@@ -167,11 +167,14 @@ public sealed class AppApiTests : IAsyncLifetime
 
     private sealed record ImportRuleDto(string Reason, string Then, bool Dismissed);
 
-    private sealed record InboxRulesDto(int Version, IReadOnlyList<InboxRuleDto> Rules, bool Custom, bool CanChange);
+    private sealed record InboxRulesDto(int Version, IReadOnlyList<InboxRuleDto> Rules, bool Custom, bool CanChange, ImageModelDto? ImageModel = null);
+
+    private sealed record ImageModelDto(bool Enabled, bool Available, int Done, int Total);
 
     private sealed record InboxRuleDto(string Name, bool Enabled, InboxWhenDto When, string Then);
 
-    private sealed record InboxWhenDto(IReadOnlyList<string> Kinds, IReadOnlyList<string> Sources, IReadOnlyList<string> Cameras, IReadOnlyList<string> Aspects, string? From, string? To);
+    private sealed record InboxWhenDto(IReadOnlyList<string> Kinds, IReadOnlyList<string> Sources, IReadOnlyList<string> Cameras, IReadOnlyList<string> Aspects, string? From, string? To,
+        IReadOnlyList<string>? Contents = null, string? Similar = null);
 
     private sealed record ImportGroupDto(string Id, int Position, string Name, DateTime? StartDate, DateTime? EndDate, string? Place, string Reason, string ReasonText, bool Include,
         AlbumRefDto? ExistingAlbum, int ItemCount, IReadOnlyList<ImportItemDto> Items, string Fate = "import");
@@ -3144,5 +3147,66 @@ public sealed class AppApiTests : IAsyncLifetime
         {
             System.Globalization.CultureInfo.CurrentUICulture = culture;
         }
+    }
+
+    [DbFact]
+    public async Task The_image_model_discards_what_looks_like_a_photo_rejected_before()
+    {
+        var model = _factory!.Services.GetRequiredService<MatPhoto.Services.Images.ImageModel>();
+        if (!model.IsAvailable)
+        {
+            return; // without the files of the model (node scripts/models.js): skipped
+        }
+
+        var worker = _factory.Services.GetRequiredService<ImportWorker>();
+        var looker = _factory.Services.GetRequiredService<MatPhoto.Services.Images.ImageEmbeddingWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        using var api = Device(await SignInAsync(_anna), "anna-iphone");
+        using var ben = Client(await SignInAsync(_ben));
+
+        // off by default; a Viewer may not switch it on; the library's rule: what looks like a rejected photo is discarded
+        Assert.False((await ReadAsync<InboxRulesDto>(await api.GetAsync($"libraries/{Library}/inbox-rules"))).ImageModel!.Enabled);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ben.PutAsync($"libraries/{Library}/inbox-rules", JsonBody("""{"imageModel":true}"""))).StatusCode);
+        Assert.Equal("imageModel", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/inbox-rules", JsonBody("""{"imageModel":"yes"}""")), HttpStatusCode.BadRequest)).Field);
+        var on = await ReadAsync<InboxRulesDto>(await api.PutAsync($"libraries/{Library}/inbox-rules", JsonBody("""
+            {"imageModel":true,"rules":[{"name":"","when":{"similar":"normal"},"then":"discard"}]}
+            """)));
+        Assert.Equal((true, true, "normal"), (on.ImageModel!.Enabled, on.ImageModel.Available, on.Rules[0].When.Similar));
+
+        // a receipt comes in and is rejected; the image model looks at the library
+        await ReadAsync<DeviceDto>(await api.PutAsync("backup/device", JsonBody($$"""{"name":"iPhone","app":"matmobile","library":"{{Library}}"}""")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-r1", "photo", ImageModelTests.Receipt(0), "IMG_R1.JPG", "2026-12-01T08:00:00Z")));
+        var first = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+        await worker.RunAsync(await SessionIdAsync(first), CancellationToken.None);
+        Assert.Null(Assert.Single((await ReadAsync<ImportDto>(await api.GetAsync($"import/{first}"))).Groups.SelectMany(g => g.Items)).Rule); // no example yet
+        await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{first}/decide", new { target = new { library = Library, folder = "" }, start = true }, Json));
+        await worker.RunAsync(await SessionIdAsync(first), CancellationToken.None);
+        await ScanAsync();
+        var receipt = (await PhotoIdsAsync())["IMG_R1.JPG"];
+        await ReadAsync<MediaDto>(await api.PutAsync($"libraries/{Library}/media/{receipt}/marks", JsonBody(Marks(-1))));
+        while (await looker.RunOnceAsync(CancellationToken.None) > 0)
+        {
+        }
+
+        Assert.NotNull(await WithDbAsync(db => db.Media.Where(m => m.Id == receipt).Select(m => m.ImageEmbedding).SingleAsync()));
+        var state = (await ReadAsync<InboxRulesDto>(await api.GetAsync($"libraries/{Library}/inbox-rules"))).ImageModel!;
+        Assert.True(state.Done == state.Total && state.Total > 1, $"{state.Done} of {state.Total}");
+
+        // the next backup: another receipt is discarded by the rule, the colourful photo stays
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-r2", "photo", ImageModelTests.Receipt(1), "IMG_R2.JPG", "2026-12-02T08:00:00Z")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-p", "photo", Jpeg("#e08020-#2080e0", new DateTime(2026, 12, 2, 10, 0, 0)), "IMG_P.JPG", "2026-12-02T09:00:00Z")));
+        var second = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+        await worker.RunAsync(await SessionIdAsync(second), CancellationToken.None);
+        var files = (await ReadAsync<ImportDto>(await api.GetAsync($"import/{second}"))).Groups.SelectMany(g => g.Items).ToDictionary(i => i.FileName);
+        Assert.Equal(("discard", "discard"), (files["IMG_R2.JPG"].Rule?.Then, files["IMG_R2.JPG"].Fate));
+        Assert.Contains("abgelehnte", files["IMG_R2.JPG"].Rule!.Reason);
+        Assert.Null(files["IMG_P.JPG"].Rule);
+
+        // switched off: no rule of the image model fits any more
+        Assert.Equal(HttpStatusCode.OK, (await api.PostAsync($"import/{second}/cancel", null)).StatusCode);
+        Assert.False((await ReadAsync<InboxRulesDto>(await api.PutAsync($"libraries/{Library}/inbox-rules", JsonBody("""{"imageModel":false}""")))).ImageModel!.Enabled);
+        var third = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+        await worker.RunAsync(await SessionIdAsync(third), CancellationToken.None);
+        Assert.All((await ReadAsync<ImportDto>(await api.GetAsync($"import/{third}"))).Groups.SelectMany(g => g.Items), item => Assert.Null(item.Rule));
     }
 }

@@ -5,7 +5,8 @@
 > "Rejected photos"); ThixPhoto and the iOS app follow. **Step 3 built** (10.12.2026, on `feature/inbox-rules` of MatPhoto and ThixPhoto and a branch of
 > MatMobile): the fates *Ablehnen* / *Verwerfen* in the review, *Aufräumen?*, the rules without AI – the shared format is [below](#step-3--what-the-three-apps-share).
 > **Step 2 built** (10.12.2026: MatMobile – albums of Photos never backed up, single photos never backed up, the hidden ones said; MatPhoto keeps them in
-> the device's `selection.notBackedUp` and Settings → Geräte names them). The image model of step 4 is chosen by a test first.
+> the device's `selection.notBackedUp` and Settings → Geräte names them). **Step 4 built** (10.12.2026): the image model chosen by a test – section
+> [Step 4](#step-4--the-image-model) –, "ähnlich wie abgelehnte Fotos" and "Inhalt" in MatPhoto (server), ThixPhoto and the rules of the iOS app.
 
 ## The problem
 
@@ -193,6 +194,39 @@ library of ThixPhoto (`.thixphoto/inbox-rules.json`, written atomically like the
 ![The import done: rejected and discarded counted](images/inbox-main-import-done-fates.png)
 
 ![Aufräumen? on a phone, dark](images/inbox-mobile-import-cleanup-dark.png)
+
+## Step 4 – the image model
+
+### The test that chose it (10.12.2026)
+
+Candidates with a licence for a product: CLIP ViT-B/32 of OpenAI (MIT; the ONNX of Xenova/clip-vit-base-patch32) for pictures, with the multilingual text
+encoder of sentence-transformers clip-ViT-B-32-multilingual-v1 (Apache-2.0: German words in CLIP's space). Apple's MobileCLIP (smaller) is left out: its
+licence is for research. The test (a probe with real photos of the simulator, drawn receipts and screenshots):
+
+| | fp32 picture model | int8 picture model |
+| --- | --- | --- |
+| size | 352 MB | 89 MB (+ text 135 MB, dense 1.5 MB, vocabulary 1 MB) |
+| a picture on pc-terminal (decode included) | 129 ms | 117 ms |
+| a picture on two cores of ve-docker-2 | 314 ms | 254 ms (the library of 2,974 photos: ~13 min once) |
+| alike the fp32 embedding | – | cosine 0.976 on average, 0.960 at least |
+
+Words (int8): „Wasserfall“ found the three waterfalls, „Blumen“ the flowers, „Kassenzettel“ the receipts; „Zähler“, „Heizung“, „Typenschild“ (none in
+the set) found nothing. Pictures alike: two receipts 0.99, two screenshots of one app 1.0, two different waterfalls 0.88, unrelated photos 0.6–0.8.
+**Chosen: the int8 picture model** with the multilingual text encoder (quint8), about 225 MB.
+
+### How it decides
+
+- **"Ähnlich wie abgelehnte Fotos"** (`when.similar`: `loose` 0.86, `normal` 0.90, `strict` 0.93): the cosine of the file to the nearest example reaches
+  the threshold and is higher than to the nearest counter-example. Examples: the photos of the library with the flag reject and the files of its imports
+  that were discarded (each with its embedding, the newest 2000); counter-examples: the files taken back out of *Aufräumen?*.
+- **"Inhalt"** (`when.contents`: words): the picture against each word and six neutral captions ("ein Foto", "ein Foto von Menschen", "… einer Landschaft",
+  "… eines Tieres", "… eines Gebäudes", "… von Essen"), softmax at CLIP's scale of 100: a word fits when it is at least as likely as the captions together.
+- **Per library, off by default** (MatPhoto: `Storage.ImageModel`, the page Regeln des Eingangs and `PUT inbox-rules { imageModel }`; ThixPhoto:
+  Einstellungen › KI on this computer, `DisableAi` stops it). Without it – or without the model's files – a rule of the image model fits no file; the
+  other conditions of the rule are not enough on their own.
+- MatPhoto looks at every photo of such a library once (from the preview of its cache, newest first, two threads) and at the files of an import at
+  its analysis; ThixPhoto at the files of its import and, for "ähnlich", at the rejected photos of a folder library. ThixPhoto keeps no counter-examples
+  (its review is not kept), and for a MatPhoto library it decides only "Inhalt" (MatPhoto's examples stay on the server).
 
 ## Decisions
 

@@ -827,7 +827,7 @@ public static class ImportService
     /// (<see cref="ImportItem.RuleIndex"/>, the file is in "Aufräumen?"), and a rule that rejects or discards gives it that fate. Duplicates and unreadable files
     /// are left alone. Answers how many files a rule fits.
     /// </summary>
-    public static int ApplyRules(IReadOnlyList<ImportItem> items, IReadOnlyList<InboxRule> rules)
+    public static int ApplyRules(IReadOnlyList<ImportItem> items, IReadOnlyList<InboxRule> rules, InboxContext? context = null)
     {
         var count = 0;
         foreach (var item in items)
@@ -835,7 +835,7 @@ public static class ImportService
             item.RuleIndex = null;
             item.RuleDismissed = false;
             if (item.ImportGroupId is null || item.State != ImportItemState.Ready || item.DuplicateOfMediaId is not null || item.DuplicateOfItemId is not null
-                || InboxRules.Match(rules, InboxFacts.Of(item)) is not { } match)
+                || InboxRules.Match(rules, InboxFacts.Of(item), context) is not { } match)
             {
                 continue;
             }

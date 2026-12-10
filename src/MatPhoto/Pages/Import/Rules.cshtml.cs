@@ -11,13 +11,16 @@ namespace MatPhoto.Pages.Import;
 /// The rules of the inbox of a library (docs/INBOX-RULES.md, step 3): a list of rules, each "when → then", applied in order. Everybody who sees the library sees
 /// them; an Editor of the library or an administrator changes them (add, remove, move up, back to the default). The tab Import of a storage links here.
 /// </summary>
-public sealed class RulesModel(AppDbContext db) : AppPageModel
+public sealed class RulesModel(AppDbContext db, Services.Images.ImageModel model, Services.Images.ImageEmbeddingWorker worker) : AppPageModel
 {
     [BindProperty(SupportsGet = true)] public long Id { get; set; }
 
     [BindProperty] public List<RuleInput> Rules { get; set; } = [];
 
     public InboxRuleSet Set { get; private set; } = null!;
+
+    /// <summary>The image model of the library (step 4): on, there, how far.</summary>
+    public Services.Images.ImageModelState? Model { get; private set; }
 
     public sealed class RuleInput
     {
@@ -38,7 +41,15 @@ public sealed class RulesModel(AppDbContext db) : AppPageModel
         public string To { get; set; } = string.Empty;
 
         public string Then { get; set; } = "suggest";
+
+        /// <summary>"ähnlich wie abgelehnte Fotos": empty (no), loose, normal, strict.</summary>
+        public string Similar { get; set; } = string.Empty;
+
+        /// <summary>"Inhalt": words separated by commas.</summary>
+        public string Contents { get; set; } = string.Empty;
     }
+
+    public static List<Choice> SimilarOptions() => [new(string.Empty, Text.T("Inbox.Similar.off")), .. InboxRules.SimilarKinds.Select(k => new Choice(k, Text.T("Inbox.Similar." + k)))];
 
     public static List<Choice> ThenOptions() => [.. new[] { "suggest", "reject", "discard" }.Select(t => new Choice(t, Text.T("Inbox.Then." + t)))];
 
@@ -51,7 +62,26 @@ public sealed class RulesModel(AppDbContext db) : AppPageModel
 
         Set = set;
         Rules = [.. set.Rules.Select(Input)];
+        Model = await Services.Images.ImageEmbeddings.StateAsync(db, model, UserId, Id, HttpContext.RequestAborted);
         return Page();
+    }
+
+    /// <summary>The switch of the image model of the library.</summary>
+    public async Task<IActionResult> OnPostModelAsync(bool on)
+    {
+        var saved = await Services.Images.ImageEmbeddings.SetAsync(db, UserId, Id, on, HttpContext.RequestAborted);
+        if (!saved.Ok)
+        {
+            return NotFound();
+        }
+
+        if (on)
+        {
+            worker.Wake();
+        }
+
+        Flash(Text.T("Inbox.Model.Saved"));
+        return LocalRedirect($"/Import/Rules/{Id}");
     }
 
     public Task<IActionResult> OnPostAsync() => SaveAsync();
@@ -97,6 +127,7 @@ public sealed class RulesModel(AppDbContext db) : AppPageModel
         Set = set;
         change(Rules);
         ModelState.Clear();
+        Model = await Services.Images.ImageEmbeddings.StateAsync(db, model, UserId, Id, HttpContext.RequestAborted);
         return Page();
     }
 
@@ -122,6 +153,8 @@ public sealed class RulesModel(AppDbContext db) : AppPageModel
                     aspects = r.Aspects,
                     from = string.IsNullOrWhiteSpace(r.From) ? null : r.From.Trim(),
                     to = string.IsNullOrWhiteSpace(r.To) ? null : r.To.Trim(),
+                    contents = Words(r.Contents),
+                    similar = string.IsNullOrWhiteSpace(r.Similar) ? null : r.Similar,
                 },
                 then = r.Then,
             }),
@@ -130,6 +163,7 @@ public sealed class RulesModel(AppDbContext db) : AppPageModel
         if (rules is null)
         {
             Set = set;
+            Model = await Services.Images.ImageEmbeddings.StateAsync(db, model, UserId, Id, HttpContext.RequestAborted);
             ModelState.AddModelError(FieldOf(field), error!);
             return Page();
         }
@@ -151,7 +185,7 @@ public sealed class RulesModel(AppDbContext db) : AppPageModel
         }
 
         var name = field[(end + 1)..].Split('.', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? string.Empty;
-        var property = name switch { "kinds" => "Kinds", "sources" => "Sources", "cameras" => "Cameras", "aspects" => "Aspects", "from" => "From", "to" => "To", "name" => "Name", "then" => "Then", _ => "Kinds" };
+        var property = name switch { "kinds" => "Kinds", "sources" => "Sources", "cameras" => "Cameras", "aspects" => "Aspects", "from" => "From", "to" => "To", "name" => "Name", "then" => "Then", "similar" => "Similar", "contents" => "Contents", _ => "Kinds" };
         return $"Rules[{field[6..end]}].{property}";
     }
 
@@ -166,5 +200,7 @@ public sealed class RulesModel(AppDbContext db) : AppPageModel
         From = rule.From?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty,
         To = rule.To?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty,
         Then = InboxRules.ActionName(rule.Then),
+        Similar = rule.Similar ?? string.Empty,
+        Contents = string.Join(", ", rule.Contents),
     };
 }

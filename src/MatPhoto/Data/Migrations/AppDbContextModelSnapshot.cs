@@ -858,6 +858,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<int>("Height")
                         .HasColumnType("integer");
 
+                    b.PrimitiveCollection<float[]>("ImageEmbedding")
+                        .HasColumnType("real[]");
+
                     b.Property<long?>("ImportGroupId")
                         .HasColumnType("bigint");
 
@@ -1094,6 +1097,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<int?>("DurationMs")
                         .HasColumnType("integer");
 
+                    b.Property<short>("EmbeddingState")
+                        .HasColumnType("smallint");
+
                     b.Property<double?>("ExposureTime")
                         .HasColumnType("double precision");
 
@@ -1131,6 +1137,9 @@ namespace MatPhoto.Data.Migrations
 
                     b.Property<int>("Height")
                         .HasColumnType("integer");
+
+                    b.PrimitiveCollection<float[]>("ImageEmbedding")
+                        .HasColumnType("real[]");
 
                     b.Property<int?>("Iso")
                         .HasColumnType("integer");
@@ -1477,6 +1486,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<string>("Host")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
+
+                    b.Property<bool>("ImageModel")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("ImportPath")
                         .HasMaxLength(500)

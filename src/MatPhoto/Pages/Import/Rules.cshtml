@@ -16,6 +16,29 @@
     <div class="mat-alert mat-alert--info md-mb" role="status">@Ui.Icon("lock")<div class="mat-alert__body">@L["Inbox.ReadOnly"]</div></div>
 }
 
+@if (Model.Model is { } image)
+{
+    <form class="mat-card md-mb" method="post" asp-page="/Import/Rules" asp-route-id="@set.StorageId" asp-page-handler="Model">
+        <div class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("wand")@L["Inbox.Model"]</h2></div>
+        <div class="mat-card__body mat-form">
+            @if (!image.Available)
+            {
+                <p class="mat-hint">@L["Inbox.Model.Missing"]</p>
+            }
+            else
+            {
+                <label class="mat-switch"><input type="checkbox" name="on" value="true" checked="@image.Enabled" disabled="@(!image.CanChange)" onchange="this.form.requestSubmit()" data-image-model /><span class="mat-switch__track"></span><span>@L["Inbox.Model.Switch"]</span></label>
+                <input type="hidden" name="on" value="false" />
+                <p class="mat-hint">@L["Inbox.Model.Hint"]@if (image.Enabled && image.Total > 0) { @(" ")<strong>@L["Inbox.Model.Progress", image.Done, image.Total]</strong> }</p>
+            }
+        </div>
+    </form>
+    @if (!image.Enabled && Model.Rules.Any(r => !string.IsNullOrEmpty(r.Similar) || !string.IsNullOrWhiteSpace(r.Contents)))
+    {
+        <div class="mat-alert mat-alert--warning md-mb" role="status">@Ui.Icon("alert")<div class="mat-alert__body">@L["Inbox.Model.Off"]</div></div>
+    }
+}
+
 <form class="mat-form" method="post" asp-page="/Import/Rules" asp-route-id="@set.StorageId" novalidate>
     <partial name="_FormSummary" model="ViewData.ModelState" />
     <fieldset class="md-rules" disabled="@readOnly">
@@ -63,6 +86,10 @@
                                 <label class="mat-check"><input type="checkbox" name="@($"{p}.Aspects")" value="@aspect" checked="@r.Aspects.Contains(aspect)" /><span class="mat-check__text">@L["Inbox.Aspect." + aspect]</span></label>
                             }
                         </div>
+                    </div>
+                    <div class="mat-form__grid">
+                        <md-field name="@($"{p}.Similar")" kind="select" label="@L["Inbox.Similar"]" value="@r.Similar" options="RulesModel.SimilarOptions()" hint="@L["Inbox.Similar.Hint"]" />
+                        <md-field name="@($"{p}.Contents")" label="@L["Inbox.Contents"]" value="@r.Contents" maxlength="1000" optional hint="@L["Inbox.Contents.Hint"]" autocomplete="off" />
                     </div>
                     <div class="mat-form__grid">
                         <md-field name="@($"{p}.From")" kind="date" label="@L["Inbox.From"]" value="@r.From" optional />

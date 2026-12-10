@@ -91,6 +91,13 @@ public sealed class MediaFacts
             m.FaceState = FaceState.Pending;
         }
 
+        // the image model of the inbox (step 4) looks at another picture again
+        if (m.ContentHash != ContentHash || m.EmbeddingState == EmbeddingState.Failed)
+        {
+            m.EmbeddingState = EmbeddingState.Pending;
+            m.ImageEmbedding = null;
+        }
+
         m.ContentHash = ContentHash;
         m.PerceptualHash = PerceptualHash;
         m.Width = Width;

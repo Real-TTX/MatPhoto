@@ -33,7 +33,7 @@
     <EmbeddedResource Include="Resources\Geo\cities.tsv.gz" />
     <EmbeddedResource Include="Resources\Geo\countries.tsv" />
     <!-- the models of the face recognition (scripts/models.js for a developer; the image downloads them into /app/models) -->
-    <None Include="models\*.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Include="models\*.onnx;models\*.safetensors;models\*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
   </ItemGroup>
 
 </Project>

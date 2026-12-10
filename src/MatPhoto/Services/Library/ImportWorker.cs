@@ -12,7 +12,7 @@ namespace MatPhoto.Services.Library;
 /// and scans the target storages afterwards.
 /// </summary>
 public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections connections, MediaIndexer indexer, LibraryScanner scanner, LibrarySettings settings,
-    IConfiguration configuration, ILogger<ImportWorker> log) : BackgroundService
+    IConfiguration configuration, ILogger<ImportWorker> log, ThumbnailCache? cache = null, Images.ImageModel? model = null) : BackgroundService
 {
     private readonly string _data = configuration["DataDirectory"] ?? "/data";
     private readonly SemaphoreSlim _wake = new(0);
@@ -244,7 +244,30 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             item.Fate = null;
         }
 
-        var fitting = ImportService.ApplyRules(items, rules);
+        // step 4: the image model of the library looks at the files (their previews of the analysis) and the rules compare them with its examples
+        InboxContext? context = null;
+        if (model is { IsAvailable: true } && cache is not null && session.TargetStorageId is { } modelled
+            && await db.Storages.AsNoTracking().AnyAsync(s => s.Id == modelled && s.ImageModel, ct))
+        {
+            foreach (var item in items.Where(i => i.State == ImportItemState.Ready && i.Type == MediaType.Photo && i.HasThumb && i.ImageEmbedding is null))
+            {
+                try
+                {
+                    if (await cache.ReadAsync(item.ContentHash, ThumbKind.Preview, ct) is { } preview)
+                    {
+                        item.ImageEmbedding = await Task.Run(() => model.Embed(preview), ct);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    log.LogInformation("The image model could not look at {File}: {Message}", item.FileName, ex.Message);
+                }
+            }
+
+            context = await Images.ImageEmbeddings.ContextAsync(db, model, modelled, ct);
+        }
+
+        var fitting = ImportService.ApplyRules(items, rules, context);
 
         session.TotalCount = items.Count;
         session.SkippedCount = items.Count(i => i.DuplicateOfMediaId != null || i.DuplicateOfItemId != null);

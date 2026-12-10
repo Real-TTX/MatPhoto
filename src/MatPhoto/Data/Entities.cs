@@ -205,6 +205,12 @@ public sealed class Storage : SoftEntity
     /// </summary>
     public string? InboxRules { get; set; }
 
+    /// <summary>
+    /// The image model works for this library (docs/INBOX-RULES.md, step 4): every photo gets an embedding (<see cref="Media.ImageEmbedding"/>), and the rules
+    /// "ähnlich wie abgelehnte Fotos" and "Inhalt" decide the files of its imports. Off by default.
+    /// </summary>
+    public bool ImageModel { get; set; }
+
     public ICollection<StorageAccessEntry> Access { get; set; } = [];
 }
 
@@ -291,6 +297,14 @@ public enum MediaTraits
 
     /// <summary>The video part of a Live Photo: it is played with the photo and not shown on its own.</summary>
     LiveVideo = 64,
+}
+
+/// <summary>How far the image model is with a photo.</summary>
+public enum EmbeddingState : short
+{
+    Pending = 0,
+    Done = 1,
+    Failed = 2,
 }
 
 public enum ThumbState
@@ -436,6 +450,12 @@ public sealed class Media : SoftEntity
 
     /// <summary>Whether the faces of the photo were looked for (people); a changed file starts again.</summary>
     public FaceState FaceState { get; set; }
+
+    /// <summary>What the image model sees in the photo (docs/INBOX-RULES.md, step 4; 512 numbers of length 1), made from the preview while the library's image model works.</summary>
+    public float[]? ImageEmbedding { get; set; }
+
+    /// <summary>Whether the image model looked at it: Pending (also for a library without it), Done, Failed (the preview could not be read).</summary>
+    public EmbeddingState EmbeddingState { get; set; }
 
     // ---- the marks and the development: a copy of the XMP sidecar beside the file (IMG_0001.JPG.xmp), which is the truth ----------------------------------------
 
@@ -1075,6 +1095,10 @@ public sealed class ImportItem : Entity
 
     /// <summary>The person took it back out of "Aufräumen?" (a counter-example of step 4); it is imported as its group says.</summary>
     public bool RuleDismissed { get; set; }
+
+    /// <summary>What the image model sees in the file (512 numbers of length 1), made at the analysis when the library's image model works: rules of step 4,
+    /// and later an example (discarded) or a counter-example (taken back out).</summary>
+    public float[]? ImageEmbedding { get; set; }
 }
 
 /// <summary>What an import folder holds: the uploads of a person in the web on one day, or the backup of one of their devices.</summary>

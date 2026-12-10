@@ -123,6 +123,9 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   Abgelehnt newest first and "Alle in den Papierkorb" (a Viewer refused, an Editor into the recorded trash, restorable), the timer (off by default, never a
   read-only library, only photos rejected longer ago with their moment, one taken back stays, the activity log; a photo it trashed and put back stays rejected with a new moment in record and sidecar and the next
   passes leave it, a Lightroom reject put back keeps no moment), the days of a library one of the choices.
+  `ImageModelTests`: the JSON of `similar`/`contents`, similar against examples and counter-examples, a word against the neutral captions, the tokenizer; with
+  the model's files the model itself (two receipts alike, a receipt and colours not, a German word). `AppApiTests` also: the image model switched on (a
+  Viewer 403), a receipt rejected and looked at, the next receipt discarded by "ähnlich", switched off nothing fits (skipped without the files).
   `InboxRulesTests` (unit): the JSON of the rules both ways and its refusals on their fields, the first enabled rule that fits, every condition and the
   lists, the shapes by the ratio, the kinds of Explore, the default, the reason, the fates the rules give. `AppApiTests` also: the rules of a library (the
   default, a Viewer reads and gets 403, 404 for somebody else, the refusals on their fields, saved in order), a backup sorted with them (reasons and fates in the
@@ -213,7 +216,7 @@ src/MatPhoto
                              `Imports` for every library that is not read-only – not where albums lie in `Imports` or the default import folder is there; FaceQuality:
                              `Face.AlignError`, `SystemSetting.FaceGrouping`, every photo with faces looked at once more; RejectedAt: `Media.RejectedAt`,
                              `Storage.RejectedTrashDays`, the index of the rejected photos per library, the trigger also counts `RejectedAt`; InboxRules:
-                             `Storage.InboxRules`, `ImportSession.InboxRules/RejectedCount/DiscardedCount`, `ImportGroup.Fate`, `ImportItem.Fate/RuleIndex/RuleDismissed`; DeviceSelectionText: `Device.Selection` a text without a length)
+                             `Storage.InboxRules`, `ImportSession.InboxRules/RejectedCount/DiscardedCount`, `ImportGroup.Fate`, `ImportItem.Fate/RuleIndex/RuleDismissed`; DeviceSelectionText: `Device.Selection` a text without a length; ImageModel: `Storage.ImageModel`, `Media.ImageEmbedding` real[] + `EmbeddingState`, `ImportItem.ImageEmbedding`)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
                              the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore/Backup: MatMobile's people, smart import,
                              Explore and the backup of a device – `backup/*` with the header X-Mat-Device, `import/waiting` – over PeopleService, ImportService,
@@ -368,6 +371,14 @@ switched-off group – and writes the flag reject with the moment of the run int
 (`MarkService.RejectFileAsync`; the scan reads it). `RejectedCount`/`DiscardedCount` of the session. The automatic sorting decides with the fates the rules
 gave. The review page: a select "Was passiert?" per group, the viewer's buttons and keys X / Delete / U per file (`ItemFates`, JSON, import.js), the
 folded *Aufräumen?* by reason with *Alle verwerfen / ablehnen / behalten* (`CleanupAll`, saved, not started).
+**The image model of the inbox** (`docs/INBOX-RULES.md`, step 4, chosen by a test): `Services/Images/ImageModel` – CLIP ViT-B/32 int8 for pictures and the
+multilingual text encoder of sentence-transformers (WordPiece, mean, dense 768 → 512 from a safetensors file) for words, ONNX Runtime on the CPU, loaded at its
+first use, available only with its four files beside the face models (`scripts/models.js`, the Dockerfile: pinned commits, SHA-256); `ImageEmbeddings`
+(the switch of a library `Storage.ImageModel`, its state, `ContextAsync`: the examples – rejected photos, discarded import files – and the counter-examples –
+files taken out of *Aufräumen?*); `ImageEmbeddingWorker` (hosted: `Media.ImageEmbedding` from the preview of the cache, `EmbeddingState`, a changed file
+again – `MediaIndexer`). The analysis embeds the files of an import of such a library (`ImportItem.ImageEmbedding`) and gives the rules an
+`InboxContext`: `when.similar` (loose 0.86, normal 0.90, strict 0.93, nearer than every counter-example) and `when.contents` (a word against six neutral
+captions, softmax at 100, ≥ 0.5). The page Regeln des Eingangs has the switch with the progress and the two fields; the API `imageModel`.
 **Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API is the only delete
 for good, of recorded items only. Where an item goes back follows a move of its album meanwhile (`MovePathsAsync` rewrites `OriginalPath` below the folder that
 moved, and the paths of the records of the albums trashed in it): it comes back into its album where that is now, not into a new album at the old place. Only

@@ -489,6 +489,10 @@ Step 3 of `docs/INBOX-RULES.md` (the format of the rules is there, "Step 3 – w
   `GET`. **400** with the first error and its field: `rules` (no list, more than 50), `rules[2].when.kinds` (a kind not known, more than 20 entries, an
   empty or too long text), `rules[2].when.aspects`, `…sources`, `…cameras`, `rules[2].when.from`/`to` (no `YYYY-MM-DD`; `to` before `from` on
   `to`), `rules[2].when` (no condition), `rules[2].then`, `rules[2].name`, `rules[2].enabled`. **403** for a Viewer or a read-only library.
+- Step 4 (built 2026-12-10): a rule's `when` may also have **`similar`** (`loose`, `normal`, `strict`: alike the rejected and discarded photos of the
+  library) and **`contents`** (words of what a picture shows); 400 `rules[2].when.similar` for another value. `GET` and `PUT` answer **`imageModel`**
+  `{ "enabled", "available", "done", "total" }` (the image model of the library: switched on, its files on the server, how many photos it has looked at);
+  `PUT` takes **`imageModel`** true/false, with or without `rules` (400 `imageModel` for another value, 403 for a Viewer).
 - **`GET import/{token}`**: every Item also has **`fate`** (`import`, `reject`, `discard` or `null`: as its group) and **`rule`** (`null`, or
   `{ "reason": "Bildschirmfotos", "then": "suggest|reject|discard", "dismissed": false }` – the rule of the inbox that fits it; a rule that rejects or discards
   gave it that fate at the analysis); every group **`fate`** (`import`, `reject`, `discard`; `include` false is "switched off"); the import
