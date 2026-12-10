@@ -1,0 +1,89 @@
+@page "/Import/Rules/{id:long}"
+@model MatPhoto.Pages.Import.RulesModel
+@{
+    var set = Model.Set;
+    ViewData["Title"] = L["Inbox.Title"].Value;
+    ViewData["PageSub"] = L["Inbox.Sub", set.Name].Value;
+    ViewData["NavKey"] = "imports";
+    ViewData["Width"] = "narrow";
+    ViewData["Crumbs"] = new List<(string, string?)> { (L["Import.History"].Value, "/Import/History"), (L["Inbox.Title"].Value, null) };
+    var readOnly = !set.CanChange;
+}
+
+<div class="mat-alert mat-alert--info md-mb" role="note">@Ui.Icon("wand")<div class="mat-alert__body">@L["Inbox.Intro"]@if (!set.Custom) { @(" ")<strong>@L["Inbox.Default"]</strong> }</div></div>
+@if (readOnly)
+{
+    <div class="mat-alert mat-alert--info md-mb" role="status">@Ui.Icon("lock")<div class="mat-alert__body">@L["Inbox.ReadOnly"]</div></div>
+}
+
+<form class="mat-form" method="post" asp-page="/Import/Rules" asp-route-id="@set.StorageId" novalidate>
+    <partial name="_FormSummary" model="ViewData.ModelState" />
+    <fieldset class="md-rules" disabled="@readOnly">
+        @if (Model.Rules.Count == 0)
+        {
+            <p class="mat-hint">@L["Inbox.None"]</p>
+        }
+        @for (var n = 0; n < Model.Rules.Count; n++)
+        {
+            var r = Model.Rules[n];
+            var p = $"Rules[{n}]";
+            <section class="mat-card md-rule" aria-labelledby="rule-@n">
+                <div class="mat-card__head">
+                    <h2 class="mat-card__title" id="rule-@n">@Ui.Icon("wand")<span>@L["Inbox.Rule", n + 1]</span></h2>
+                    <div class="md-rule__tools">
+                        @if (n > 0)
+                        {
+                            <button type="submit" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page-handler="Up" asp-route-index="@n" aria-label="@L["Inbox.Up"]" data-tip="@L["Inbox.Up"]">@Ui.Icon("chevron-up")</button>
+                        }
+                        <button type="submit" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" asp-page-handler="Remove" asp-route-index="@n" aria-label="@L["Inbox.Remove"]" data-tip="@L["Inbox.Remove"]">@Ui.Icon("trash")</button>
+                    </div>
+                </div>
+                <div class="mat-card__body mat-form">
+                    <md-field name="@($"{p}.Name")" label="@L["Inbox.Name"]" value="@r.Name" maxlength="100" optional hint="@L["Inbox.Name.Hint"]" autocomplete="off" />
+                    <h3 class="md-rule__part">@L["Inbox.When"]</h3>
+                    <div class="mat-field" role="group" aria-labelledby="kinds-@n">
+                        <span class="mat-label" id="kinds-@n">@L["Inbox.Kinds"]</span>
+                        <div class="mat-checks mat-checks--inline">
+                            @foreach (var kind in MediaScope.TypeKinds)
+                            {
+                                <label class="mat-check"><input type="checkbox" name="@($"{p}.Kinds")" value="@kind" checked="@r.Kinds.Contains(kind)" /><span class="mat-check__text">@L["Explore.Type." + kind]</span></label>
+                            }
+                        </div>
+                        @if (ViewData.ModelState.TryGetValue($"{p}.Kinds", out var kindError) && kindError.Errors.Count > 0) { <span class="mat-error">@kindError.Errors[0].ErrorMessage</span> }
+                    </div>
+                    <div class="mat-form__grid">
+                        <md-field name="@($"{p}.Sources")" label="@L["Inbox.Sources"]" value="@r.Sources" maxlength="1000" optional hint="@L["Inbox.Sources.Hint"]" autocomplete="off" />
+                        <md-field name="@($"{p}.Cameras")" label="@L["Inbox.Cameras"]" value="@r.Cameras" maxlength="1000" optional hint="@L["Inbox.Cameras.Hint"]" autocomplete="off" />
+                    </div>
+                    <div class="mat-field" role="group" aria-labelledby="aspects-@n">
+                        <span class="mat-label" id="aspects-@n">@L["Inbox.Aspects"]</span>
+                        <div class="mat-checks mat-checks--inline">
+                            @foreach (var aspect in InboxRules.AspectKinds)
+                            {
+                                <label class="mat-check"><input type="checkbox" name="@($"{p}.Aspects")" value="@aspect" checked="@r.Aspects.Contains(aspect)" /><span class="mat-check__text">@L["Inbox.Aspect." + aspect]</span></label>
+                            }
+                        </div>
+                    </div>
+                    <div class="mat-form__grid">
+                        <md-field name="@($"{p}.From")" kind="date" label="@L["Inbox.From"]" value="@r.From" optional />
+                        <md-field name="@($"{p}.To")" kind="date" label="@L["Inbox.To"]" value="@r.To" optional />
+                    </div>
+                    <h3 class="md-rule__part">@L["Inbox.Then"]</h3>
+                    <md-field name="@($"{p}.Then")" kind="radios" label="@L["Inbox.Then"]" value="@r.Then" options="RulesModel.ThenOptions()" />
+                    <md-field name="@($"{p}.Enabled")" kind="switch" label="@L["Inbox.Enabled"]" value="@r.Enabled.ToString()" />
+                </div>
+            </section>
+        }
+    </fieldset>
+    @if (!readOnly)
+    {
+        <div class="mat-actions md-mb">
+            <button type="submit" class="mat-btn mat-btn--secondary" asp-page-handler="Add">@Ui.Icon("plus")<span>@L["Inbox.Add"]</span></button>
+            @if (set.Custom)
+            {
+                <button type="submit" class="mat-btn mat-btn--ghost" asp-page-handler="Reset">@Ui.Icon("rotate")<span>@L["Inbox.Reset"]</span></button>
+            }
+        </div>
+        <md-buttons save="@L["Common.Save"]" back="/Import/History" />
+    }
+</form>

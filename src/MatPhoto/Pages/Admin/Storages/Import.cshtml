@@ -32,3 +32,14 @@ else if (Model.Info.Path is null)
     </div>
     <md-buttons save="@L["Common.Save"]" back="/Admin/Storages" />
 </form>
+
+@if (Model.Info.IsLibrary)
+{
+    <div class="mat-card md-mt">
+        <div class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("wand")@L["Inbox.Title"]</h2></div>
+        <div class="mat-card__body">
+            <p class="mat-hint">@L["Inbox.Intro"]</p>
+            <a class="mat-btn mat-btn--secondary" href="/Import/Rules/@Model.Id">@Ui.Icon("settings")<span>@L["Inbox.Edit"]</span></a>
+        </div>
+    </div>
+}

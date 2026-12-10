@@ -201,6 +201,23 @@ if (storageForm) {
   browse();
 }
 
+// ---- the fates of single files (docs/INBOX-RULES.md) -----------------------------------------------------------------------------------
+// A file of a group may have a fate of its own: Ablehnen (imported, rejected), Verwerfen (into the trash) or as its group; a file of "Aufräumen?" may be taken back
+// out (keep). The hidden field ItemFates carries them to the server; every tile of the file (in its group and in "Aufräumen?") shows it.
+
+const fateField = document.querySelector('[data-item-fates]');
+const fates = (() => { try { return JSON.parse(fateField?.value || '{}'); } catch { return {}; } })();
+
+function setFate(id, fate) {
+  fates[id] = fate;
+  if (fateField) fateField.value = JSON.stringify(fates);
+  for (const tile of document.querySelectorAll(`[data-import-item="${id}"][data-decidable]`)) {
+    tile.dataset.fate = fate;
+    tile.classList.toggle('is-fate-reject', fate === 'reject');
+    tile.classList.toggle('is-fate-discard', fate === 'discard');
+  }
+}
+
 // ---- looking at the files of an import ------------------------------------------------------------------------------------------------
 // A click on a file of the review page shows it large, on black like the viewer of the grid: the preview of the cache (a video plays from its original), the next and
 // the previous file loaded ahead, the arrow keys and a swipe go through every file of the page, Escape or a swipe down closes. "+N" shows the rest of a strip.
@@ -230,6 +247,7 @@ class ImportViewer {
     this.index = -1;
     this.cache = new Map();
     const button = (name, label, ico) => el('button', { type: 'button', class: 'md-viewer__btn', 'aria-label': label, title: label, dataset: { v: name } }, icon(ico));
+    const fateButton = (fate, label, ico) => el('button', { type: 'button', class: 'md-viewer__fate', 'aria-pressed': 'false', title: label, dataset: { fate } }, icon(ico), el('span', { text: label }));
     this.name = el('strong');
     this.sub = el('small');
     this.stage = el('div', { class: 'md-viewer__stage' });
@@ -239,10 +257,14 @@ class ImportViewer {
       el('header', { class: 'md-viewer__bar' },
         button('close', t('Import.Back'), 'back'),
         el('div', { class: 'md-viewer__title' }, this.name, this.sub),
+        this.fateBar = el('div', { class: 'md-viewer__fates', role: 'group', 'aria-label': t('Import.FateLabel') },
+          fateButton('import', t('Import.FateImport'), 'check'), fateButton('reject', t('Import.FateReject'), 'x'), fateButton('discard', t('Import.FateDiscard'), 'trash')),
         el('div', { class: 'md-viewer__actions' }, button('download', t('Viewer.Download'), 'download'))),
       el('div', { class: 'md-viewer__body' }, this.stage, this.prev, this.next));
     document.body.append(this.node);
     this.node.addEventListener('click', e => {
+      const f = e.target.closest('[data-fate]');
+      if (f && this.node.contains(f)) { this.decide(f.dataset.fate); return; }
       const b = e.target.closest('[data-v]');
       if (!b) return;
       if (b.dataset.v === 'close') this.close();
@@ -259,6 +281,11 @@ class ImportViewer {
       if (e.key === 'Escape') { e.preventDefault(); this.close(); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); this.go(1); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); this.go(-1); }
+      // Lightroom's keys: X rejects, U takes the fate away; Delete discards
+      else if (this.tile?.dataset.decidable && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const fate = { x: 'reject', X: 'reject', u: 'import', U: 'import', Delete: 'discard' }[e.key];
+        if (fate) { e.preventDefault(); this.decide(fate); }
+      }
     });
     this.swipe();
   }
@@ -277,7 +304,8 @@ class ImportViewer {
     const tile = this.tile;
     const id = tile.dataset.importItem;
     this.name.textContent = tile.dataset.name || '';
-    this.sub.textContent = [t('Import.Position', index + 1, this.tiles.length), tile.dataset.sub].filter(Boolean).join(' · ');
+    this.sub.textContent = [t('Import.Position', index + 1, this.tiles.length), tile.dataset.rule, tile.dataset.sub].filter(Boolean).join(' · ');
+    this.showFate();
     this.prev.hidden = index === 0;
     this.next.hidden = index === this.tiles.length - 1;
     this.stage.replaceChildren();
@@ -297,6 +325,26 @@ class ImportViewer {
     for (const n of [index + 1, index - 1, index + 2]) {
       const other = this.tiles[n];
       if (other && other.dataset.thumb === '1' && other.dataset.video !== '1') this.load(other.dataset.importItem);
+    }
+  }
+
+  /** The fate of the file shown: "import" takes its own fate away (or, for a file of "Aufräumen?", takes it back out: keep). */
+  decide(fate) {
+    const tile = this.tile;
+    if (!tile?.dataset.decidable) return;
+    const current = tile.dataset.fate || '';
+    const next = fate === 'import' ? (tile.dataset.rule ? 'keep' : 'import') : current === fate ? '' : fate;
+    setFate(tile.dataset.importItem, next);
+    this.showFate();
+  }
+
+  showFate() {
+    const tile = this.tile;
+    this.fateBar.hidden = !tile?.dataset.decidable;
+    const fate = tile?.dataset.fate || '';
+    for (const b of this.fateBar.querySelectorAll('[data-fate]')) {
+      const on = b.dataset.fate === fate || (b.dataset.fate === 'import' && (fate === 'keep' || fate === 'import'));
+      b.setAttribute('aria-pressed', String(on));
     }
   }
 

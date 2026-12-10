@@ -6,22 +6,33 @@ using Microsoft.EntityFrameworkCore;
 namespace MatPhoto.Services.Library;
 
 public sealed record ImportItemView(long Id, string FileName, string SourcePath, long Size, MediaType Type, MediaTraits Traits, DateTime? TakenDate, DateSource DateSource, string? City,
-    string? Country, string? CameraModel, string Hash, bool HasThumb, long? DuplicateOfMediaId, long? DuplicateOfItemId, ImportItemState State, string? Error, string? TargetPath, int Width, int Height);
+    string? Country, string? CameraModel, string Hash, bool HasThumb, long? DuplicateOfMediaId, long? DuplicateOfItemId, ImportItemState State, string? Error, string? TargetPath, int Width, int Height,
+    ImportFate? Fate = null, string? Rule = null, InboxRuleAction? RuleAction = null, bool RuleDismissed = false);
 
 public sealed record ImportGroupView(long Id, int Position, string Name, DateTime? StartDate, DateTime? EndDate, string? Place, string Reason, bool Include, long? ExistingAlbumId,
-    IReadOnlyList<ImportItemView> Items);
+    IReadOnlyList<ImportItemView> Items, ImportFate Fate = ImportFate.Import);
 
 public sealed record ImportView(long Id, Guid Token, ImportSource Source, string? SourceName, string? SourcePath, bool MoveFiles, ImportState State, long? TargetStorageId, string TargetFolder,
     int TotalCount, int DoneCount, int ImportedCount, int SkippedCount, int FailedCount, string? Message, DateTime CreateDate, DateTime? FinishedDate, IReadOnlyList<ImportGroupView> Groups,
-    IReadOnlyList<ImportItemView> Duplicates, IReadOnlyList<ImportItemView> Unreadable, bool InPlace, int Stayed, long? SourceStorageId = null, bool Inbox = false, bool Automatic = false);
+    IReadOnlyList<ImportItemView> Duplicates, IReadOnlyList<ImportItemView> Unreadable, bool InPlace, int Stayed, long? SourceStorageId = null, bool Inbox = false, bool Automatic = false,
+    IReadOnlyList<ImportItemView>? Cleanup = null, int RejectedCount = 0, int DiscardedCount = 0);
 
 public sealed record ImportRow(Guid Token, ImportSource Source, string? SourceName, ImportState State, int TotalCount, int ImportedCount, int SkippedCount, int FailedCount, DateTime CreateDate,
     DateTime? FinishedDate, bool Automatic = false, string? SourcePath = null);
 
-/// <summary>What the person decided on the review page: the target and, per group, its name, whether it is imported and into which album.</summary>
-public sealed record ImportDecision(long? TargetStorageId, string? TargetFolder, IReadOnlyList<ImportGroupDecision> Groups);
+/// <summary>
+/// What the person decided on the review page: the target and, per group, its name, whether it is imported, into which album and its fate; per file a fate of
+/// its own (<see cref="Items"/>: only the files named change).
+/// </summary>
+public sealed record ImportDecision(long? TargetStorageId, string? TargetFolder, IReadOnlyList<ImportGroupDecision> Groups, IReadOnlyList<ImportItemDecision>? Items = null);
 
-public sealed record ImportGroupDecision(long Id, string? Name, bool Include, long? ExistingAlbumId);
+public sealed record ImportGroupDecision(long Id, string? Name, bool Include, long? ExistingAlbumId, ImportFate Fate = ImportFate.Import);
+
+/// <summary>
+/// The fate of one file (null: as its group); <paramref name="Dismissed"/> true takes it out of "Aufräumen?" (it is imported as its group says), false puts it
+/// back, null leaves it.
+/// </summary>
+public sealed record ImportItemDecision(long Id, ImportFate? Fate, bool? Dismissed = null);
 
 /// <summary>A file of an import to look at: in a storage (<see cref="Storage"/> + <see cref="Path"/>) or in the staging folder (<see cref="LocalFile"/>).</summary>
 public sealed record ImportFile(string FileName, string MimeType, long Size, DateTime Modified, Storage? Storage, string? Path, string? LocalFile);
@@ -383,12 +394,16 @@ public static class ImportService
         var groups = await db.ImportGroups.AsNoTracking().Where(g => g.ImportSessionId == s.Id).OrderBy(g => g.Position).ToListAsync(ct);
         var byGroup = items.Where(i => i.ImportGroupId != null).ToLookup(i => i.ImportGroupId!.Value);
         var inPlace = IsInPlace(s);
+        var rules = s.InboxRules is { } json ? InboxRules.Parse(json).Rules ?? [] : [];
+        ImportItemView ViewOf(ImportItem i) => View(i, rules);
         return new ImportView(s.Id, s.Token, s.Source, sourceName, s.SourcePath, s.MoveFiles || inPlace, s.State, s.TargetStorageId, s.TargetFolder, s.TotalCount, s.DoneCount, s.ImportedCount,
             s.SkippedCount, s.FailedCount, s.Message, s.CreateDate, s.FinishedDate,
-            groups.Select(g => new ImportGroupView(g.Id, g.Position, g.Name, g.StartDate, g.EndDate, g.Place, g.Reason, g.Include, g.ExistingAlbumId, byGroup[g.Id].Select(View).ToList())).ToList(),
-            items.Where(i => i.DuplicateOfMediaId != null || i.DuplicateOfItemId != null).Select(View).ToList(),
-            items.Where(i => i.ImportGroupId == null && i.DuplicateOfMediaId == null && i.DuplicateOfItemId == null && i.State is ImportItemState.Failed).Select(View).ToList(),
-            inPlace, inPlace ? items.Count(i => i.State == ImportItemState.Imported && i.TargetPath == i.SourcePath) : 0, s.SourceStorageId, s.Inbox, s.Automatic);
+            groups.Select(g => new ImportGroupView(g.Id, g.Position, g.Name, g.StartDate, g.EndDate, g.Place, g.Reason, g.Include, g.ExistingAlbumId, byGroup[g.Id].Select(ViewOf).ToList(), g.Fate)).ToList(),
+            items.Where(i => i.DuplicateOfMediaId != null || i.DuplicateOfItemId != null).Select(ViewOf).ToList(),
+            items.Where(i => i.ImportGroupId == null && i.DuplicateOfMediaId == null && i.DuplicateOfItemId == null && i.State is ImportItemState.Failed).Select(ViewOf).ToList(),
+            inPlace, inPlace ? items.Count(i => i.State == ImportItemState.Imported && i.TargetPath == i.SourcePath) : 0, s.SourceStorageId, s.Inbox, s.Automatic,
+            items.Where(i => i.ImportGroupId != null && i.RuleIndex is { } index && index < rules.Count && !i.RuleDismissed).Select(ViewOf).ToList(),
+            s.RejectedCount, s.DiscardedCount);
     }
 
     /// <summary>
@@ -525,6 +540,21 @@ public static class ImportService
         var errors = new List<FieldError>();
         var writable = await StorageAccess.WritableIdsAsync(db, userId, ct);
         var groups = await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).ToListAsync(ct);
+        var files = await db.ImportItems.Where(i => i.ImportSessionId == session.Id && i.ImportGroupId != null).ToListAsync(ct);
+        foreach (var input in decision.Items ?? [])
+        {
+            if (files.FirstOrDefault(i => i.Id == input.Id) is not { } file)
+            {
+                continue;
+            }
+
+            file.Fate = input.Fate;
+            if (input.Dismissed is { } dismissed && file.RuleIndex is not null)
+            {
+                file.RuleDismissed = dismissed;
+            }
+        }
+
         string folder = string.Empty;
         try
         {
@@ -545,6 +575,7 @@ public static class ImportService
             }
 
             group.Include = input.Include;
+            group.Fate = input.Fate;
             group.ExistingAlbumId = null;
             if (input.ExistingAlbumId is { } albumId)
             {
@@ -559,7 +590,7 @@ public static class ImportService
             }
 
             var name = AlbumNames.Clean(input.Name ?? string.Empty);
-            if (group.Include && group.ExistingAlbumId is null)
+            if (group.Include && group.ExistingAlbumId is null && files.Any(f => f.ImportGroupId == group.Id && FateOf(f, group) != ImportFate.Discard))
             {
                 needsTarget = true;
                 if (name.Length == 0)
@@ -588,7 +619,8 @@ public static class ImportService
         if (errors.Count == 0 && start)
         {
             // the files of an import folder that are all in the library already: the run takes them out of it (nothing to choose)
-            if (!groups.Any(g => g.Include) && !(session.Inbox && groups.Count == 0))
+            // a file discarded acts whether its group is switched on or not
+            if (!groups.Any(g => g.Include) && !files.Any(f => f.Fate == ImportFate.Discard) && !(session.Inbox && groups.Count == 0))
             {
                 errors.Add(new FieldError("Groups", Text.T("Import.Error.Nothing")));
             }
@@ -779,6 +811,45 @@ public static class ImportService
         };
     }
 
-    internal static ImportItemView View(ImportItem i) => new(i.Id, i.FileName, i.SourcePath, i.Size, i.Type, i.Traits, i.TakenDate, i.DateSource, i.City, i.Country, i.CameraModel,
-        i.ContentHash, i.HasThumb, i.DuplicateOfMediaId, i.DuplicateOfItemId, i.State, i.Error, i.TargetPath, i.Width, i.Height);
+    internal static ImportItemView View(ImportItem i, IReadOnlyList<InboxRule> rules)
+    {
+        var rule = i.RuleIndex is { } index && index >= 0 && index < rules.Count ? rules[index] : null;
+        return new(i.Id, i.FileName, i.SourcePath, i.Size, i.Type, i.Traits, i.TakenDate, i.DateSource, i.City, i.Country, i.CameraModel, i.ContentHash, i.HasThumb,
+            i.DuplicateOfMediaId, i.DuplicateOfItemId, i.State, i.Error, i.TargetPath, i.Width, i.Height, i.Fate, rule is null ? null : InboxRules.Reason(rule), rule?.Then,
+            i.RuleDismissed);
+    }
+
+    /// <summary>What becomes of a file of a group: its own fate, else the group's.</summary>
+    public static ImportFate FateOf(ImportItem item, ImportGroup group) => item.Fate ?? group.Fate;
+
+    /// <summary>
+    /// Applies the rules of the library to the files of the suggestion (after <see cref="Suggest"/>): the first rule that fits a file names it
+    /// (<see cref="ImportItem.RuleIndex"/>, the file is in "Aufräumen?"), and a rule that rejects or discards gives it that fate. Duplicates and unreadable files
+    /// are left alone. Answers how many files a rule fits.
+    /// </summary>
+    public static int ApplyRules(IReadOnlyList<ImportItem> items, IReadOnlyList<InboxRule> rules)
+    {
+        var count = 0;
+        foreach (var item in items)
+        {
+            item.RuleIndex = null;
+            item.RuleDismissed = false;
+            if (item.ImportGroupId is null || item.State != ImportItemState.Ready || item.DuplicateOfMediaId is not null || item.DuplicateOfItemId is not null
+                || InboxRules.Match(rules, InboxFacts.Of(item)) is not { } match)
+            {
+                continue;
+            }
+
+            item.RuleIndex = match.Index;
+            item.Fate = match.Rule.Then switch
+            {
+                InboxRuleAction.Reject => ImportFate.Reject,
+                InboxRuleAction.Discard => ImportFate.Discard,
+                _ => item.Fate,
+            };
+            count++;
+        }
+
+        return count;
+    }
 }

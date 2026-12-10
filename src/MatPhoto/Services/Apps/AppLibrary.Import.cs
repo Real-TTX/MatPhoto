@@ -30,12 +30,19 @@ public sealed record ApiImportInto(string? Library, string Folder);
 /// <summary>An album that exists (the one a group goes into).</summary>
 public sealed record ApiAlbumRef(string Id, string Library, string Path);
 
-/// <summary>A file of an import: <c>duplicate</c> = it is in the library already or came twice in this import (it stays out).</summary>
-public sealed record ApiImportItem(string Id, string FileName, string Kind, DateTime? TakenDate, string? City, bool Duplicate, string State, string? Error);
+/// <summary>
+/// A file of an import: <c>duplicate</c> = it is in the library already or came twice in this import (it stays out). <c>fate</c>: its own (<c>import</c>,
+/// <c>reject</c>, <c>discard</c>) or null (as its group); <c>rule</c>: the rule of the inbox that fits it (the file is in "Aufräumen?" unless dismissed).
+/// </summary>
+public sealed record ApiImportItem(string Id, string FileName, string Kind, DateTime? TakenDate, string? City, bool Duplicate, string State, string? Error, string? Fate = null,
+    ApiImportRule? Rule = null);
+
+/// <summary>Why a file is in "Aufräumen?": the words of the rule, what it does (<c>suggest</c>, <c>reject</c>, <c>discard</c>), whether the person took it back out.</summary>
+public sealed record ApiImportRule(string Reason, string Then, bool Dismissed);
 
 /// <summary>A suggested album: its reason (<c>time</c>, <c>place</c>, <c>folder</c>, <c>screenshots</c>, <c>nodate</c>) and the words the review page shows for it.</summary>
 public sealed record ApiImportGroup(string Id, int Position, string Name, DateTime? StartDate, DateTime? EndDate, string? Place, string Reason, string ReasonText, bool Include,
-    ApiAlbumRef? ExistingAlbum, int ItemCount, IReadOnlyList<ApiImportItem> Items);
+    ApiAlbumRef? ExistingAlbum, int ItemCount, IReadOnlyList<ApiImportItem> Items, string Fate = "import");
 
 /// <summary>An album a group may go into instead of a new folder (those of dates near the import, of the libraries the account may change).</summary>
 public sealed record ApiAlbumChoice(string Id, string Library, string Path, string Name, DateTime? StartDate);
@@ -45,7 +52,8 @@ public sealed record ApiAlbumChoice(string Id, string Library, string Path, stri
 /// files that could not be read) and <c>inPlace</c> (a library sorted in place: the files are moved within it, the albums go to its top).
 /// </summary>
 public sealed record ApiImport(string Token, string State, ApiImportFrom Source, int Total, int Done, int Imported, int Skipped, int Failed, string? Message, ApiImportInto Target,
-    IReadOnlyList<ApiImportGroup> Groups, IReadOnlyList<ApiAlbumChoice> AlbumChoices, IReadOnlyList<ApiImportItem> Duplicates, IReadOnlyList<ApiImportItem> Unreadable, bool InPlace);
+    IReadOnlyList<ApiImportGroup> Groups, IReadOnlyList<ApiAlbumChoice> AlbumChoices, IReadOnlyList<ApiImportItem> Duplicates, IReadOnlyList<ApiImportItem> Unreadable, bool InPlace,
+    IReadOnlyList<string>? Cleanup = null, int Rejected = 0, int Discarded = 0);
 
 /// <summary>
 /// An import of the history: <c>source</c> is the name of the storage (or the words for an upload of the web); <c>automatic</c>: started by the automatic sorting
@@ -61,11 +69,14 @@ public sealed record ApiImportInput(string? Storage, string? Path, bool? Move);
 /// The decisions of the review: the target (left out or a part null: as it is), per group its name, whether it is imported and the album it goes into (null: a
 /// new folder); groups left out stay as they are. <c>start</c> runs the import.
 /// </summary>
-public sealed record ApiImportDecision(ApiImportTargetInput? Target, IReadOnlyList<ApiImportGroupInput>? Groups, bool? Start);
+public sealed record ApiImportDecision(ApiImportTargetInput? Target, IReadOnlyList<ApiImportGroupInput>? Groups, bool? Start, IReadOnlyList<ApiImportItemInput>? Items = null);
 
 public sealed record ApiImportTargetInput(string? Library, string? Folder);
 
-public sealed record ApiImportGroupInput(string? Id, string? Name, bool? Include, string? ExistingAlbum);
+public sealed record ApiImportGroupInput(string? Id, string? Name, bool? Include, string? ExistingAlbum, string? Fate = null);
+
+/// <summary>The fate of one file: <c>import</c>, <c>reject</c>, <c>discard</c> or null (as its group); <c>dismissed</c> true takes it out of "Aufräumen?".</summary>
+public sealed record ApiImportItemInput(string? Id, string? Fate, bool? Dismissed = null);
 
 public static partial class AppLibrary
 {
@@ -140,9 +151,10 @@ public static partial class AppLibrary
         return new ApiImport(view.Token.ToString("n"), StateName(view.State), source, view.TotalCount, view.DoneCount, view.ImportedCount, view.SkippedCount, view.FailedCount,
             view.Message, new ApiImportInto(view.TargetStorageId is { } target ? IdText(target) : null, view.TargetFolder),
             view.Groups.Select(g => new ApiImportGroup(IdText(g.Id), g.Position, g.Name, g.StartDate, g.EndDate, g.Place, g.Reason, Text.T("Import.Reason." + g.Reason), g.Include,
-                g.ExistingAlbumId is { } album ? albums.GetValueOrDefault(album) : null, g.Items.Count, g.Items.Select(ToApi).ToList())).ToList(),
+                g.ExistingAlbumId is { } album ? albums.GetValueOrDefault(album) : null, g.Items.Count, g.Items.Select(ToApi).ToList(), FateText(g.Fate))).ToList(),
             choices.Select(c => new ApiAlbumChoice(IdText(c.Id), IdText(c.StorageId), c.Path, c.Name, c.StartDate)).ToList(),
-            view.Duplicates.Select(ToApi).ToList(), view.Unreadable.Select(ToApi).ToList(), view.InPlace);
+            view.Duplicates.Select(ToApi).ToList(), view.Unreadable.Select(ToApi).ToList(), view.InPlace,
+            (view.Cleanup ?? []).Select(i => IdText(i.Id)).ToList(), view.RejectedCount, view.DiscardedCount);
     }
 
     /// <summary>The thumbnail of a file of an import of the account (the review page shows it), or null when it has none (yet).</summary>
@@ -202,11 +214,41 @@ public static partial class AppLibrary
             }
 
             var current = view.Groups.FirstOrDefault(g => g.Id == groupId);
-            sent[groupId] = new ImportGroupDecision(groupId, group.Name ?? current?.Name, group.Include ?? current?.Include ?? true, album);
+            ImportFate fate = current?.Fate ?? ImportFate.Import;
+            if (group.Fate is { } text)
+            {
+                if (FateOf(text) is not { } chosen)
+                {
+                    return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.ImportFate"), GroupField(groupId));
+                }
+
+                fate = chosen;
+            }
+
+            sent[groupId] = new ImportGroupDecision(groupId, group.Name ?? current?.Name, group.Include ?? current?.Include ?? true, album, fate);
         }
 
-        var groups = view.Groups.Select(g => sent.GetValueOrDefault(g.Id) ?? new ImportGroupDecision(g.Id, g.Name, g.Include, g.ExistingAlbumId)).ToList();
-        var decision = new ImportDecision(target, input.Target?.Folder ?? view.TargetFolder, groups);
+        // the fates of single files (only files of the groups of this import; null: as its group)
+        var files = view.Groups.SelectMany(g => g.Items).Select(i => i.Id).ToHashSet();
+        var items = new List<ImportItemDecision>();
+        foreach (var item in input.Items ?? [])
+        {
+            if (Id(item.Id) is not { } itemId || !files.Contains(itemId))
+            {
+                return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.ImportItem"), "items");
+            }
+
+            ImportFate? fate = null;
+            if (item.Fate is { } text && (fate = FateOf(text)) is null)
+            {
+                return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.ImportFate"), "item:" + IdText(itemId));
+            }
+
+            items.Add(new ImportItemDecision(itemId, fate, item.Dismissed));
+        }
+
+        var groups = view.Groups.Select(g => sent.GetValueOrDefault(g.Id) ?? new ImportGroupDecision(g.Id, g.Name, g.Include, g.ExistingAlbumId, g.Fate)).ToList();
+        var decision = new ImportDecision(target, input.Target?.Folder ?? view.TargetFolder, groups, items);
         var start = input.Start == true;
         var (found, errors) = await ImportService.DecideAsync(db, userId, key, decision, start, ct);
         if (!found)
@@ -252,7 +294,18 @@ public static partial class AppLibrary
     public static string GroupField(long groupId) => "group:" + IdText(groupId);
 
     private static ApiImportItem ToApi(ImportItemView i) => new(IdText(i.Id), i.FileName, i.Type == MediaType.Video ? "video" : "photo", i.TakenDate, i.City,
-        i.DuplicateOfMediaId is not null || i.DuplicateOfItemId is not null, i.State.ToString().ToLowerInvariant(), i.Error);
+        i.DuplicateOfMediaId is not null || i.DuplicateOfItemId is not null, i.State.ToString().ToLowerInvariant(), i.Error, i.Fate is { } fate ? FateText(fate) : null,
+        i.Rule is { } reason ? new ApiImportRule(reason, InboxRules.ActionName(i.RuleAction ?? InboxRuleAction.Suggest), i.RuleDismissed) : null);
+
+    private static string FateText(ImportFate fate) => fate switch { ImportFate.Reject => "reject", ImportFate.Discard => "discard", _ => "import" };
+
+    private static ImportFate? FateOf(string text) => text.Trim().ToLowerInvariant() switch
+    {
+        "import" => ImportFate.Import,
+        "reject" => ImportFate.Reject,
+        "discard" => ImportFate.Discard,
+        _ => null,
+    };
 
     private static string StateName(ImportState state) => state.ToString().ToLowerInvariant();
 

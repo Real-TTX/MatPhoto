@@ -300,6 +300,23 @@ public static class MarkService
         Apply(media, stamped, develop, await provider.GetAsync(own, ct), current?.Video ?? VideoEdit.FromJson(media.VideoEdit));
     }
 
+    /// <summary>
+    /// A file an import puts into its album with the fate Ablehnen (docs/INBOX-RULES.md): its sidecar (the one that came along, else Adobe's beside it, else a new
+    /// one) gets the flag reject with the moment <paramref name="now"/> – kept when it was rejected before –, every other mark and the development as they are. The
+    /// scan after the import reads it into the record.
+    /// </summary>
+    internal static async Task RejectFileAsync(IStorageProvider provider, long storageId, string path, MediaType type, DateTime now, CancellationToken ct)
+    {
+        var own = XmpSidecar.SidecarOf(path);
+        using var hold = await HoldSidecarAsync(storageId, own, ct);
+        var adobe = await AdobeSidecarAsync(provider, path, type, ct);
+        var existing = await ReadTextAsync(provider, own, ct) ?? (adobe is null ? null : await ReadTextAsync(provider, adobe, ct));
+        var current = existing is null ? null : XmpSidecar.Read(existing);
+        var before = (current?.Marks ?? new PhotoMarks()).Normalized();
+        var marks = PhotoMarks.Stamped(before, before with { Flag = PhotoFlag.Reject }, now);
+        await WriteTextAsync(provider, own, XmpSidecar.Write(existing, marks, Stored(current?.Develop ?? new DevelopSettings())), ct);
+    }
+
     /// <summary>The development as the sidecar keeps it: in range, the sliders whole numbers, the exposure in hundredths (so the record says what the file says).</summary>
     public static DevelopSettings Stored(DevelopSettings settings)
     {

@@ -138,5 +138,7 @@
   "Marks.Error.Invalid": { "en": "Stars 0 to 5, a flag and a colour of the list.", "de": "Sterne 0 bis 5, eine Markierung und eine Farbe der Liste." },
   "Marks.Saved": { "en": "Saved.", "de": "Gespeichert." },
   "Marks.Changed": { "en": "{0} photos changed.", "de": "{0} Fotos geändert." },
-  "Marks.Refused": { "en": "{0} you may only look at.", "de": "{0} darfst du nur ansehen." }
+  "Marks.Refused": { "en": "{0} you may only look at.", "de": "{0} darfst du nur ansehen." },
+  "Api.Error.ImportFate": { "en": "A fate is import, reject or discard.", "de": "Ein Schicksal ist import, reject oder discard." },
+  "Api.Error.ImportItem": { "en": "This file is no file of a group of this import.", "de": "Diese Datei gehört zu keiner Gruppe dieses Imports." }
 }

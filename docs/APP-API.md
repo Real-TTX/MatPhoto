@@ -474,8 +474,31 @@ flag stays reject, removed when it leaves reject. A reject without it (Lightroom
   Abgelehnt of the web). *Alle in den Papierkorb* of an app is the trash it has: `POST libraries/{lib}/media/trash` with those ids.
 - **`POST libraries/{lib}/trash/restore`**: a photo that comes back still rejected (with a moment) gets `rejectedAt` = now – sidecar and record, as the web's
   restore and ThixPhoto do –, so the timer does not trash it again at its next pass; a reject without a moment stays without one.
-- **`POST libraries/{lib}/trash/restore`**: a photo that comes back still rejected (with a moment) gets `rejectedAt` = now – sidecar and record, as the web's
-  restore and ThixPhoto do –, so the timer does not trash it again at its next pass; a reject without a moment stays without one.
+
+## The rules of the inbox and the fates of the review (built 2026-12-10)
+
+Step 3 of `docs/INBOX-RULES.md` (the format of the rules is there, "Step 3 – what the three apps share").
+
+- **`GET libraries/{lib}/inbox-rules`** → `{ "version": 1, "rules": [{ "name", "enabled", "when": { "kinds": [], "sources": [], "cameras": [], "aspects": [],
+  "from": "YYYY-MM-DD" | null, "to": … | null }, "then": "suggest|reject|discard" }], "custom", "canChange" }` – `custom` false: the library has none of its own
+  and the default is answered (screenshots suggested); `canChange`: the account is Editor of the library (or an administrator) and it is not read-only. 404
+  for a library the account does not see.
+- **`PUT libraries/{lib}/inbox-rules`** `{ "rules": [...] }` (the list as `GET` answers it; `"rules": null` = back to the default; `[]` = none) → as
+  `GET`. **400** with the first error and its field: `rules` (no list, more than 50), `rules[2].when.kinds` (a kind not known, more than 20 entries, an
+  empty or too long text), `rules[2].when.aspects`, `…sources`, `…cameras`, `rules[2].when.from`/`to` (no `YYYY-MM-DD`; `to` before `from` on
+  `to`), `rules[2].when` (no condition), `rules[2].then`, `rules[2].name`, `rules[2].enabled`. **403** for a Viewer or a read-only library.
+- **`GET import/{token}`**: every Item also has **`fate`** (`import`, `reject`, `discard` or `null`: as its group) and **`rule`** (`null`, or
+  `{ "reason": "Bildschirmfotos", "then": "suggest|reject|discard", "dismissed": false }` – the rule of the inbox that fits it; a rule that rejects or discards
+  gave it that fate at the analysis); every group **`fate`** (`import`, `reject`, `discard`; `include` false is "switched off"); the import
+  **`cleanup`** (the ids of the files of *Aufräumen?*: a rule fits them and they were not taken back out), **`rejected`** and **`discarded`** (the files
+  the run rejected and discarded). An item's `state` may be **`discarded`**.
+- **`POST import/{token}/decide`**: a group also takes **`fate`**; the body takes **`items`** `[{ "id": "12", "fate": "reject" | "discard" | "import" |
+  null, "dismissed": true }]` – only the files named change, `fate` null = as its group, `dismissed` true takes a file out of *Aufräumen?* (false puts it
+  back, left out leaves it). **400** `items` for a file that is no file of a group of this import, `item:<id>` or `group:<id>` for a fate not known.
+  `start` with every group switched off is refused unless a file is discarded.
+- The run: a file *Ablehnen* goes into its album with the flag reject and `rejectedAt` in its sidecar (the scan reads it); a file *Verwerfen* of an import
+  folder or a folder moved goes into `.matphoto-trash`, its backup item is `discarded` (`backup/known` answers `there`, an upload again
+  `discarded`); copied, it is left out. The automatic sorting of a device takes the fates the rules gave.
 
 ## In the web
 

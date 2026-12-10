@@ -162,15 +162,25 @@ public sealed class AppApiTests : IAsyncLifetime
 
     private sealed record AlbumRefDto(string Id, string Library, string Path);
 
-    private sealed record ImportItemDto(string Id, string FileName, string Kind, DateTime? TakenDate, string? City, bool Duplicate, string State, string? Error);
+    private sealed record ImportItemDto(string Id, string FileName, string Kind, DateTime? TakenDate, string? City, bool Duplicate, string State, string? Error, string? Fate = null,
+        ImportRuleDto? Rule = null);
+
+    private sealed record ImportRuleDto(string Reason, string Then, bool Dismissed);
+
+    private sealed record InboxRulesDto(int Version, IReadOnlyList<InboxRuleDto> Rules, bool Custom, bool CanChange);
+
+    private sealed record InboxRuleDto(string Name, bool Enabled, InboxWhenDto When, string Then);
+
+    private sealed record InboxWhenDto(IReadOnlyList<string> Kinds, IReadOnlyList<string> Sources, IReadOnlyList<string> Cameras, IReadOnlyList<string> Aspects, string? From, string? To);
 
     private sealed record ImportGroupDto(string Id, int Position, string Name, DateTime? StartDate, DateTime? EndDate, string? Place, string Reason, string ReasonText, bool Include,
-        AlbumRefDto? ExistingAlbum, int ItemCount, IReadOnlyList<ImportItemDto> Items);
+        AlbumRefDto? ExistingAlbum, int ItemCount, IReadOnlyList<ImportItemDto> Items, string Fate = "import");
 
     private sealed record AlbumChoiceDto(string Id, string Library, string Path, string Name, DateTime? StartDate);
 
     private sealed record ImportDto(string Token, string State, ImportFromDto Source, int Total, int Done, int Imported, int Skipped, int Failed, string? Message, ImportIntoDto Target,
-        IReadOnlyList<ImportGroupDto> Groups, IReadOnlyList<AlbumChoiceDto> AlbumChoices, IReadOnlyList<ImportItemDto>? Duplicates = null);
+        IReadOnlyList<ImportGroupDto> Groups, IReadOnlyList<AlbumChoiceDto> AlbumChoices, IReadOnlyList<ImportItemDto>? Duplicates = null, IReadOnlyList<string>? Cleanup = null,
+        int Rejected = 0, int Discarded = 0);
 
     private sealed record ImportRowDto(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate,
         bool Automatic = false);
@@ -2577,9 +2587,9 @@ public sealed class AppApiTests : IAsyncLifetime
     }
 
     /// <summary>A JPEG of a phone with the time it was taken.</summary>
-    private static byte[] Jpeg(string colours, DateTime taken)
+    private static byte[] Jpeg(string colours, DateTime taken, uint width = 320, uint height = 240)
     {
-        using var image = new MagickImage($"plasma:{colours}", 320, 240);
+        using var image = new MagickImage($"plasma:{colours}", width, height);
         var exif = new ExifProfile();
         exif.SetValue(ExifTag.DateTimeOriginal, taken.ToString("yyyy:MM:dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture));
         image.SetProfile(exif);
@@ -2954,5 +2964,136 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal([(automatic.Token.ToString("n"), "done", true, 1), (token, "done", false, 1)], history.Select(h => (h.Token, h.State, h.Automatic, h.Imported)));
         Assert.Empty(Directory.GetFiles(folder, "*", SearchOption.AllDirectories));
         Assert.Equal(0, await worker.AutoSortAsync(DateTime.UtcNow.AddMinutes(45), CancellationToken.None));
+    }
+
+    [DbFact]
+    public async Task The_rules_of_the_inbox_decide_what_the_review_suggests_rejects_and_discards()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        using var api = Device(await SignInAsync(_anna), "anna-iphone");
+        using var ben = Client(await SignInAsync(_ben));
+        using var carl = Client(await SignInAsync(_carl));
+
+        // the default: screenshots are suggested; a Viewer reads, may not change; somebody who does not see the library gets 404
+        var rules = await ReadAsync<InboxRulesDto>(await api.GetAsync($"libraries/{Library}/inbox-rules"));
+        Assert.Equal((1, false, true), (rules.Version, rules.Custom, rules.CanChange));
+        var rule = Assert.Single(rules.Rules);
+        Assert.Equal(("screenshots", "suggest", true), (string.Join(",", rule.When.Kinds), rule.Then, rule.Enabled));
+        Assert.False((await ReadAsync<InboxRulesDto>(await ben.GetAsync($"libraries/{Library}/inbox-rules"))).CanChange);
+        Assert.Equal(HttpStatusCode.Forbidden, (await ben.PutAsync($"libraries/{Library}/inbox-rules", JsonBody("""{"rules":null}"""))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await carl.GetAsync($"libraries/{Library}/inbox-rules")).StatusCode);
+
+        // refused on the field it is about, nothing saved
+        Assert.Equal("rules[0].when.kinds", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/inbox-rules",
+            JsonBody("""{"rules":[{"when":{"kinds":["receipts"]},"then":"reject"}]}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("rules[1].when", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/inbox-rules",
+            JsonBody("""{"rules":[{"when":{"kinds":["videos"]},"then":"reject"},{"when":{},"then":"reject"}]}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("rules[0].then", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/inbox-rules",
+            JsonBody("""{"rules":[{"when":{"kinds":["videos"]},"then":"later"}]}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("rules[0].when.to", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/inbox-rules",
+            JsonBody("""{"rules":[{"when":{"from":"2026-12-02","to":"2026-12-01"},"then":"reject"}]}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("rules", (await ErrorAsync(await api.PutAsync($"libraries/{Library}/inbox-rules", JsonBody("""{"rule":[]}""")), HttpStatusCode.BadRequest)).Field);
+        Assert.False((await ReadAsync<InboxRulesDto>(await api.GetAsync($"libraries/{Library}/inbox-rules"))).Custom);
+
+        // the rules of the library: in order, the first that fits wins
+        var saved = await ReadAsync<InboxRulesDto>(await api.PutAsync($"libraries/{Library}/inbox-rules", JsonBody("""
+            {"rules":[
+              {"name":"","when":{"kinds":["screenshots"]},"then":"suggest"},
+              {"name":"Zettel","when":{"aspects":["tall"]},"then":"discard"},
+              {"name":"","when":{"from":"2026-12-02","to":"2026-12-02"},"then":"reject"},
+              {"name":"Aus","enabled":false,"when":{"kinds":["videos"]},"then":"discard"}
+            ]}
+            """)));
+        Assert.Equal((true, 4), (saved.Custom, saved.Rules.Count));
+        Assert.Equal(("tall", "discard", "Zettel"), (string.Join(",", saved.Rules[1].When.Aspects), saved.Rules[1].Then, saved.Rules[1].Name));
+        Assert.Equal(("2026-12-02", "2026-12-02", false), (saved.Rules[2].When.From, saved.Rules[2].When.To, saved.Rules[3].Enabled));
+
+        // a backup: a screenshot, a receipt (tall), a photo of the 2nd and a photo of the 1st
+        await ReadAsync<DeviceDto>(await api.PutAsync("backup/device", JsonBody($$"""{"name":"iPhone","app":"matmobile","library":"{{Library}}"}""")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-s", "photo",
+            Jpeg("#ffffff-#e0e0e0", new DateTime(2026, 12, 1, 9, 0, 0)), "Screenshot_20261201-090000.jpg", "2026-12-01T08:00:00Z")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-z", "photo",
+            Jpeg("#f0f0e0-#a0a0a0", new DateTime(2026, 12, 1, 9, 30, 0), 120, 320), "IMG_0002.JPG", "2026-12-01T08:30:00Z")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-d", "photo",
+            Jpeg("#20e020-#2020e0", new DateTime(2026, 12, 2, 12, 0, 0)), "IMG_0003.JPG", "2026-12-02T11:00:00Z")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-k", "photo",
+            Jpeg("#e08020-#2080e0", new DateTime(2026, 12, 1, 11, 0, 0)), "IMG_0004.JPG", "2026-12-01T10:00:00Z")));
+        var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+        var session = await SessionIdAsync(token);
+        await worker.RunAsync(session, CancellationToken.None);
+        var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        var files = review.Groups.SelectMany(g => g.Items).ToDictionary(i => i.FileName);
+        Assert.Equal(("Bildschirmfotos", "suggest", false, null), (files["Screenshot_20261201-090000.jpg"].Rule?.Reason, files["Screenshot_20261201-090000.jpg"].Rule?.Then,
+            files["Screenshot_20261201-090000.jpg"].Rule?.Dismissed, files["Screenshot_20261201-090000.jpg"].Fate));
+        Assert.Equal(("Zettel", "discard", "discard"), (files["IMG_0002.JPG"].Rule?.Reason, files["IMG_0002.JPG"].Rule?.Then, files["IMG_0002.JPG"].Fate));
+        Assert.Equal(("reject", "reject"), (files["IMG_0003.JPG"].Rule?.Then, files["IMG_0003.JPG"].Fate));
+        Assert.Null(files["IMG_0004.JPG"].Rule);
+        Assert.Equal(new[] { "IMG_0002.JPG", "IMG_0003.JPG", "Screenshot_20261201-090000.jpg" },
+            review.Cleanup!.Select(id => files.Values.Single(f => f.Id == id).FileName).Order(StringComparer.Ordinal));
+
+        // the refusals of a fate, on their fields; nothing decided
+        var group = review.Groups.First(g => g.Items.Any(i => i.FileName == "IMG_0004.JPG"));
+        Assert.Equal("item:" + files["IMG_0004.JPG"].Id, (await ErrorAsync(await api.PostAsJsonAsync($"import/{token}/decide",
+            new { items = new[] { new { id = files["IMG_0004.JPG"].Id, fate = "later" } } }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync($"import/{token}/decide",
+            new { items = new[] { new { id = "999999", fate = "reject" } } }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("group:" + group.Id, (await ErrorAsync(await api.PostAsJsonAsync($"import/{token}/decide",
+            new { groups = new[] { new { id = group.Id, fate = "later" } } }, Json), HttpStatusCode.BadRequest)).Field);
+
+        // the person: the screenshot rejected, the photo of the 2nd taken back out of "Aufräumen?" (imported as its group says); the receipt stays discarded
+        var decided = await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new
+        {
+            target = new { library = Library, folder = "" },
+            items = new object[]
+            {
+                new { id = files["Screenshot_20261201-090000.jpg"].Id, fate = "reject" },
+                new { id = files["IMG_0003.JPG"].Id, fate = (string?)null, dismissed = true },
+            },
+        }, Json));
+        var now = decided.Groups.SelectMany(g => g.Items).ToDictionary(i => i.FileName);
+        Assert.Equal(("reject", null, true), (now["Screenshot_20261201-090000.jpg"].Fate, now["IMG_0003.JPG"].Fate, now["IMG_0003.JPG"].Rule!.Dismissed));
+        Assert.Equal(2, decided.Cleanup!.Count);
+        await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new { start = true }, Json));
+        await worker.RunAsync(session, CancellationToken.None);
+        var done = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Equal(("done", 3, 1, 1), (done.State, done.Imported, done.Rejected, done.Discarded));
+        Assert.Equal("discarded", done.Groups.SelectMany(g => g.Items).Single(i => i.FileName == "IMG_0002.JPG").State);
+
+        // the receipt in the trash of the storage and never uploaded again; the screenshot in its album and rejected (sidecar, then the record)
+        Assert.Single(Directory.GetFiles(Path.Combine(Photos, MediaFormats.TrashFolder), "IMG_0002.JPG", SearchOption.AllDirectories));
+        Assert.Equal("there", Assert.Single(await ReadAsync<List<KnownDto>>(await api.PostAsJsonAsync("backup/known",
+            new { items = new[] { new { asset = "asset-z", resource = "photo" } } }, Json))).State);
+        Assert.Equal(BackupState.Discarded, await WithDbAsync(db => db.BackupItems.Where(b => b.Asset == "asset-z").Select(b => b.State).SingleAsync()));
+        var screenshot = Assert.Single(Directory.GetFiles(Photos, "Screenshot_20261201-090000.jpg", SearchOption.AllDirectories), f => !f.Contains(MediaFormats.TrashFolder));
+        var sidecar = XmpSidecar.Read(await File.ReadAllTextAsync(screenshot + ".xmp"))!;
+        Assert.Equal(PhotoFlag.Reject, sidecar.Marks.Flag);
+        Assert.NotNull(sidecar.Marks.RejectedAt);
+        await ScanAsync();
+        var ids = await PhotoIdsAsync();
+        var records = await WithDbAsync(db => db.Media.Where(m => m.StorageId == _storage.Id).ToDictionaryAsync(m => m.FileName, m => new { m.Flag, m.RejectedAt }));
+        Assert.Equal(PhotoFlag.Reject, records["Screenshot_20261201-090000.jpg"].Flag);
+        Assert.NotNull(records["Screenshot_20261201-090000.jpg"].RejectedAt);
+        Assert.Equal((PhotoFlag.None, PhotoFlag.None), (records["IMG_0003.JPG"].Flag, records["IMG_0004.JPG"].Flag));
+        Assert.False(records.ContainsKey("IMG_0002.JPG"));
+        Assert.Contains("IMG_0004.JPG", ids.Keys);
+
+        // the automatic sorting: a rule that discards acts by itself, one that suggests does not (the screenshot is imported as usual)
+        await ReadAsync<DeviceDto>(await api.PatchAsync("backup/device", JsonBody("""{"autoSort":true}""")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-z2", "photo",
+            Jpeg("#a0f0e0-#a0a0f0", new DateTime(2026, 12, 3, 9, 30, 0), 110, 300), "IMG_0012.JPG", "2026-12-03T08:30:00Z")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-s2", "photo",
+            Jpeg("#ffffff-#d0d0d0", new DateTime(2026, 12, 3, 9, 0, 0)), "Screenshot_20261203-090000.jpg", "2026-12-03T08:00:00Z")));
+        Assert.Equal(1, await worker.AutoSortAsync(DateTime.UtcNow.AddMinutes(31), CancellationToken.None));
+        var automatic = await WithDbAsync(db => db.ImportSessions.Where(s => s.Automatic).Select(s => new { s.Id, s.Token }).SingleAsync());
+        await worker.RunAsync(automatic.Id, CancellationToken.None);
+        await worker.RunAsync(automatic.Id, CancellationToken.None);
+        var sorted = await ReadAsync<ImportDto>(await api.GetAsync($"import/{automatic.Token:n}"));
+        Assert.Equal(("done", 1, 0, 1), (sorted.State, sorted.Imported, sorted.Rejected, sorted.Discarded));
+        var second = Assert.Single(Directory.GetFiles(Photos, "Screenshot_20261203-090000.jpg", SearchOption.AllDirectories), f => !f.Contains(MediaFormats.TrashFolder));
+        Assert.False(File.Exists(second + ".xmp") && XmpSidecar.Read(await File.ReadAllTextAsync(second + ".xmp"))!.Marks.Flag == PhotoFlag.Reject);
+
+        // back to the default
+        Assert.False((await ReadAsync<InboxRulesDto>(await api.PutAsync($"libraries/{Library}/inbox-rules", JsonBody("""{"rules":null}""")))).Custom);
     }
 }

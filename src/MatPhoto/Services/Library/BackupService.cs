@@ -599,6 +599,11 @@ public static class BackupService
                 {
                     (backup.State, backup.Path, backup.StorageId, backup.MediaId) = (BackupState.Imported, target, targetStorageId ?? storageId, null);
                 }
+                else if (item.State == ImportItemState.Discarded)
+                {
+                    // discarded in the review or by a rule of the inbox: in the trash, never uploaded again
+                    (backup.State, backup.Path) = (BackupState.Discarded, null);
+                }
                 else if (item.State == ImportItemState.Skipped && (item.DuplicateOfMediaId is not null || item.DuplicateOfItemId is not null))
                 {
                     (backup.State, backup.Path, backup.MediaId) = (BackupState.There, null, item.DuplicateOfMediaId);

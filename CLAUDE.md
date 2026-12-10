@@ -123,6 +123,11 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   Abgelehnt newest first and "Alle in den Papierkorb" (a Viewer refused, an Editor into the recorded trash, restorable), the timer (off by default, never a
   read-only library, only photos rejected longer ago with their moment, one taken back stays, the activity log; a photo it trashed and put back stays rejected with a new moment in record and sidecar and the next
   passes leave it, a Lightroom reject put back keeps no moment), the days of a library one of the choices.
+  `InboxRulesTests` (unit): the JSON of the rules both ways and its refusals on their fields, the first enabled rule that fits, every condition and the
+  lists, the shapes by the ratio, the kinds of Explore, the default, the reason, the fates the rules give. `AppApiTests` also: the rules of a library (the
+  default, a Viewer reads and gets 403, 404 for somebody else, the refusals on their fields, saved in order), a backup sorted with them (reasons and fates in the
+  review, *Aufräumen?*, the refusals of a fate, a file rejected by the person and one taken back out, the run: discarded into the trash and its backup item
+  `discarded`, rejected in the sidecar and the record after the scan), the automatic sorting (a rule that discards acts, one that suggests not), back to the default.
   `MarksTests`: the sidecar format (names of FORMAT.md, `thixphoto:RejectedAt` written, read, kept and removed, Lightroom's −1 without it, the face regions as Lightroom writes them read and as ThixPhoto writes them written – the centre,
   `stDim`, `thixphoto:NotNames`, a pet region kept, a star leaving them –, foreign properties kept, −1 = rejected, no DTD, the new tools with Adobe's and ThixPhoto's names, unsigned
   where Adobe writes no sign; the owned properties against the reader version), the key of a development (one of before keeps it; Lightroom's colour noise
@@ -207,7 +212,8 @@ src/MatPhoto
                              `MediaFavorite` coming or going gives its photo the next revision; DeviceBackup: ImportFolder, Device, BackupItem, the import folder
                              `Imports` for every library that is not read-only – not where albums lie in `Imports` or the default import folder is there; FaceQuality:
                              `Face.AlignError`, `SystemSetting.FaceGrouping`, every photo with faces looked at once more; RejectedAt: `Media.RejectedAt`,
-                             `Storage.RejectedTrashDays`, the index of the rejected photos per library, the trigger also counts `RejectedAt`)
+                             `Storage.RejectedTrashDays`, the index of the rejected photos per library, the trigger also counts `RejectedAt`; InboxRules:
+                             `Storage.InboxRules`, `ImportSession.InboxRules/RejectedCount/DiscardedCount`, `ImportGroup.Fate`, `ImportItem.Fate/RuleIndex/RuleDismissed`)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
                              the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore/Backup: MatMobile's people, smart import,
                              Explore and the backup of a device – `backup/*` with the header X-Mat-Device, `import/waiting` – over PeopleService, ImportService,
@@ -222,7 +228,7 @@ src/MatPhoto
                              at the top, a search of all –, the page of an album – its crumbs, the albums inside –, the folder suggestions, create, THE move – another
                              name and/or another folder or album, the web's save and the apps' rename –, trash; by path for the apps), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar,
                              dismiss), MediaActions (trash, move), TrashService (recorded trash: list, restore, empty), RejectedService (the rejected photos: the view Abgelehnt, "Alle in den Papierkorb", the
-                             timer of a library), MarkService (marks and development: sidecar first,
+                             timer of a library), InboxRules + InboxRuleService (the rules of the inbox of a library: JSON, match, reason, read and save), MarkService (marks and development: sidecar first,
                              then the record; the scan's sync of sidecars), Marks (PhotoMarks, DevelopSettings with Merge, MarkFilter), XmpSidecar (FORMAT.md of
                              ThixPhoto; ReaderVersion), DevelopEngine (ThixPhoto's develop pipeline on Magick pixels, with its constants: geometry, noise reduction
                              with radii by the long edge of the whole picture before the crop and Lightroom's colour noise 25 as its zero, Verstärken, tone and colour
@@ -265,7 +271,7 @@ src/MatPhoto
   Platform/                  MatPhotoPlatform (tiles, settings, actions scanAll/checkStorages/cleanUp, launcher, widgets, health), MatPhotoIdentityUsers
   Controls/                  ONE code base per control: <md-field>, <md-buttons>, <md-table>, <md-tabs>/<md-tab>
   Pages/                     Photos (timeline), Explore (+View?scope=), People (Index, View/{id} with "who is this?", Edit/{id}), Albums (Index, View/{id}, Edit), Lists (Index, View/{id}, Edit), Shares (Index, Edit: the links of the person), Link (`/s/{token}`, anonymous, `_LayoutShare`), Favorites, Search,
-                             Duplicates, Rejected (the view Abgelehnt: the scope `rejected`, "Alle in den Papierkorb"), Import (Index with "Wartet auf dich" on top and the library of an upload, Review/{token}, History), Account (+ Devices: the
+                             Duplicates, Rejected (the view Abgelehnt: the scope `rejected`, "Alle in den Papierkorb"), Import (Index with "Wartet auf dich" on top and the library of an upload, Review/{token} with the fates and *Aufräumen?*, History, Rules/{id}: the rules of the inbox), Account (+ Devices: the
                              phones that back up and the connected apps, Devices/Remove: what becomes of the folder, Apps: the old address, Apps/Link: the code of a
                              device), Admin (Users, Storages: Edit/Access/Import, Devices: every device and the folders nobody owns, Scans, System with tabs,
                              Connections, Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _AlbumCards (the album list, the albums inside an album) and _AlbumCard (one card, also of the search), _GridZoom
@@ -350,6 +356,18 @@ activity `rejected`. A photo put back from the trash that is still rejected gets
 `TrashService.RestoreAsync`, web and apps: sidecar and record – the timer would else trash it again at its next pass; ThixPhoto alike); a reject without a
 moment stays without one. Keys: X rejects, U takes the flag away, P picks – in the viewer and in the grid on the selection or the focused tile; a photo that leaves the
 grid it is shown in goes out of it (the viewer goes on with the next one).
+**Rules of the inbox and the fates of the review** (`docs/INBOX-RULES.md`, step 3; the JSON is ThixPhoto's `.thixphoto/inbox-rules.json`): a library keeps its
+rules in `Storage.InboxRules` (null = the default, screenshots suggested; `InboxRules`: parse with the field of the first error, write, `Match` – the first enabled
+rule that fits, every condition named, a list by one entry –, `Reason`; `InboxRuleService`: a person who sees the library reads them, its Editor or an
+administrator changes them – page `/Import/Rules/{id}`, API `GET/PUT libraries/{lib}/inbox-rules`). The analysis applies the rules of the target library
+(`ImportService.ApplyRules`, a copy in `ImportSession.InboxRules`): a file a rule fits has `ImportItem.RuleIndex` (it is in *Aufräumen?* unless
+`RuleDismissed`), a rule that rejects or discards gives it `ImportItem.Fate`. A group has `ImportGroup.Fate` (import, reject, discard; `Include` false = off),
+a file a fate of its own (null: as its group, `ImportService.FateOf`). The run (`ImportWorker`) discards first – a file it would move into the trash of its
+storage (`ImportFolders.TrashFileAsync`), its backup item `Discarded`; copied or in the data volume just left out; `ImportItemState.Discarded`, also of a
+switched-off group – and writes the flag reject with the moment of the run into the sidecar of a file imported with the fate reject
+(`MarkService.RejectFileAsync`; the scan reads it). `RejectedCount`/`DiscardedCount` of the session. The automatic sorting decides with the fates the rules
+gave. The review page: a select "Was passiert?" per group, the viewer's buttons and keys X / Delete / U per file (`ItemFates`, JSON, import.js), the
+folded *Aufräumen?* by reason with *Alle verwerfen / ablehnen / behalten* (`CleanupAll`, saved, not started).
 **Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API is the only delete
 for good, of recorded items only. Where an item goes back follows a move of its album meanwhile (`MovePathsAsync` rewrites `OriginalPath` below the folder that
 moved, and the paths of the records of the albums trashed in it): it comes back into its album where that is now, not into a new album at the old place. Only

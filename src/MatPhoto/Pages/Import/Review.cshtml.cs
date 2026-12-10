@@ -20,6 +20,13 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
     [BindProperty] public List<GroupInput> Groups { get; set; } = [];
 
+    /// <summary>The fates of single files (import.js): JSON <c>{ "12": "reject" }</c> – <c>import</c>, <c>reject</c>, <c>discard</c>, <c>keep</c> (taken out of
+    /// "Aufräumen?"), empty (as its group).</summary>
+    [BindProperty] public string ItemFates { get; set; } = string.Empty;
+
+    /// <summary>A button of "Aufräumen?": every file there <c>discard</c>, <c>reject</c> or <c>keep</c>.</summary>
+    [BindProperty] public string CleanupAll { get; set; } = string.Empty;
+
     public ImportView Import { get; private set; } = null!;
 
     public List<Choice> Targets { get; private set; } = [];
@@ -36,8 +43,25 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
         public bool Include { get; set; }
 
+        /// <summary><c>import</c>, <c>reject</c>, <c>discard</c> or <c>off</c> (switched off); empty: as <see cref="Include"/> says.</summary>
+        public string Fate { get; set; } = string.Empty;
+
         public string Album { get; set; } = string.Empty;
     }
+
+    /// <summary>The choices of what becomes of a group.</summary>
+    public static List<Choice> FateOptions() =>
+        [new("import", Text.T("Import.Fate.import")), new("reject", Text.T("Import.Fate.reject")), new("discard", Text.T("Import.Fate.discard")), new("off", Text.T("Import.Fate.off"))];
+
+    /// <summary>The choice of a group as the page shows it.</summary>
+    public static string FateValue(ImportGroupView group) => !group.Include ? "off" : FateName(group.Fate);
+
+    public static string FateName(ImportFate fate) => fate switch { ImportFate.Reject => "reject", ImportFate.Discard => "discard", _ => "import" };
+
+    /// <summary>The fates of the files as import.js starts with them (those of their own and those taken out of "Aufräumen?").</summary>
+    public string ItemFatesJson() => System.Text.Json.JsonSerializer.Serialize(Import.Groups.SelectMany(g => g.Items)
+        .Where(i => i.Fate is not null || i.RuleDismissed)
+        .ToDictionary(i => i.Id.ToString(CultureInfo.InvariantCulture), i => i.RuleDismissed && i.Fate is null or ImportFate.Import ? "keep" : FateName(i.Fate!.Value)));
 
     public async Task<IActionResult> OnGetAsync(Guid token)
     {
@@ -68,8 +92,33 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
     private async Task<IActionResult> DecideAsync(Guid token, bool start)
     {
+        var items = new List<ImportItemDecision>();
+        try
+        {
+            foreach (var (key, value) in System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(string.IsNullOrWhiteSpace(ItemFates) ? "{}" : ItemFates) ?? [])
+            {
+                if (long.TryParse(key, CultureInfo.InvariantCulture, out var id))
+                {
+                    items.Add(ItemDecision(id, value));
+                }
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // a broken field changes no file
+        }
+
+        // "Alle verwerfen / ablehnen / behalten" of "Aufräumen?": every file there
+        if (CleanupAll is "discard" or "reject" or "keep" && await ImportService.GetAsync(db, UserId, token, HttpContext.RequestAborted) is { Cleanup: { } cleanup })
+        {
+            items.RemoveAll(i => cleanup.Any(c => c.Id == i.Id));
+            items.AddRange(cleanup.Select(c => ItemDecision(c.Id, CleanupAll)));
+            start = false;
+        }
+
         var decision = new ImportDecision(long.TryParse(TargetStorageId, out var target) ? target : null, TargetFolder,
-            Groups.Select(g => new ImportGroupDecision(g.Id, g.Name, g.Include, long.TryParse(g.Album, out var album) ? album : null)).ToList());
+            Groups.Select(g => new ImportGroupDecision(g.Id, g.Name, g.Fate is "" ? g.Include : g.Fate != "off", long.TryParse(g.Album, out var album) ? album : null,
+                g.Fate switch { "reject" => ImportFate.Reject, "discard" => ImportFate.Discard, _ => ImportFate.Import })).ToList(), items);
         var (found, errors) = await ImportService.DecideAsync(db, UserId, token, decision, start, HttpContext.RequestAborted);
         if (!found)
         {
@@ -94,6 +143,15 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
         return LocalRedirect($"/Import/Review/{token:n}");
     }
+
+    private static ImportItemDecision ItemDecision(long id, string? fate) => fate switch
+    {
+        "import" => new(id, ImportFate.Import),
+        "reject" => new(id, ImportFate.Reject),
+        "discard" => new(id, ImportFate.Discard),
+        "keep" => new(id, null, Dismissed: true),
+        _ => new(id, null, Dismissed: false),
+    };
 
     private async Task<bool> LoadAsync(Guid token)
     {

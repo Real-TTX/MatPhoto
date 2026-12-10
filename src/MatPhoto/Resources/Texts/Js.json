@@ -107,6 +107,10 @@
   "Js.Import.FolderHas": { "en": "{0} photos and videos directly in this folder (its subfolders are read too).", "de": "{0} Fotos und Videos direkt in diesem Ordner (seine Unterordner werden mitgelesen)." },
   "Js.Import.AnalyzingNow": { "en": "{0} of {1} files read …", "de": "{0} von {1} Dateien gelesen …" },
   "Js.Import.ImportingNow": { "en": "{0} of {1} files imported …", "de": "{0} von {1} Dateien importiert …" },
+  "Js.Import.FateLabel": { "en": "What becomes of this file", "de": "Was mit dieser Datei passiert" },
+  "Js.Import.FateImport": { "en": "Import", "de": "Importieren" },
+  "Js.Import.FateReject": { "en": "Reject", "de": "Ablehnen" },
+  "Js.Import.FateDiscard": { "en": "Discard", "de": "Verwerfen" },
   "Js.Import.Back": { "en": "Back to the import", "de": "Zurück zum Import" },
   "Js.Import.Position": { "en": "{0} of {1}", "de": "{0} von {1}" },
 

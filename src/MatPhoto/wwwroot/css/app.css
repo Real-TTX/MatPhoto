@@ -375,6 +375,25 @@ button.md-strip__more:hover { background: var(--mat-surface-3); color: var(--mat
 .md-strip__item[hidden] { display: none; }
 .md-strip__more { display: grid; place-items: center; width: 72px; height: 72px; border-radius: var(--mat-radius-sm); background: var(--mat-surface-2); color: var(--mat-text-muted); font-weight: 650; }
 @media (max-width: 599px) { .md-strip__item, .md-strip__more { width: 56px; height: 56px; } }
+/* the fate of a file of the review (docs/INBOX-RULES.md): rejected dimmed with an X, discarded crossed out in red */
+.md-strip__fate { position: absolute; inset: 0; display: none; place-items: center; color: #fff; pointer-events: none; }
+.md-strip__fate .mat-icon { display: none; width: 24px; height: 24px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .6)); }
+.md-strip__item.is-fate-reject img { opacity: .45; }
+.md-strip__item.is-fate-reject .md-strip__fate, .md-strip__item.is-fate-discard .md-strip__fate { display: grid; }
+.md-strip__item.is-fate-reject .md-strip__fate .mat-icon:first-child { display: block; }
+.md-strip__item.is-fate-discard { box-shadow: inset 0 0 0 2px var(--mat-danger, #d33); }
+.md-strip__item.is-fate-discard .md-strip__fate { background: rgba(160, 20, 20, .45); }
+.md-strip__item.is-fate-discard .md-strip__fate .mat-icon:last-child { display: block; }
+.md-cleanup__reason { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 8px; font-size: 1rem; font-weight: 600; }
+.md-cleanup__reason small { color: var(--mat-text-muted); font-weight: 400; }
+.md-cleanup__actions { flex-wrap: wrap; margin-top: 16px; }
+.md-viewer__fates { display: flex; gap: 4px; }
+.md-viewer__fates[hidden] { display: none; }
+.md-viewer__fate { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border: 1px solid rgba(255, 255, 255, .25); border-radius: 999px; background: transparent; color: #fff; font: inherit; cursor: pointer; }
+.md-viewer__fate .mat-icon { width: 16px; height: 16px; }
+.md-viewer__fate[aria-pressed="true"] { background: #fff; color: #111; }
+.md-viewer__fate[aria-pressed="true"][data-fate="discard"] { background: #e5484d; border-color: #e5484d; color: #fff; }
+@media (max-width: 599px) { .md-viewer__fate span { display: none; } .md-viewer__fate { padding: 0 10px; } }
 .md-dupes-import > summary { cursor: pointer; list-style: none; }
 
 /* ---- Duplicates ------------------------------------------------------------------------------------------------------------- */
@@ -534,3 +553,9 @@ a.md-viewer__person-main:hover { background: var(--mat-surface-2); }
 
 /* the code of a device that signs in (Connected apps) */
 .md-device-code { margin: 0 0 var(--mat-space-4); font-family: var(--mat-font-mono, ui-monospace, monospace); font-size: 2rem; font-weight: 700; letter-spacing: .15em; text-align: center; }
+
+/* the rules of the inbox (Import/Rules) */
+.md-rules { display: grid; gap: var(--mat-space-4, 16px); margin: 0 0 16px; padding: 0; border: 0; min-width: 0; }
+.md-rule .mat-card__head { display: flex; align-items: center; gap: 8px; }
+.md-rule__tools { display: flex; gap: 4px; margin-left: auto; }
+.md-rule__part { margin: 8px 0 0; font-size: .8rem; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--mat-text-muted); }

@@ -753,6 +753,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<long?>("ExistingAlbumId")
                         .HasColumnType("bigint");
 
+                    b.Property<short>("Fate")
+                        .HasColumnType("smallint");
+
                     b.Property<long>("ImportSessionId")
                         .HasColumnType("bigint");
 
@@ -839,6 +842,9 @@ namespace MatPhoto.Data.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<short?>("Fate")
+                        .HasColumnType("smallint");
+
                     b.Property<DateTime>("FileModified")
                         .HasColumnType("timestamp with time zone");
 
@@ -864,6 +870,12 @@ namespace MatPhoto.Data.Migrations
 
                     b.Property<double?>("Longitude")
                         .HasColumnType("double precision");
+
+                    b.Property<bool>("RuleDismissed")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("RuleIndex")
+                        .HasColumnType("integer");
 
                     b.Property<long>("Size")
                         .HasColumnType("bigint");
@@ -928,6 +940,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<long?>("CreateUserId")
                         .HasColumnType("bigint");
 
+                    b.Property<int>("DiscardedCount")
+                        .HasColumnType("integer");
+
                     b.Property<int>("DoneCount")
                         .HasColumnType("integer");
 
@@ -943,12 +958,18 @@ namespace MatPhoto.Data.Migrations
                     b.Property<bool>("Inbox")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("InboxRules")
+                        .HasColumnType("text");
+
                     b.Property<string>("Message")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
                     b.Property<bool>("MoveFiles")
                         .HasColumnType("boolean");
+
+                    b.Property<int>("RejectedCount")
+                        .HasColumnType("integer");
 
                     b.Property<int>("SkippedCount")
                         .HasColumnType("integer");
@@ -1461,6 +1482,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<string>("ImportPath")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<string>("InboxRules")
+                        .HasColumnType("text");
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");

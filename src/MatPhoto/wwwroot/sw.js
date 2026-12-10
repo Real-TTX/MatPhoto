@@ -6,7 +6,7 @@
      photos you scrolled through are there offline too. An answer that may not be kept (no-store: the undeveloped stand-in of a developed picture the server
      could not make just then) is shown and never kept, so the next look asks again.
    - Originals, videos (their play and renditions), uploads, the platform API and every change (POST) are never touched. */
-const VERSION = 'matphoto-v6';
+const VERSION = 'matphoto-v7';
 const PAGES = 'mp-pages';
 // a new name drops the pictures kept before (one of them may be an undeveloped stand-in kept under the address of a developed picture)
 const THUMBS = 'mp-thumbs-2';

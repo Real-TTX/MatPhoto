@@ -115,6 +115,25 @@ public static class AppApiEndpoints
                 ? Results.Json(faces, Json)
                 : NotFound());
 
+        // the rules of the inbox of a library (docs/INBOX-RULES.md): the same JSON as ThixPhoto's .thixphoto/inbox-rules.json
+        lib.MapGet("{lib}/inbox-rules", async (string lib, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+            await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found && await AppLibrary.InboxRulesAsync(db, me.RequiredId, found.Storage.Id, ct) is { } rules
+                ? Results.Json(rules, Json)
+                : NotFound());
+
+        lib.MapPut("{lib}/inbox-rules", async (string lib, HttpContext http, AppDbContext db, CurrentUser me) =>
+        {
+            var (body, error) = await BodyAsync<JsonElement>(http);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            return await AppLibrary.OpenAsync(db, me.RequiredId, lib, http.RequestAborted) is { } found
+                ? Result(await AppLibrary.SaveInboxRulesAsync(db, me.RequiredId, found.Storage.Id, body, http.RequestAborted), rules => Results.Json(rules, Json))
+                : NotFound();
+        });
+
         lib.MapGet("{lib}/changes", async (string lib, string? since, AppDbContext db, CurrentUser me, CancellationToken ct) =>
         {
             if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is not { } found)

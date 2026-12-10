@@ -199,6 +199,12 @@ public sealed class Storage : SoftEntity
     /// </summary>
     public int RejectedTrashDays { get; set; }
 
+    /// <summary>
+    /// The rules of the inbox of this library (docs/INBOX-RULES.md, <c>Services.Library.InboxRules</c>): their JSON, as the API and ThixPhoto's
+    /// <c>.thixphoto/inbox-rules.json</c> write it. Null = none of its own: the default (screenshots are suggested).
+    /// </summary>
+    public string? InboxRules { get; set; }
+
     public ICollection<StorageAccessEntry> Access { get; set; } = [];
 }
 
@@ -929,6 +935,15 @@ public sealed class ImportSession : Entity
     /// <summary>Started by the automatic sorting of a device: its suggestions are imported unchanged.</summary>
     public bool Automatic { get; set; }
 
+    /// <summary>The rules of the inbox the analysis applied (their JSON, a copy: the reasons of the review stay what they were when the library's rules change).</summary>
+    public string? InboxRules { get; set; }
+
+    /// <summary>Files imported as rejected (the fate Ablehnen).</summary>
+    public int RejectedCount { get; set; }
+
+    /// <summary>Files discarded: into the trash, never imported (the fate Verwerfen).</summary>
+    public int DiscardedCount { get; set; }
+
     public ICollection<ImportGroup> Groups { get; set; } = [];
 
     public ICollection<ImportItem> Items { get; set; } = [];
@@ -959,6 +974,9 @@ public sealed class ImportGroup : Entity
     /// <summary>Import this group (false: its files stay out).</summary>
     public bool Include { get; set; } = true;
 
+    /// <summary>What becomes of its files (a file may have a fate of its own, <see cref="ImportItem.Fate"/>): imported, imported but rejected, or discarded.</summary>
+    public ImportFate Fate { get; set; }
+
     /// <summary>Put the photos into this album that exists already instead of a new folder.</summary>
     public long? ExistingAlbumId { get; set; }
 
@@ -972,6 +990,22 @@ public enum ImportItemState
     Imported = 2,
     Skipped = 3,
     Failed = 4,
+
+    /// <summary>Discarded: into the trash of its storage (copied or uploaded into the data volume: just left out), never imported.</summary>
+    Discarded = 5,
+}
+
+/// <summary>What the review decides for a group or a file of an import (docs/INBOX-RULES.md).</summary>
+public enum ImportFate : short
+{
+    /// <summary>Imported into its album.</summary>
+    Import = 0,
+
+    /// <summary>Imported into its album, but rejected: out of the memories, the timer of the library counts.</summary>
+    Reject = 1,
+
+    /// <summary>Into the trash, never imported; a device never uploads it again.</summary>
+    Discard = 2,
 }
 
 public sealed class ImportItem : Entity
@@ -1032,6 +1066,15 @@ public sealed class ImportItem : Entity
     public string? TargetPath { get; set; }
 
     public bool HasThumb { get; set; }
+
+    /// <summary>A fate of its own, decided in the review or by a rule (null: as its group).</summary>
+    public ImportFate? Fate { get; set; }
+
+    /// <summary>The rule of the inbox that fits it: its place in <see cref="ImportSession.InboxRules"/> (null: none) – the file is in "Aufräumen?".</summary>
+    public int? RuleIndex { get; set; }
+
+    /// <summary>The person took it back out of "Aufräumen?" (a counter-example of step 4); it is imported as its group says.</summary>
+    public bool RuleDismissed { get; set; }
 }
 
 /// <summary>What an import folder holds: the uploads of a person in the web on one day, or the backup of one of their devices.</summary>

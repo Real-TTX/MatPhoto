@@ -2,7 +2,9 @@
 
 > Status: **approved as written** (9.12.2026): "Abgelehnt" is the mark of a throwaway photo, the timer is off by default. Concerns MatPhoto, ThixPhoto and
 > MatMobile together. **Step 1 built in MatPhoto** (9.12.2026: `thixphoto:RejectedAt`, the views, *Abgelehnt*, the timer, the API – `docs/APP-API.md`
-> "Rejected photos"); ThixPhoto and the iOS app follow. The image model of step 4 is chosen by a test first.
+> "Rejected photos"); ThixPhoto and the iOS app follow. **Step 3 built** (10.12.2026, on `feature/inbox-rules` of MatPhoto and ThixPhoto and a branch of
+> MatMobile): the fates *Ablehnen* / *Verwerfen* in the review, *Aufräumen?*, the rules without AI – the shared format is [below](#step-3--what-the-three-apps-share).
+> The image model of step 4 is chosen by a test first.
 
 ## The problem
 
@@ -119,6 +121,71 @@ more alike the examples than the counter-examples (cosine of image embeddings; t
   den Papierkorb* of an app = the trash it has (`trash` with those ids). `media` and `changes` keep answering every photo (the apps' indexes need them).
 - **Gestures:** X rejects, U takes the flag away (grids and photo views of ThixPhoto and the web); the iOS app: *Ablehnen* in the viewer's bar and in the
   context menu of a photo.
+
+## Step 3 – what the three apps share
+
+### The file of the rules
+
+The rules of a library are one JSON, the same in MatPhoto's database (`Storage.InboxRules`, the API `GET/PUT libraries/{id}/inbox-rules`) and in a folder
+library of ThixPhoto (`.thixphoto/inbox-rules.json`, written atomically like the manifest):
+
+```json
+{
+  "version": 1,
+  "rules": [
+    { "name": "", "enabled": true, "when": { "kinds": ["screenshots"] }, "then": "suggest" },
+    { "name": "Kassenzettel", "enabled": true, "when": { "sources": ["WhatsApp"], "aspects": ["tall"] }, "then": "discard" },
+    { "name": "", "enabled": true, "when": { "cameras": ["Nokia"], "from": "2009-01-01", "to": "2011-12-31" }, "then": "reject" }
+  ]
+}
+```
+
+- **`when`** – every condition named must fit; a list fits when one of its entries fits; at least one condition (a rule without one is refused):
+  - `kinds`: MatPhoto's type kinds of Explore – `videos`, `screenshots`, `selfies`, `panoramas`, `live`, `animated`, `raw`, `nodate` (only the date
+    of the file), `noplace` (a photo without a place, no screenshot). An app that cannot tell a kind (ThixPhoto has no selfies, panoramas, Live Photos,
+    animations) lets that entry fit nothing.
+  - `sources`: words of the folder the file came from, compared without the case – the folder of an upload (`WhatsApp Images`), the folder of a phone's backup
+    (`Imports/Backup Anna iPhone/…`), the folder of a card (`DCIM/100CANON`).
+  - `cameras`: words of the camera model, without the case; a file without a camera model fits none.
+  - `aspects`: the ratio of width to height as shown – `square` 0.9 … 1/0.9, `portrait` below 0.9, `landscape` above 1/0.9, `tall` 1:2 and taller (a
+    phone's screenshot, a receipt), `wide` 2:1 and wider. A file of unknown size fits none.
+  - `from`, `to`: the day it was taken (`YYYY-MM-DD`, inclusive); a file whose date is only that of the file fits none.
+- **`then`**: `suggest` (into *Aufräumen?*, the person decides), `reject` (the file's fate *Ablehnen*), `discard` (its fate *Verwerfen*).
+- `name` (at most 100 characters) is the reason the review shows; empty: the app says the conditions ("Bildschirmfotos · aus „WhatsApp“"). `enabled` false
+  keeps a rule without applying it.
+- Applied in order, the first enabled rule that fits wins. At most 50 rules, 20 entries a list, 100 characters a text. Unknown properties are left alone (a
+  later version may add some). **No rules of its own** (no file, `null` in the database) means the default: `[{ "when": { "kinds": ["screenshots"] },
+  "then": "suggest" }]`; an empty list means none.
+- Who changes them: in MatPhoto an Editor of the library or an administrator (web: *Import → Regeln des Eingangs*, linked from the tab Import of a storage and
+  from *Aufräumen?*; API: `PUT`), in ThixPhoto whoever may write the library (*Bibliothek bearbeiten → Import*).
+
+### The fates in the review
+
+- A **group** has a fate: *Importieren*, *Importieren, aber ablehnen*, *Verwerfen*, or it is switched off (*Auslassen*). A **file** may have a fate of its own
+  (`null`: as its group) – given in the viewer of the review (X rejects, Delete discards, U takes it away) or by a rule.
+- **Ablehnen**: the file goes into its album as every file does and its sidecar gets the flag reject with `thixphoto:RejectedAt` = the moment of the run.
+- **Verwerfen**: a file the import would move (an import folder, a phone's backup, a folder moved or sorted in place) goes into the trash of its storage
+  (MatPhoto: `.matphoto-trash/<stamp>/…`; ThixPhoto: the trash of the source folder it moves out of, else it is left where it is) and a phone never uploads it
+  again (MatPhoto: its backup item is `discarded`); a file that is copied (a card) is just not imported. A discarded file acts whether its group is switched
+  on or not.
+- **Aufräumen?** (folded, above the duplicates): every file of a group a rule fits, by reason, with what the rule does; *Alle verwerfen*, *Alle ablehnen*,
+  *Alle behalten* set the fate of all of them; a file taken back out (*Behalten*, `dismissed`) leaves the group and is imported as its group says – the
+  counter-example of step 4.
+- **The automatic sorting** (MatPhoto's of a phone) takes the fates as the rules gave them: a rule that rejects or discards acts by itself, one that suggests
+  does not (the file is imported as usual). The history says how many files were rejected and discarded.
+- The rules applied are kept with the import (MatPhoto: `ImportSession.InboxRules`), so its reasons stay what they were when the library's rules change.
+
+### In MatPhoto's web
+
+![Aufräumen? in the review: receipts discarded by a rule, screenshots suggested](images/inbox-main-import-cleanup.png)
+
+![The fate of one photo in the viewer of the review](images/inbox-main-import-viewer-fate.png)
+
+![The rules of the inbox of a library](images/inbox-main-inbox-rules.png)
+
+![The import done: rejected and discarded counted](images/inbox-main-import-done-fates.png)
+
+![Aufräumen? on a phone, dark](images/inbox-mobile-import-cleanup-dark.png)
 
 ## Decisions
 

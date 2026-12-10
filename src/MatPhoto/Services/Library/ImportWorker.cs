@@ -234,19 +234,34 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             group.ExistingAlbumId = await MatchingAlbumAsync(db, session, group, members, ct);
         }
 
+        // the rules of the inbox of the library the files go into (docs/INBOX-RULES.md): a copy of them stays with the import, so its reasons stay what they were
+        var rules = session.TargetStorageId is { } library && await db.Storages.AsNoTracking().FirstOrDefaultAsync(s => s.Id == library, ct) is { IsLibrary: true } into
+            ? InboxRules.Of(into)
+            : [];
+        session.InboxRules = rules.Count == 0 ? null : InboxRules.ToJson(rules);
+        foreach (var item in items)
+        {
+            item.Fate = null;
+        }
+
+        var fitting = ImportService.ApplyRules(items, rules);
+
         session.TotalCount = items.Count;
         session.SkippedCount = items.Count(i => i.DuplicateOfMediaId != null || i.DuplicateOfItemId != null);
         session.FailedCount = items.Count(i => i.State == ImportItemState.Failed);
         session.State = ImportState.Review;
         session.Message = null;
         await db.SaveChangesAsync(ct);
-        log.LogInformation("Import {Token}: {Count} files analysed, {Groups} albums suggested.", session.Token, items.Count, suggestion.Count);
+        log.LogInformation("Import {Token}: {Count} files analysed, {Groups} albums suggested, {Rules} fit a rule of the inbox.", session.Token, items.Count, suggestion.Count,
+            fitting);
 
-        // the automatic sorting of a device: its suggestions as they are (refused, it waits for the person in its review)
+        // the automatic sorting of a device: its suggestions as they are (refused, it waits for the person in its review); a rule that rejects or discards acts,
+        // one that suggests does not (its files are imported as usual)
         if (session.Automatic)
         {
             var decision = new ImportDecision(session.TargetStorageId, session.TargetFolder,
-                await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).Select(g => new ImportGroupDecision(g.Id, g.Name, g.Include, g.ExistingAlbumId)).ToListAsync(ct));
+                await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).Select(g => new ImportGroupDecision(g.Id, g.Name, g.Include, g.ExistingAlbumId, g.Fate))
+                    .ToListAsync(ct));
             var (_, errors) = await ImportService.DecideAsync(db, session.UserId, session.Token, decision, start: true, ct);
             if (errors.FirstOrDefault() is { } error)
             {
@@ -346,14 +361,40 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         }
 
         var staging = ImportService.StagingFolder(_data, session.Token);
-        var groups = await db.ImportGroups.Where(g => g.ImportSessionId == session.Id && g.Include).OrderBy(g => g.Position).ToListAsync(ct);
+        var groups = await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).OrderBy(g => g.Position).ToListAsync(ct);
         var targets = new HashSet<long>();
         var left = new HashSet<string>(StringComparer.Ordinal);
         var listings = new Dictionary<string, IReadOnlyList<StorageEntry>>(StringComparer.Ordinal);
         var adobe = new HashSet<string>(StringComparer.Ordinal);
         var options = settings.Current;
+        var stamp = ImportFolders.Stamp();
         foreach (var group in groups)
         {
+            // the files discarded first (docs/INBOX-RULES.md): a file discarded acts whether its group is switched on or not, and needs no album
+            var ready = await db.ImportItems.Where(i => i.ImportGroupId == group.Id && i.State == ImportItemState.Ready).OrderBy(i => i.TakenDate).ToListAsync(ct);
+            foreach (var item in ready.Where(i => group.Include ? ImportService.FateOf(i, group) == ImportFate.Discard : i.Fate == ImportFate.Discard))
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    await DiscardAsync(session, source, item, stamp, left, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    item.State = ImportItemState.Failed;
+                    item.Error = Short(StorageErrors.Message(ex));
+                    session.FailedCount++;
+                }
+
+                session.DoneCount++;
+                await db.SaveChangesAsync(ct);
+            }
+
+            if (!group.Include || !ready.Any(i => i.State == ImportItemState.Ready))
+            {
+                continue;
+            }
+
             // where the group goes: an album that exists, or a new folder in the target storage
             Storage? storage;
             string folder;
@@ -386,7 +427,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
 
             // into the storage the files come from: they are sorted there (moved, a copy would put every photo twice into the library)
             var sameStorage = sourceStorage is not null && sourceStorage.Id == storage.Id;
-            var items = await db.ImportItems.Where(i => i.ImportGroupId == group.Id && i.State == ImportItemState.Ready).OrderBy(i => i.TakenDate).ToListAsync(ct);
+            var items = ready.Where(i => i.State == ImportItemState.Ready).ToList();
             foreach (var item in items)
             {
                 ct.ThrowIfCancellationRequested();
@@ -441,6 +482,20 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
 
                     item.State = ImportItemState.Imported;
                     session.ImportedCount++;
+
+                    // the fate Ablehnen: in its album, rejected (the sidecar says so; the scan after the import reads it)
+                    if (ImportService.FateOf(item, group) == ImportFate.Reject && item.TargetPath is { } placed)
+                    {
+                        try
+                        {
+                            await MarkService.RejectFileAsync(target, storage.Id, placed, item.Type, DateTime.UtcNow, ct);
+                            session.RejectedCount++;
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            log.LogInformation("{Path} is imported, but could not be rejected: {Message}", placed, StorageErrors.Message(ex));
+                        }
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -499,6 +554,23 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         }
 
         log.LogInformation("Import {Token} done: {Imported} imported, {Failed} failed.", session.Token, session.ImportedCount, session.FailedCount);
+    }
+
+    /// <summary>
+    /// The fate Verwerfen of a file: a file the import would move (an import folder, a folder moved or sorted in place) goes into the trash of its storage
+    /// (<c>.matphoto-trash/&lt;stamp&gt;/…</c>, with its sidecar), a device never uploads it again (<see cref="BackupService.ImportedAsync"/>); a file copied or
+    /// uploaded into the data volume is just left out.
+    /// </summary>
+    private static async Task DiscardAsync(ImportSession session, IStorageProvider? source, ImportItem item, string stamp, HashSet<string> left, CancellationToken ct)
+    {
+        if (source is not null && (session.MoveFiles || session.Inbox || ImportService.IsInPlace(session)))
+        {
+            await ImportFolders.TrashFileAsync(source, item.SourcePath, stamp, ct);
+            left.Add(AlbumNames.ParentOf(item.SourcePath));
+        }
+
+        item.State = ImportItemState.Discarded;
+        session.DiscardedCount++;
     }
 
     /// <summary>
