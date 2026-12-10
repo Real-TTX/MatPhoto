@@ -43,7 +43,11 @@ public static partial class AppLibrary
     /// <summary>The most files <c>backup/known</c> answers in one request.</summary>
     public const int MaxKnown = 1000;
 
-    private const int MaxSelection = 16000;
+    /// <summary>The longest selection a device may send (as JSON): with <c>notBackedUp.photos</c>, up to <see cref="MaxNotBackedUp"/> ids of Photos.</summary>
+    public const int MaxSelection = 400_000;
+
+    /// <summary>The most photos a device names in <c>selection.notBackedUp.photos</c> (docs/INBOX-RULES.md, step 2).</summary>
+    public const int MaxNotBackedUp = 5000;
 
     /// <summary>The fields a device sends of itself, as an error names them.</summary>
     private static readonly string[] DeviceFields = ["name", "app", "library", "selection", "autoSort"];
@@ -179,6 +183,7 @@ public static partial class AppLibrary
                     && value.EnumerateArray().All(a => a.ValueKind is JsonValueKind.String or JsonValueKind.Object)),
                 "videos" or "screenshots" or "wifionly" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
                 "since" => value.ValueKind == JsonValueKind.Null || (value.ValueKind == JsonValueKind.String && SinceOf(value.GetString()) is not null),
+                "notbackedup" => value.ValueKind == JsonValueKind.Null || NotBackedUpOk(value),
                 _ => true,
             };
             if (!ok)
@@ -188,6 +193,40 @@ public static partial class AppLibrary
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// What a device never backs up (<c>selection.notBackedUp</c>, docs/INBOX-RULES.md step 2): <c>albums</c> (the names of the albums of Photos, at most 1000),
+    /// <c>photos</c> (the ids of single photos in Photos, at most <see cref="MaxNotBackedUp"/>, each up to 200 characters), <c>photoCount</c> (how many, also
+    /// when the list is left out), <c>hidden</c> (the hidden photos of the device are never backed up). Other fields are kept as they come.
+    /// </summary>
+    private static bool NotBackedUpOk(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        foreach (var property in value.EnumerateObject())
+        {
+            var field = property.Value;
+            var ok = property.Name.ToLowerInvariant() switch
+            {
+                "albums" => field.ValueKind == JsonValueKind.Array && field.GetArrayLength() <= 1000
+                    && field.EnumerateArray().All(a => a.ValueKind == JsonValueKind.String && a.GetString()!.Length <= 200),
+                "photos" => field.ValueKind == JsonValueKind.Array && field.GetArrayLength() <= MaxNotBackedUp
+                    && field.EnumerateArray().All(a => a.ValueKind == JsonValueKind.String && a.GetString()!.Length is > 0 and <= 200),
+                "photocount" => field.ValueKind == JsonValueKind.Number && field.TryGetInt32(out var count) && count >= 0,
+                "hidden" => field.ValueKind is JsonValueKind.True or JsonValueKind.False,
+                _ => true,
+            };
+            if (!ok)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The date a selection starts from (<c>2024-01-01</c> or a moment of ISO 8601).</summary>

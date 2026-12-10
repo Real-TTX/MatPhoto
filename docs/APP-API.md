@@ -402,8 +402,10 @@ person's device or files (404 / 400 `items`). Ids are strings (an id of a reques
 - **`PUT backup/device`** and **`PATCH backup/device`** `{ "name"?, "app"?, "library"?, "selection"?, "autoSort"? }` → the Device. Both alike: a part left out
   keeps what the device has (so PUT, too, never clears what it does not send). `name` 1–120 characters, `app` 1–40 (control characters taken out, trimmed),
   `library` the id of a library (a string or a number; `null`: none), `selection` an object or `null` – `albums` null (all photos) or a list (of strings or
-  objects, at most 1000), `videos`, `screenshots`, `wifiOnly` true/false, `since` null or a date (`2024-01-01` or a moment), other names kept as sent, at
-  most 16,000 characters –, `autoSort` true/false. **400** with the field for a value of the wrong kind (`name`, `app`, `library`, `autoSort`,
+  objects, at most 1000), `videos`, `screenshots`, `wifiOnly` true/false, `since` null or a date (`2024-01-01` or a moment), `notBackedUp` null or what the device never backs up
+  (docs/INBOX-RULES.md, step 2: `albums` – names of albums of Photos, at most 1000 –, `photos` – ids of single photos of Photos, at most 5000, each up
+  to 200 characters –, `photoCount`, `hidden` true/false; a field of the wrong kind: 400 `selection.notBackedUp`), other names kept as sent, at most
+  400,000 characters (16,000 before 10.12.2026: an older MatPhoto answers 400 `selection` to a long list) –, `autoSort` true/false. **400** with the field for a value of the wrong kind (`name`, `app`, `library`, `autoSort`,
   `selection`, `selection.videos`, `selection.since` …) or a name sent twice in any case; **404** `{ field: "library" }` for a library the account may not
   see, **403** `{ field: "library" }` without the role Editor on it (or a read-only one), **409** `{ field: "library" }` when it has no import folder –
   nothing is changed then. Another library makes the device's folder there; the files waiting in the one before stay there (Import → Wartet auf dich).

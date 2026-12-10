@@ -248,7 +248,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
             e.Property(x => x.Key).HasMaxLength(100);
             e.Property(x => x.Name).HasMaxLength(120);
             e.Property(x => x.App).HasMaxLength(40);
-            e.Property(x => x.Selection).HasMaxLength(16000);
+            // what a device backs up, as it sent it – with the photos it never backs up (docs/INBOX-RULES.md, step 2): no length of its own (AppLibrary.MaxSelection)
+            e.Property(x => x.Selection).HasColumnType("text");
         });
 
         b.Entity<BackupItem>(e =>

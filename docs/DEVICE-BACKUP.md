@@ -92,7 +92,7 @@
 
 | Request | Answer |
 |---|---|
-| `PUT backup/device` `{ name, app, library, selection: { albums, videos, screenshots, since, wifiOnly } }` | the device `{ id, name, library, folder, counts: { backedUp, waiting, imported }, lastBackup, autoSort }` (made at its first call; 409 `field: library` when the library has no import folder, 403 without Editor) |
+| `PUT backup/device` `{ name, app, library, selection: { albums, videos, screenshots, since, wifiOnly, notBackedUp: { albums, photos, photoCount, hidden } } }` | the device `{ id, name, library, folder, counts: { backedUp, waiting, imported }, lastBackup, autoSort }` (made at its first call; 409 `field: library` when the library has no import folder, 403 without Editor) |
 | `GET backup/device` | the same |
 | `PATCH backup/device` `{ autoSort?, library?, selection? }` | the same |
 | `POST backup/known` `{ items: [{ asset, resource, hash?, size? }] }` (≤ 1000) | `[{ asset, resource, state: "unknown"\|"waiting"\|"imported"\|"there", mediaId? }]` |

@@ -117,6 +117,29 @@ public sealed class DevicesModel(AppDbContext db, ImportWorker worker) : AppPage
                 parts.Add(Text.T("Devices.Selection.WifiOnly"));
             }
 
+            // what the device never backs up (docs/INBOX-RULES.md, step 2): albums of Photos, single photos, the hidden ones
+            if (Field("notBackedUp") is { ValueKind: JsonValueKind.Object } never)
+            {
+                JsonElement? Of(string name) => never.EnumerateObject().Where(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Select(p => (JsonElement?)p.Value).FirstOrDefault();
+                var neverAlbums = Of("albums") is { ValueKind: JsonValueKind.Array } list ? list.EnumerateArray().Where(a => a.ValueKind == JsonValueKind.String).Select(a => a.GetString()!).ToList() : [];
+                var photos = Of("photoCount") is { ValueKind: JsonValueKind.Number } count && count.TryGetInt32(out var n) ? n
+                    : Of("photos") is { ValueKind: JsonValueKind.Array } ids ? ids.GetArrayLength() : 0;
+                if (neverAlbums.Count > 0)
+                {
+                    parts.Add(Text.T("Devices.Selection.NotAlbums", string.Join(", ", neverAlbums.Take(3).Select(a => $"„{a}“")) + (neverAlbums.Count > 3 ? " …" : "")));
+                }
+
+                if (photos > 0)
+                {
+                    parts.Add(Text.T("Devices.Selection.NotPhotos", photos));
+                }
+
+                if (Of("hidden") is { ValueKind: JsonValueKind.True })
+                {
+                    parts.Add(Text.T("Devices.Selection.NotHidden"));
+                }
+            }
+
             return string.Join(" · ", parts);
         }
         catch (JsonException)

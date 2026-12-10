@@ -455,8 +455,7 @@ namespace MatPhoto.Data.Migrations
                         .HasColumnType("character varying(120)");
 
                     b.Property<string>("Selection")
-                        .HasMaxLength(16000)
-                        .HasColumnType("character varying(16000)");
+                        .HasColumnType("text");
 
                     b.Property<DateTime>("UpdateDate")
                         .HasColumnType("timestamp with time zone");

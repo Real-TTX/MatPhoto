@@ -3096,4 +3096,38 @@ public sealed class AppApiTests : IAsyncLifetime
         // back to the default
         Assert.False((await ReadAsync<InboxRulesDto>(await api.PutAsync($"libraries/{Library}/inbox-rules", JsonBody("""{"rules":null}""")))).Custom);
     }
+
+    [DbFact]
+    public async Task A_device_tells_what_it_never_backs_up_and_the_web_says_so()
+    {
+        using var api = Device(await SignInAsync(_anna), "anna-iphone");
+        var photos = string.Join(',', Enumerable.Range(0, 3000).Select(i => $"\"A{i:D8}-0000-4000-8000-000000000000/L0/001\""));
+        var body = """{"name":"iPhone","app":"matmobile","library":""" + "\"" + Library + "\"" + ""","selection":{"albums":null,"videos":true,"screenshots":true,"since":null,"wifiOnly":true,"notBackedUp":{"albums":["Nicht sichern"],"photos":[""" + photos + """],"photoCount":3000,"hidden":true,"later":1}}}""";
+        Assert.True(body.Length > 16000, "more than the column of before took");
+        await ReadAsync<DeviceDto>(await api.PutAsync("backup/device", JsonBody(body)));
+        var stored = await WithDbAsync(db => db.Devices.Where(d => d.UserId == _anna.Id).Select(d => d.Selection).SingleAsync());
+        using (var selection = JsonDocument.Parse(stored!))
+        {
+            var never = selection.RootElement.GetProperty("notBackedUp");
+            Assert.Equal((3000, 3000, true, 1), (never.GetProperty("photos").GetArrayLength(), never.GetProperty("photoCount").GetInt32(), never.GetProperty("hidden").GetBoolean(),
+                never.GetProperty("later").GetInt32()));
+        }
+
+        Assert.Equal("Alle Fotos · nur WLAN · nie aus „Nicht sichern“ · 3000 Fotos nie · ausgeblendete nie", MatPhoto.Pages.Account.DevicesModel.SelectionText(stored));
+
+        // refused on its field, nothing changed: a photo that is no text, a count that is no number, too many photos
+        Assert.Equal("selection.notBackedUp", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"selection":{"notBackedUp":{"photos":[7]}}}""")),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("selection.notBackedUp", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"selection":{"notBackedUp":{"photoCount":"viele"}}}""")),
+            HttpStatusCode.BadRequest)).Field);
+        var many = string.Join(',', Enumerable.Range(0, AppLibrary.MaxNotBackedUp + 1).Select(i => $"\"{i}\""));
+        Assert.Equal("selection.notBackedUp", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"selection":{"notBackedUp":{"photos":[""" + many + "]}}}")),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.Equal(stored, await WithDbAsync(db => db.Devices.Where(d => d.UserId == _anna.Id).Select(d => d.Selection).SingleAsync()));
+
+        // an older app sends none: as before
+        await ReadAsync<DeviceDto>(await api.PatchAsync("backup/device", JsonBody("""{"selection":{"albums":["Familie"],"videos":false}}""")));
+        Assert.Equal("1 Alben · ohne Videos", MatPhoto.Pages.Account.DevicesModel.SelectionText(
+            await WithDbAsync(db => db.Devices.Where(d => d.UserId == _anna.Id).Select(d => d.Selection).SingleAsync())));
+    }
 }

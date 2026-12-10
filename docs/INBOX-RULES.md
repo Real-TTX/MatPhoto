@@ -4,7 +4,8 @@
 > MatMobile together. **Step 1 built in MatPhoto** (9.12.2026: `thixphoto:RejectedAt`, the views, *Abgelehnt*, the timer, the API – `docs/APP-API.md`
 > "Rejected photos"); ThixPhoto and the iOS app follow. **Step 3 built** (10.12.2026, on `feature/inbox-rules` of MatPhoto and ThixPhoto and a branch of
 > MatMobile): the fates *Ablehnen* / *Verwerfen* in the review, *Aufräumen?*, the rules without AI – the shared format is [below](#step-3--what-the-three-apps-share).
-> The image model of step 4 is chosen by a test first.
+> **Step 2 built** (10.12.2026: MatMobile – albums of Photos never backed up, single photos never backed up, the hidden ones said; MatPhoto keeps them in
+> the device's `selection.notBackedUp` and Settings → Geräte names them). The image model of step 4 is chosen by a test first.
 
 ## The problem
 
@@ -74,6 +75,12 @@ Per library (*Administration → Storages → a library → Import → Regeln*, 
   ThixPhoto in `.thixphoto/inbox-rules.json` (the same JSON). So the iPhone, the web and every computer decide the same.
 
 ### On the iPhone
+
+Built 10.12.2026 (step 2): **one list for every target** of the backup (a MatPhoto and a NAS alike): the albums of Photos and the single photos chosen are
+never backed up, whatever a target chooses; a photo already backed up stays where it went. MatPhoto learns them through `PUT backup/device`
+(`selection.notBackedUp`: the names of the albums, the ids of the photos – at most 5000, the newest marks first –, `photoCount`, `hidden: true`); an
+older MatPhoto that refuses the long list gets it without `photos` (the count stays). Settings → Geräte says "nie aus „Nicht sichern“ · 14 Fotos nie ·
+ausgeblendete nie". ThixPhoto backs up nothing from a phone: nothing to show there.
 
 - **Ausgeblendet** stays out of the backup (as today; the backup settings say so).
 - New in the backup settings: **Nicht sichern aus Album …** – one or more albums of the iPhone whose photos are never backed up (e.g. an album "Nicht
