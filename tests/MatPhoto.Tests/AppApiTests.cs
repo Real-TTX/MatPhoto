@@ -3113,7 +3113,17 @@ public sealed class AppApiTests : IAsyncLifetime
                 never.GetProperty("later").GetInt32()));
         }
 
-        Assert.Equal("Alle Fotos · nur WLAN · nie aus „Nicht sichern“ · 3000 Fotos nie · ausgeblendete nie", MatPhoto.Pages.Account.DevicesModel.SelectionText(stored));
+        // the page's words in German, whatever language the computer running the tests speaks
+        var culture = System.Globalization.CultureInfo.CurrentUICulture;
+        System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("de-DE");
+        try
+        {
+            Assert.Equal("Alle Fotos · nur WLAN · nie aus „Nicht sichern“ · 3000 Fotos nie · ausgeblendete nie", MatPhoto.Pages.Account.DevicesModel.SelectionText(stored));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = culture;
+        }
 
         // refused on its field, nothing changed: a photo that is no text, a count that is no number, too many photos
         Assert.Equal("selection.notBackedUp", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"selection":{"notBackedUp":{"photos":[7]}}}""")),
