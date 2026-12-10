@@ -165,7 +165,7 @@ library of ThixPhoto (`.thixphoto/inbox-rules.json`, written atomically like the
   (`null`: as its group) – given in the viewer of the review (X rejects, Delete discards, U takes it away) or by a rule.
 - **Ablehnen**: the file goes into its album as every file does and its sidecar gets the flag reject with `thixphoto:RejectedAt` = the moment of the run.
 - **Verwerfen**: a file the import would move (an import folder, a phone's backup, a folder moved or sorted in place) goes into the trash of its storage
-  (MatPhoto: `.matphoto-trash/<stamp>/…`; ThixPhoto: the trash of the source folder it moves out of, else it is left where it is) and a phone never uploads it
+  (MatPhoto: `.matphoto-trash/<stamp>/…`; ThixPhoto: the trash of the system, with its sidecars, when it moves the card; copying leaves it there) and a phone never uploads it
   again (MatPhoto: its backup item is `discarded`); a file that is copied (a card) is just not imported. A discarded file acts whether its group is switched
   on or not.
 - **Aufräumen?** (folded, above the duplicates): every file of a group a rule fits, by reason, with what the rule does; *Alle verwerfen*, *Alle ablehnen*,
