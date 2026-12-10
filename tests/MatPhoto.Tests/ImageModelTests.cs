@@ -7,8 +7,9 @@ using MatPhoto.Services.Library;
 namespace MatPhoto.Tests;
 
 /// <summary>
-/// Step 4 of docs/INBOX-RULES.md: the rules "ähnlich wie abgelehnte Fotos" and "Inhalt" (their JSON, the decision against examples and counter-examples, the
-/// words against the neutral captions) with made embeddings, and the image model itself with its files (skipped without them: <c>node scripts/models.js</c>).
+/// Step 4 of docs/INBOX-RULES.md: the rules "ähnlich wie abgelehnte Fotos" and "Inhalt" (their JSON, the decision against examples and counter-examples with
+/// SigLIP 2's thresholds, a word by SigLIP's own probability) with made embeddings, and the image model itself with its files (skipped without them:
+/// <c>node scripts/models.js</c>).
 /// </summary>
 public sealed class ImageModelTests
 {
@@ -26,6 +27,15 @@ public sealed class ImageModelTests
 
         var norm = MathF.Sqrt(v.Sum(x => x * x));
         return [.. v.Select(x => x / norm)];
+    }
+
+    /// <summary>A vector of length 1 at the cosine <paramref name="cosine"/> to the axis <paramref name="axis"/> (the rest along <paramref name="other"/>).</summary>
+    private static float[] At(float cosine, int axis, int other)
+    {
+        var v = new float[ImageModel.Size];
+        v[axis] = cosine;
+        v[other] = MathF.Sqrt(1 - cosine * cosine);
+        return v;
     }
 
     private static InboxFacts Photo(float[]? embedding) =>
@@ -50,15 +60,16 @@ public sealed class ImageModelTests
     {
         var receipt = Vector(1);
         var alike = Vector(1, 2, 0.3f);    // cosine 0.958
-        var roughly = Vector(1, 2, 0.5f);  // cosine 0.894
+        var roughly = Vector(1, 2, 0.75f); // cosine 0.800
         var other = Vector(5);
         IReadOnlyList<InboxRule> rules = [new() { Similar = "normal", Then = InboxRuleAction.Discard }];
         var context = new InboxContext([receipt], [], null);
 
         Assert.Equal(0, InboxRules.Match(rules, Photo(alike), context)?.Index);
-        Assert.Null(InboxRules.Match(rules, Photo(roughly), context));        // 0.894 < 0.90
-        Assert.NotNull(InboxRules.Match([new() { Similar = "loose" }], Photo(roughly), context)); // ≥ 0.86
-        Assert.Null(InboxRules.Match([new() { Similar = "strict" }], Photo(Vector(1, 2, 0.45f)), context)); // 0.912 < 0.93
+        Assert.Null(InboxRules.Match(rules, Photo(roughly), context));        // 0.800 < 0.82
+        Assert.NotNull(InboxRules.Match([new() { Similar = "loose" }], Photo(roughly), context)); // ≥ 0.78
+        Assert.Null(InboxRules.Match([new() { Similar = "strict" }], Photo(Vector(1, 2, 0.646f)), context)); // 0.840 < 0.86
+        Assert.NotNull(InboxRules.Match([new() { Similar = "strict" }], Photo(Vector(1, 2, 0.55f)), context)); // 0.876
         Assert.Null(InboxRules.Match(rules, Photo(other), context));
 
         // a counter-example nearer than every example: kept
@@ -74,27 +85,45 @@ public sealed class ImageModelTests
     }
 
     [Fact]
-    public void A_word_fits_when_it_beats_the_neutral_captions()
+    public void A_word_fits_by_siglips_own_probability()
     {
-        // the words as vectors: "Zähler" along 7, every neutral caption along 9; the picture leans to one of them
-        float[] Words(string text) => text == "Zähler" ? Vector(7) : Vector(9);
-        var meter = Vector(7, 9, 0.6f);
-        var landscape = Vector(9, 7, 0.6f);
+        // SigLIP's sigmoid: 0.1 at a cosine of 0.129 (docs/INBOX-MODEL-TEST.md)
+        Assert.InRange(ImageModel.Probability(0.129f), 0.09, 0.11);
+        Assert.True(ImageModel.Probability(0.3f) > 0.99);
+        Assert.True(ImageModel.Probability(0f) < 0.001);
+
+        // "Zähler" along 7, every other word along 9; the pictures at a cosine to "Zähler"
+        float[] Words(string text) => text == "zähler" || text == "Zähler" ? Vector(7) : Vector(9);
         IReadOnlyList<InboxRule> rules = [new() { Contents = ["Heizung", "Zähler"], Then = InboxRuleAction.Reject }];
-        Assert.NotNull(InboxRules.Match(rules, Photo(meter), new InboxContext([], [], Words)));
-        Assert.Null(InboxRules.Match(rules, Photo(landscape), new InboxContext([], [], Words)));
-        Assert.Null(InboxRules.Match(rules, Photo(meter), new InboxContext([], [], null)));
+        var context = new InboxContext([], [], Words);
+        Assert.NotNull(InboxRules.Match(rules, Photo(At(0.16f, 7, 3)), context));   // p 0.85
+        Assert.NotNull(InboxRules.Match(rules, Photo(At(0.135f, 7, 3)), context));  // p 0.17
+        Assert.Null(InboxRules.Match(rules, Photo(At(0.12f, 7, 3)), context));      // p 0.04
+        Assert.Null(InboxRules.Match(rules, Photo(At(0.16f, 7, 3)), new InboxContext([], [], null)));
         Assert.Contains("Zähler", InboxRules.Reason(rules[0]));
     }
 
+    /// <summary>Gemma's SentencePiece (the model's file): an end token, padded with 0 to 64, a long text cut keeping its end token.</summary>
     [Fact]
-    public void The_tokenizer_splits_as_bert_does()
+    public void The_tokenizer_pads_and_cuts_to_64_with_the_end_token()
     {
-        var vocab = new[] { "[PAD]", "[UNK]", "[CLS]", "[SEP]", "Zä", "##hler", "Hei", "##zung", ",", "ein" };
-        var tokenizer = new WordPiece(vocab);
-        Assert.Equal([2, 4, 5, 8, 6, 7, 3], tokenizer.Encode("Zähler, Heizung", 128));
-        Assert.Equal([2, 9, 1, 3], tokenizer.Encode("ein Xylophon", 128));
-        Assert.Equal(3, tokenizer.Encode("ein ein ein ein", 3).Length);
+        var file = Path.Combine(Models, ImageModel.TokenizerFile);
+        if (!File.Exists(file))
+        {
+            return; // without the files of the model: skipped
+        }
+
+        var tokenizer = ImageModel.Tokenizer(file);
+        var ids = ImageModel.Ids(tokenizer, "zähler");
+        Assert.Equal(ImageModel.TextLength, ids.Length);
+        var used = ids.TakeWhile(id => id != 0).ToArray();
+        Assert.InRange(used.Length, 2, 6);
+        Assert.Equal(1, used[^1]); // Gemma's </s>
+        Assert.All(ids.Skip(used.Length), id => Assert.Equal(0, id));
+
+        var cut = ImageModel.Ids(tokenizer, string.Join(' ', Enumerable.Repeat("kassenzettel", 80)));
+        Assert.Equal(ImageModel.TextLength, cut.Length);
+        Assert.Equal(1, cut[^1]);
     }
 
     /// <summary>The model itself (its files from <c>node scripts/models.js</c>): two receipts alike, a receipt and a colourful picture not; the word "Kassenzettel" nearer the receipt.</summary>
@@ -112,8 +141,8 @@ public sealed class ImageModelTests
         var colours = model.Embed(Plasma());
         Assert.Equal(ImageModel.Size, one.Length);
         Assert.InRange(MathF.Sqrt(one.Sum(x => x * x)), 0.999f, 1.001f);
-        Assert.True(ImageModel.Cosine(one, two) > 0.93f, $"two receipts {ImageModel.Cosine(one, two)}");
-        Assert.True(ImageModel.Cosine(one, colours) < 0.8f, $"a receipt and colours {ImageModel.Cosine(one, colours)}");
+        Assert.True(ImageModel.Cosine(one, two) > InboxContext.Threshold("strict"), $"two receipts {ImageModel.Cosine(one, two)}");
+        Assert.True(ImageModel.Cosine(one, colours) < InboxContext.Threshold("loose"), $"a receipt and colours {ImageModel.Cosine(one, colours)}");
         var word = model.EmbedText("Kassenzettel");
         Assert.True(ImageModel.Cosine(word, one) > ImageModel.Cosine(word, colours));
         Assert.Same(word, model.EmbedText("Kassenzettel"));

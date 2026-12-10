@@ -1097,6 +1097,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<int?>("DurationMs")
                         .HasColumnType("integer");
 
+                    b.Property<string>("EmbeddingModel")
+                        .HasColumnType("text");
+
                     b.Property<short>("EmbeddingState")
                         .HasColumnType("smallint");
 

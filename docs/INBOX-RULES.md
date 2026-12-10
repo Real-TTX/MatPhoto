@@ -197,32 +197,27 @@ library of ThixPhoto (`.thixphoto/inbox-rules.json`, written atomically like the
 
 ## Step 4 – the image model
 
-### The test that chose it (10.12.2026)
+### The model: SigLIP 2 base (10.12.2026)
 
-Candidates with a licence for a product: CLIP ViT-B/32 of OpenAI (MIT; the ONNX of Xenova/clip-vit-base-patch32) for pictures, with the multilingual text
-encoder of sentence-transformers clip-ViT-B-32-multilingual-v1 (Apache-2.0: German words in CLIP's space). Apple's MobileCLIP (smaller) is left out: its
-licence is for research. The test (a probe with real photos of the simulator, drawn receipts and screenshots):
-
-| | fp32 picture model | int8 picture model |
-| --- | --- | --- |
-| size | 352 MB | 89 MB (+ text 135 MB, dense 1.5 MB, vocabulary 1 MB) |
-| a picture on pc-terminal (decode included) | 129 ms | 117 ms |
-| a picture on two cores of ve-docker-2 | 314 ms | 254 ms (the library of 2,974 photos: ~13 min once) |
-| alike the fp32 embedding | – | cosine 0.976 on average, 0.960 at least |
-
-Words (int8): „Wasserfall“ found the three waterfalls, „Blumen“ the flowers, „Kassenzettel“ the receipts; „Zähler“, „Heizung“, „Typenschild“ (none in
-the set) found nothing. Pictures alike: two receipts 0.99, two screenshots of one app 1.0, two different waterfalls 0.88, unrelated photos 0.6–0.8.
-**Chosen: the int8 picture model** with the multilingual text encoder (quint8), about 225 MB.
+A first pair – CLIP ViT-B/32 int8 for pictures with the multilingual text encoder of sentence-transformers – was built and went live, then a test on the
+real library ([INBOX-MODEL-TEST.md](INBOX-MODEL-TEST.md)) replaced it the same day: its "Inhalt" fitted large parts of a library that held none of the word
+(116 of 3,396 photos for *Zähler*, none a meter), and its thresholds found few alike photos. **Now: Google's SigLIP 2 base patch16-224** (Apache 2.0; the
+ONNX of onnx-community, revision `dedd1e35`): the picture model in fp16 (186 MB, the same embeddings as fp32, 0.3 s a photo on ve-docker-2, about 0.7 GB
+while it runs), the text model in q4f16 (443 MB, cosine 0.996 to fp32, loaded only to embed a rule's words and let go a minute after), Gemma's SentencePiece
+(4 MB) – 768 numbers. The picture is squashed to 224 × 224 (no crop), its values −1 … 1; a word is lower-cased, ends with Gemma's end token and is padded
+with 0 to 64 tokens (SigLIP pools the last one). MobileCLIP is left out (research licence), so is jina-clip-v2 (non-commercial). Every embedding carries the
+model it was made by (MatPhoto: `Media.EmbeddingModel`); a swap makes them again (the migration `ImageModelSiglip2` emptied CLIP's).
 
 ### How it decides
 
-- **"Ähnlich wie abgelehnte Fotos"** (`when.similar`: `loose` 0.86, `normal` 0.90, `strict` 0.93): the cosine of the file to the nearest example reaches
+- **"Ähnlich wie abgelehnte Fotos"** (`when.similar`: `loose` 0.78, `normal` 0.82, `strict` 0.86 – SigLIP 2's; two unrelated photos have 0.57): the cosine of the file to the nearest example reaches
   the threshold and is higher than to the nearest counter-example. Examples: the photos of the library with the flag reject and the files of its imports
   that were discarded (each with its embedding, the newest 2000); counter-examples: the files taken back out of *Aufräumen?*.
-- **"Inhalt"** (`when.contents`: words): the picture against each word and six neutral captions ("ein Foto", "ein Foto von Menschen", "… einer Landschaft",
-  "… eines Tieres", "… eines Gebäudes", "… von Essen"), softmax at CLIP's scale of 100: a word fits when it is at least as likely as the captions together.
+- **"Inhalt"** (`when.contents`: words): SigLIP's own probability that the picture shows the word, `1 / (1 + exp(−(112.68 · cos − 16.772)))`, at least
+  0.1 (the test: exactly the 7 meters of 3,396 photos for *Zähler*). It is cautious: a German word reaches less than its English "a photo of a …" (a
+  waterfall: 0.02 against 0.3) – a rule fits few files, and those it fits show the word.
 - **Per library, off by default** (MatPhoto: `Storage.ImageModel`, the page Regeln des Eingangs and `PUT inbox-rules { imageModel }`; ThixPhoto:
-  Einstellungen › KI on this computer, `DisableAi` stops it). Without it – or without the model's files – a rule of the image model fits no file; the
+  Bibliothek bearbeiten › Import, on this computer – its files are downloaded then –, `DisableAi` stops it). Without it – or without the model's files – a rule of the image model fits no file; the
   other conditions of the rule are not enough on their own.
 - MatPhoto looks at every photo of such a library once (from the preview of its cache, newest first, two threads) and at the files of an import at
   its analysis; ThixPhoto at the files of its import and, for "ähnlich", at the rejected photos of a folder library. ThixPhoto keeps no counter-examples
@@ -235,4 +230,4 @@ the set) found nothing. Pictures alike: two receipts 0.99, two screenshots of on
 - The timer is **off** by default.
 - MatPhoto's web has no page of the trash: its menu shows *Abgelehnt* below *Duplikate* (built 9.12.2026). X in the web's viewer always rejects (Lightroom's key;
   before it switched the reject off again), U takes the flag away; in the grid P, X and U act on the selection or the tile with the focus (X selected a tile before).
-- Open: the image model (size versus quality on the CPU of ve-docker-2 and a laptop) – a test with the photos of the library before step 4.
+- The image model is SigLIP 2 base (the user, 10.12.2026, after [INBOX-MODEL-TEST.md](INBOX-MODEL-TEST.md)); the first pair (CLIP) was swapped the same day.

@@ -76,12 +76,12 @@ public sealed record InboxRule
 /// </summary>
 public sealed class InboxContext(IReadOnlyList<float[]> examples, IReadOnlyList<float[]> counters, Func<string, float[]>? words)
 {
-    /// <summary>The cosine a file must reach to the nearest example: <c>strict</c> 0.93, <c>normal</c> 0.90, <c>loose</c> 0.86 (a test of 10.12.2026: two
-    /// different waterfalls 0.88, two receipts 0.99, two screenshots of one app 1.0).</summary>
-    public static float Threshold(string strictness) => strictness switch { "strict" => 0.93f, "loose" => 0.86f, _ => 0.90f };
+    /// <summary>The cosine a file must reach to the nearest example with SigLIP 2: <c>strict</c> 0.86, <c>normal</c> 0.82, <c>loose</c> 0.78
+    /// (docs/INBOX-MODEL-TEST.md: at 0.82 every suggestion of the test was right; two unrelated photos have 0.57, their 99th percentile 0.85).</summary>
+    public static float Threshold(string strictness) => strictness switch { "strict" => 0.86f, "loose" => 0.78f, _ => 0.82f };
 
-    /// <summary>The captions a word competes with: it fits when CLIP finds it more likely than all of them together (softmax with its scale 100).</summary>
-    public static readonly string[] Neutral = ["ein Foto", "ein Foto von Menschen", "ein Foto einer Landschaft", "ein Foto eines Tieres", "ein Foto eines Gebäudes", "ein Foto von Essen"];
+    /// <summary>How likely SigLIP must find that a picture shows a word (its own sigmoid; the test: p ≥ 0.1 fitted exactly the 7 meters of 3,396 photos for "Zähler").</summary>
+    public const double MinProbability = 0.1;
 
     public IReadOnlyList<float[]> Examples { get; } = examples;
 
@@ -100,7 +100,7 @@ public sealed class InboxContext(IReadOnlyList<float[]> examples, IReadOnlyList<
         return best >= Threshold(strictness) && best > counter;
     }
 
-    /// <summary>The picture shows one of the words: the word more likely than the neutral captions together (p ≥ 0.5 at CLIP's scale of 100).</summary>
+    /// <summary>The picture shows one of the words: SigLIP finds it likely enough (<see cref="MinProbability"/>).</summary>
     public bool Shows(float[] embedding, IReadOnlyList<string> contents)
     {
         if (words is null)
@@ -108,12 +108,7 @@ public sealed class InboxContext(IReadOnlyList<float[]> examples, IReadOnlyList<
             return false;
         }
 
-        var neutral = Neutral.Sum(n => Math.Exp(100 * Images.ImageModel.Cosine(embedding, words(n))));
-        return contents.Any(word =>
-        {
-            var score = Math.Exp(100 * Images.ImageModel.Cosine(embedding, words(word)));
-            return score / (score + neutral) >= 0.5;
-        });
+        return contents.Any(word => Images.ImageModel.Probability(Images.ImageModel.Cosine(embedding, words(word))) >= MinProbability);
     }
 }
 

@@ -22,16 +22,14 @@ ADD --chmod=644 --checksum=sha256:8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4
     https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx /models/face_detection_yunet_2023mar.onnx
 ADD --chmod=644 --checksum=sha256:0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79 \
     https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx /models/face_recognition_sface_2021dec.onnx
-# The image model of the inbox (docs/INBOX-RULES.md, step 4): CLIP ViT-B/32 int8 (OpenAI, MIT; ONNX of Xenova) and the multilingual text encoder of
-# sentence-transformers (Apache 2.0), pinned to their commits, checked by their SHA-256.
-ADD --chmod=644 --checksum=sha256:0ab0c1b3ace708e539633af1744d5a95247fe4e14d3e08ff197ef82a6cb9bd93 \
-    https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/6b7c523703ae26e39be4b03774966f8571c7f523/onnx/vision_model_int8.onnx /models/clip_vit_b32_vision_int8.onnx
-ADD --chmod=644 --checksum=sha256:fbc8fbeaa5237d96bd1bf430057c70d34de8334a463e933a5faa305f6caeed9c \
-    https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada9e398793dca955574a48cbb7f18be2/onnx/model_quint8_avx2.onnx /models/clip_multilingual_text_quint8.onnx
-ADD --chmod=644 --checksum=sha256:d12568dc7300970a4d3dbb49068ad16cd89b99840b74b026f8e48071e9414f74 \
-    https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada9e398793dca955574a48cbb7f18be2/2_Dense/model.safetensors /models/clip_multilingual_dense.safetensors
-ADD --chmod=644 --checksum=sha256:fe0fda7c425b48c516fc8f160d594c8022a0808447475c1a7c6d6479763f310c \
-    https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/58edf8cada9e398793dca955574a48cbb7f18be2/vocab.txt /models/clip_multilingual_vocab.txt
+# The image model of the inbox (docs/INBOX-RULES.md, step 4; chosen by docs/INBOX-MODEL-TEST.md): Google's SigLIP 2 base patch16-224 (Apache 2.0; ONNX of
+# onnx-community) – the picture model fp16, the text model q4f16, Gemma's SentencePiece –, pinned to the revision, checked by their SHA-256.
+ADD --chmod=644 --checksum=sha256:a1959f7bd3993a607e48839f6d01e25b876fe76afda301b028b78eef68aabd95 \
+    https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/onnx/vision_model_fp16.onnx /models/siglip2_b16_224_vision_fp16.onnx
+ADD --chmod=644 --checksum=sha256:596e67924c3d4b15d30f7532d892da13cfe26fbc229b4442a911bfce16498154 \
+    https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/onnx/text_model_q4f16.onnx /models/siglip2_b16_224_text_q4f16.onnx
+ADD --chmod=644 --checksum=sha256:61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2 \
+    https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/tokenizer.model /models/siglip2_tokenizer.model
 
 # Fall back to today's date when BuildDate is not supplied, so the version never ends in "-".
 RUN BUILD_DATE="${BuildDate:-$(date -u +%Y%m%d)}" && \

@@ -67,13 +67,14 @@ public static class ImageEmbeddings
     /// </summary>
     public static async Task<InboxContext> ContextAsync(AppDbContext db, ImageModel model, long storageId, CancellationToken ct = default)
     {
-        var rejected = await db.Media.AsNoTracking().Where(m => m.StorageId == storageId && m.Flag == PhotoFlag.Reject && m.ImageEmbedding != null)
+        // only embeddings of the model of now (an older model's numbers mean nothing to it)
+        var rejected = await db.Media.AsNoTracking().Where(m => m.StorageId == storageId && m.Flag == PhotoFlag.Reject && m.ImageEmbedding != null && m.EmbeddingModel == ImageModel.Name)
             .OrderByDescending(m => m.RejectedAt ?? m.UpdateDate).Take(MaxExamples).Select(m => m.ImageEmbedding!).ToListAsync(ct);
         var discarded = await db.ImportItems.AsNoTracking()
-            .Where(i => i.ImportSession!.TargetStorageId == storageId && i.State == ImportItemState.Discarded && i.ImageEmbedding != null)
+            .Where(i => i.ImportSession!.TargetStorageId == storageId && i.State == ImportItemState.Discarded && i.ImageEmbedding != null && i.ImageEmbedding.Length == ImageModel.Size)
             .OrderByDescending(i => i.Id).Take(MaxExamples).Select(i => i.ImageEmbedding!).ToListAsync(ct);
         var kept = await db.ImportItems.AsNoTracking()
-            .Where(i => i.ImportSession!.TargetStorageId == storageId && i.RuleDismissed && i.ImageEmbedding != null && i.State != ImportItemState.Discarded)
+            .Where(i => i.ImportSession!.TargetStorageId == storageId && i.RuleDismissed && i.ImageEmbedding != null && i.ImageEmbedding.Length == ImageModel.Size && i.State != ImportItemState.Discarded)
             .OrderByDescending(i => i.Id).Take(MaxExamples).Select(i => i.ImageEmbedding!).ToListAsync(ct);
         return new InboxContext([.. rejected, .. discarded], kept, model.IsAvailable ? model.EmbedText : null);
     }
@@ -88,6 +89,7 @@ public sealed class ImageEmbeddingWorker(IServiceScopeFactory scopes, ImageModel
     private const int Batch = 24;
 
     private readonly SemaphoreSlim _wake = new(0);
+    private bool _olderReset;
 
     public void Wake()
     {
@@ -137,6 +139,15 @@ public sealed class ImageEmbeddingWorker(IServiceScopeFactory scopes, ImageModel
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        if (!_olderReset)
+        {
+            // once per start: what another model saw is looked at again (a swap of the model; its numbers are no use to this one)
+            await db.Media.Where(m => m.EmbeddingState != EmbeddingState.Pending && m.EmbeddingModel != ImageModel.Name)
+                .ExecuteUpdateAsync(u => u.SetProperty(m => m.ImageEmbedding, (float[]?)null).SetProperty(m => m.EmbeddingState, EmbeddingState.Pending)
+                    .SetProperty(m => m.EmbeddingModel, (string?)null), ct);
+            _olderReset = true;
+        }
+
         var libraries = await db.Storages.Where(s => s.ImageModel && s.IsLibrary && s.IsActive).Select(s => s.Id).ToListAsync(ct);
         var looked = 0;
         foreach (var library in libraries)
@@ -162,7 +173,8 @@ public sealed class ImageEmbeddingWorker(IServiceScopeFactory scopes, ImageModel
                 }
 
                 await db.Media.Where(m => m.Id == photo.Id)
-                    .ExecuteUpdateAsync(u => u.SetProperty(m => m.ImageEmbedding, embedding).SetProperty(m => m.EmbeddingState, state), ct);
+                    .ExecuteUpdateAsync(u => u.SetProperty(m => m.ImageEmbedding, embedding).SetProperty(m => m.EmbeddingState, state)
+                        .SetProperty(m => m.EmbeddingModel, state == EmbeddingState.Done ? ImageModel.Name : null), ct);
                 looked++;
             }
         }

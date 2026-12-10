@@ -451,11 +451,14 @@ public sealed class Media : SoftEntity
     /// <summary>Whether the faces of the photo were looked for (people); a changed file starts again.</summary>
     public FaceState FaceState { get; set; }
 
-    /// <summary>What the image model sees in the photo (docs/INBOX-RULES.md, step 4; 512 numbers of length 1), made from the preview while the library's image model works.</summary>
+    /// <summary>What the image model sees in the photo (docs/INBOX-RULES.md, step 4; 768 numbers of length 1), made from the preview while the library's image model works.</summary>
     public float[]? ImageEmbedding { get; set; }
 
     /// <summary>Whether the image model looked at it: Pending (also for a library without it), Done, Failed (the preview could not be read).</summary>
     public EmbeddingState EmbeddingState { get; set; }
+
+    /// <summary>The model and revision <see cref="ImageEmbedding"/> was made by (<c>Images.ImageModel.Name</c>): one made by another model is made again.</summary>
+    public string? EmbeddingModel { get; set; }
 
     // ---- the marks and the development: a copy of the XMP sidecar beside the file (IMG_0001.JPG.xmp), which is the truth ----------------------------------------
 
@@ -1096,7 +1099,7 @@ public sealed class ImportItem : Entity
     /// <summary>The person took it back out of "Aufräumen?" (a counter-example of step 4); it is imported as its group says.</summary>
     public bool RuleDismissed { get; set; }
 
-    /// <summary>What the image model sees in the file (512 numbers of length 1), made at the analysis when the library's image model works: rules of step 4,
+    /// <summary>What the image model sees in the file (768 numbers of length 1), made at the analysis when the library's image model works: rules of step 4,
     /// and later an example (discarded) or a counter-example (taken back out).</summary>
     public float[]? ImageEmbedding { get; set; }
 }
