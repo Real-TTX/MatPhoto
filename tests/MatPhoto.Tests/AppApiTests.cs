@@ -3113,17 +3113,7 @@ public sealed class AppApiTests : IAsyncLifetime
                 never.GetProperty("later").GetInt32()));
         }
 
-        // the page's words in German, whatever language the computer running the tests speaks
-        var culture = System.Globalization.CultureInfo.CurrentUICulture;
-        System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("de-DE");
-        try
-        {
-            Assert.Equal("Alle Fotos · nur WLAN · nie aus „Nicht sichern“ · 3000 Fotos nie · ausgeblendete nie", MatPhoto.Pages.Account.DevicesModel.SelectionText(stored));
-        }
-        finally
-        {
-            System.Globalization.CultureInfo.CurrentUICulture = culture;
-        }
+        Assert.Equal("Alle Fotos · nur WLAN · nie aus „Nicht sichern“ · 3000 Fotos nie · ausgeblendete nie", DevicesText(stored));
 
         // refused on its field, nothing changed: a photo that is no text, a count that is no number, too many photos
         Assert.Equal("selection.notBackedUp", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"selection":{"notBackedUp":{"photos":[7]}}}""")),
@@ -3137,7 +3127,22 @@ public sealed class AppApiTests : IAsyncLifetime
 
         // an older app sends none: as before
         await ReadAsync<DeviceDto>(await api.PatchAsync("backup/device", JsonBody("""{"selection":{"albums":["Familie"],"videos":false}}""")));
-        Assert.Equal("1 Alben · ohne Videos", MatPhoto.Pages.Account.DevicesModel.SelectionText(
+        Assert.Equal("1 Alben · ohne Videos", DevicesText(
             await WithDbAsync(db => db.Devices.Where(d => d.UserId == _anna.Id).Select(d => d.Selection).SingleAsync())));
+    }
+
+    /// <summary>The line of Settings → Geräte in German, whatever language the computer running the tests speaks (CI runs in English).</summary>
+    private static string DevicesText(string? selection)
+    {
+        var culture = System.Globalization.CultureInfo.CurrentUICulture;
+        System.Globalization.CultureInfo.CurrentUICulture = new System.Globalization.CultureInfo("de-DE");
+        try
+        {
+            return MatPhoto.Pages.Account.DevicesModel.SelectionText(selection);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = culture;
+        }
     }
 }
