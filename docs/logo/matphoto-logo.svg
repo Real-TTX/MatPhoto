@@ -1,5 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 172 40" width="172" height="40" role="img" aria-label="MatPhoto">
-  <defs><linearGradient id="mtile" x1="0" y1="0" x2="0.55" y2="1"><stop offset="0" stop-color="#FF9A4D"/><stop offset="1" stop-color="#B81F8A"/></linearGradient><linearGradient id="mb0" gradientUnits="userSpaceOnUse" x1="159.4" y1="88.6" x2="177.8" y2="135.5"><stop offset="0" stop-color="#F4CFE6"/><stop offset="0.65" stop-color="#FFFFFF"/></linearGradient><linearGradient id="mb1" gradientUnits="userSpaceOnUse" x1="177.8" y1="135.5" x2="146.5" y2="174.9"><stop offset="0" stop-color="#F4CFE6"/><stop offset="0.65" stop-color="#FFFFFF"/></linearGradient><linearGradient id="mb2" gradientUnits="userSpaceOnUse" x1="146.5" y1="174.9" x2="96.6" y2="167.4"><stop offset="0" stop-color="#F4CFE6"/><stop offset="0.65" stop-color="#FFFFFF"/></linearGradient><linearGradient id="mb3" gradientUnits="userSpaceOnUse" x1="96.6" y1="167.4" x2="78.2" y2="120.5"><stop offset="0" stop-color="#F4CFE6"/><stop offset="0.65" stop-color="#FFFFFF"/></linearGradient><linearGradient id="mb4" gradientUnits="userSpaceOnUse" x1="78.2" y1="120.5" x2="109.5" y2="81.1"><stop offset="0" stop-color="#F4CFE6"/><stop offset="0.65" stop-color="#FFFFFF"/></linearGradient><linearGradient id="mb5" gradientUnits="userSpaceOnUse" x1="109.5" y1="81.1" x2="159.4" y2="88.6"><stop offset="0" stop-color="#F4CFE6"/><stop offset="0.65" stop-color="#FFFFFF"/></linearGradient><mask id="mcuts" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><rect x="0" y="0" width="256" height="256" fill="#fff"/><path d="M128 101Q156.2 84.7 197.1 83.9M151.4 114.5Q179.6 130.8 200.8 165.8M151.4 141.5Q151.4 174 131.7 209.9M128 155Q99.8 171.3 58.9 172.1M104.6 141.5Q76.4 125.2 55.2 90.2M104.6 114.5Q104.6 82 124.3 46.1" fill="none" stroke="#000" stroke-width="5" stroke-linecap="butt"/></mask><filter id="mshadow" x="-25%" y="-25%" width="150%" height="150%"><feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#7A1460" flood-opacity="0.4"/></filter><radialGradient id="mdepth" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#2A0E30"/><stop offset="0.4" stop-color="#4A1450"/><stop offset="1" stop-color="#9A1A74"/></radialGradient></defs>
-  <g transform="translate(2 2) scale(0.140625)"><rect width="256" height="256" rx="56" fill="url(#mtile)"/><circle cx="128" cy="128" r="95" fill="none" stroke="#fff" stroke-opacity="0.3" stroke-width="5"/><g filter="url(#mshadow)"><circle cx="128" cy="128" r="82" fill="url(#mdepth)"/><g mask="url(#mcuts)"><path d="M128 101L151.4 114.5Q179.6 130.8 200.8 165.8A82 82 0 0 0 197.1 83.9Q156.2 84.7 128 101Z" fill="url(#mb0)"/><path d="M151.4 114.5L151.4 141.5Q151.4 174 131.7 209.9A82 82 0 0 0 200.8 165.8Q179.6 130.8 151.4 114.5Z" fill="url(#mb1)"/><path d="M151.4 141.5L128 155Q99.8 171.3 58.9 172.1A82 82 0 0 0 131.7 209.9Q151.4 174 151.4 141.5Z" fill="url(#mb2)"/><path d="M128 155L104.6 141.5Q76.4 125.2 55.2 90.2A82 82 0 0 0 58.9 172.1Q99.8 171.3 128 155Z" fill="url(#mb3)"/><path d="M104.6 141.5L104.6 114.5Q104.6 82 124.3 46.1A82 82 0 0 0 55.2 90.2Q76.4 125.2 104.6 141.5Z" fill="url(#mb4)"/><path d="M104.6 114.5L128 101Q156.2 84.7 197.1 83.9A82 82 0 0 0 124.3 46.1Q104.6 82 104.6 114.5Z" fill="url(#mb5)"/></g></g><ellipse cx="119.4" cy="118.8" rx="8.1" ry="4.6" transform="rotate(-35 119.4 118.8)" fill="#fff" fill-opacity="0.85"/></g>
+  <svg x="2" y="2" width="36" height="36" viewBox="16 16 224 224">
+    <defs>
+    <linearGradient id="mk-tile" x1="0" y1="0" x2="0.55" y2="1">
+    <stop offset="0" stop-color="#DE5FBF"/>
+    <stop offset="1" stop-color="#9F1176"/>
+    </linearGradient>
+    <linearGradient id="mk-paper" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#FFFFFF"/>
+    <stop offset="1" stop-color="#FFE9F5"/>
+    </linearGradient>
+    <filter id="mk-lift" x="-25%" y="-25%" width="150%" height="160%">
+    <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#42012F" flood-opacity="0.4"/>
+    </filter>
+    </defs>
+    <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#mk-tile)"/>
+    <circle cx="128" cy="128" r="76" fill="url(#mk-paper)" filter="url(#mk-lift)"/>
+    <path d="M128,104 L148.8,116 L195,139.8 A68 68 0 0 0 178.5,82.5 Z" fill="#880164" fill-opacity="0.22"/>
+    <path d="M148.8,116 L148.8,140 L151.3,191.9 A68 68 0 0 0 192.7,149 Z" fill="#880164" fill-opacity="0.4"/>
+    <path d="M148.8,140 L128,152 L84.3,180.1 A68 68 0 0 0 142.1,194.5 Z" fill="#880164" fill-opacity="0.22"/>
+    <path d="M128,152 L107.2,140 L61,116.2 A68 68 0 0 0 77.5,173.5 Z" fill="#880164" fill-opacity="0.4"/>
+    <path d="M107.2,140 L107.2,116 L104.7,64.1 A68 68 0 0 0 63.3,107 Z" fill="#880164" fill-opacity="0.22"/>
+    <path d="M107.2,116 L128,104 L171.7,75.9 A68 68 0 0 0 113.9,61.5 Z" fill="#880164" fill-opacity="0.4"/>
+    <path d="M128,104 L148.8,116 L148.8,140 L128,152 L107.2,140 L107.2,116 Z" fill="#880164"/>
+    <circle cx="120" cy="119" r="5" fill="#FFFFFF" fill-opacity="0.72"/>
+  </svg>
   <text x="48" y="28.5" font-family="'Segoe UI','Helvetica Neue',Arial,sans-serif" font-size="22" font-weight="700" letter-spacing="-0.4" fill="#1F1E1B">Mat<tspan fill="#B81F8A">Photo</tspan></text>
 </svg>
