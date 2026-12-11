@@ -6,6 +6,14 @@ Your photos and videos in the browser – like the photo apps people know – **
 (SMB, WebDAV, SFTP, FTP). The photos stay where they are; the albums are folders you can read without MatPhoto (`2023.11.09 Hochzeit Julius`). One container plus
 PostgreSQL, part of the Mat family.
 
+## Varianten
+
+| | Repo |
+|---|---|
+| Web (Server, PWA) | **MatPhoto** (dieses Repo) |
+| Desktop (Windows, macOS) | [MatPhotoDesktop](https://github.com/Real-TTX/MatPhotoDesktop) |
+| iOS, später Android | [MatPhotoMobile](https://github.com/Real-TTX/MatPhotoMobile) (`ios/`, `android/`; gemeinsames Swift-Paket [MatKit](https://github.com/Real-TTX/MatKit)) |
+
 ## What it does
 
 | | |
