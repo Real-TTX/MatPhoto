@@ -13,7 +13,7 @@ storage (the NAS), keyed by the content hash. **Explore** makes automatic albums
 (videos, screenshots, selfies, panoramas, Live Photos, animations, RAW, no date, no place), years, cameras. **Duplicates**: the same file (SHA-256) and similar pictures
 (64-bit dHash). The **smart import** (upload or a folder of a storage) reads every file, marks duplicates and suggests albums by time, place and source folder; the
 person checks the names and MatPhoto copies or moves the files into folders. Every library has an **import folder** (`Imports`, never scanned): web uploads and the
-**backups of phones** (MatMobile, `docs/DEVICE-BACKUP.md`) lie there on the storage until the smart import sorts them into albums (moving within the storage).
+**backups of phones** (MatPhoto for iOS, `docs/DEVICE-BACKUP.md`) lie there on the storage until the smart import sorts them into albums (moving within the storage).
 Nothing is ever deleted for good: "delete" moves into `.matphoto-trash/` of the storage.
 **Videos** play in every browser: what no browser plays (the 3GP of an old phone, AVI, WMV, MTS …) is converted by ffmpeg into an MP4 kept in the cache, in the
 background after a scan or at once when somebody plays it; the viewer has a player of its own.
@@ -23,7 +23,7 @@ Part of the Mat family on **MatPlatform 2.4** (MatDesign `docs/APP-MODEL.md`): M
 faces are found and grouped into people on the server itself (YuNet + SFace of the OpenCV model zoo with ONNX Runtime, CPU only; off until an administrator switches
 it on); the names are MWG face regions in the sidecars, shared with ThixPhoto, Lightroom and digiKam (`PeopleSidecars`, `docs/APP-API.md`). Other AI features are not part of it yet. **Apps**: the desktop app **ThixPhoto** works on MatPhoto libraries through the API for apps
 (`/api/apps/v1`, device sign-in, bearer tokens; contract: ThixPhoto's `docs/MATPHOTO-API.md`, notes in `docs/APP-API.md`), and so does the iOS app
-**MatMobile** with its additions (the heart, the people, the smart import of a storage folder, Explore, the backup of the phone: `docs/APP-API.md` "MatMobile"). **Marks** (stars, pick/reject,
+**MatPhoto for iOS** (repository MatPhotoMobile) with its additions (the heart, the people, the smart import of a storage folder, Explore, the backup of the phone: `docs/APP-API.md` "MatPhoto for iOS"). **Marks** (stars, pick/reject,
 colour, keywords, title, caption) and a non-destructive **development** live in the XMP sidecar beside each file and are shown, set and filtered in the web too.
 
 Stack: ASP.NET Core on **.NET 10**, C#, **Razor Pages**, EF Core + **PostgreSQL**, the **MatUi** toolkit of MatDesign (`wwwroot/matui`, release **0.13.0**,
@@ -92,7 +92,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   erases nothing), the key of a broken sidecar's development follows the engine, the start makes every key again once per `DevelopSettings.KeyRevision` (also
   in the trash; a restore too), a new key comes through the change feed with another version, `pictureVersion` changes with the pictures and never with the
   marks, a developed picture that cannot be made now is answered undeveloped with `X-MatPhoto-Picture: undeveloped` and `no-store` (API and link), a RAW with
-  only Lightroom's colour noise reduction 25 is not developed. MatMobile's additions, read with its shapes: the heart (`favorite` in every Media, set and taken
+  only Lightroom's colour noise reduction 25 is not developed. The iOS app's additions, read with its shapes: the heart (`favorite` in every Media, set and taken
   away – a Viewer too –, the `version` unchanged, in the change feed of the account and of the others with their own heart, the web's heart too, back from the
   trash with it, 400 on `favorite`, 404), the people (the list – named first, the hidden ones only with `?hidden=true`, `[]` while the recognition is off, only
   on the photos the account sees –, one, its photos newest first with their libraries, the picture of a face and its 404 for a photo the account may not see,
@@ -218,7 +218,7 @@ src/MatPhoto
                              `Storage.RejectedTrashDays`, the index of the rejected photos per library, the trigger also counts `RejectedAt`; InboxRules:
                              `Storage.InboxRules`, `ImportSession.InboxRules/RejectedCount/DiscardedCount`, `ImportGroup.Fate`, `ImportItem.Fate/RuleIndex/RuleDismissed`; DeviceSelectionText: `Device.Selection` a text without a length; ImageModel: `Storage.ImageModel`, `Media.ImageEmbedding` real[] + `EmbeddingState`, `ImportItem.ImageEmbedding`; ImageModelSiglip2: `Media.EmbeddingModel`, CLIP's embeddings emptied)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
-                             the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore/Backup: MatMobile's people, smart import,
+                             the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore/Backup: the iOS app's people, smart import,
                              Explore and the backup of a device – `backup/*` with the header X-Mat-Device, `import/waiting` – over PeopleService, ImportService,
                              LibraryService, BackupService and ImportFolders), AppAccess (device sign-in, tokens, the connections of Settings → Geräte,
                              AppTokenHandler: the bearer scheme, only for /api/apps/v1)

@@ -1,9 +1,9 @@
 # The API for apps (ThixPhoto)
 
 MatPhoto serves the API that the desktop app **ThixPhoto** codes against: `<MatPhoto>/api/apps/v1/`. The contract is ThixPhoto's
-`docs/MATPHOTO-API.md` (repository Real-TTX/ThixPhoto); this note says how MatPhoto implements it and what it adds to the web. The iOS app **MatMobile**
-(MatPhoto) uses the same API and the additions of the section [MatMobile](#matmobile-favourites-people-the-import-explore-decided-2026-12-07): the heart, the
-people, the smart import and Explore – and the backup of the phone ([below](#matmobile-the-backup-of-a-device-built-2026-12-07), `docs/DEVICE-BACKUP.md`).
+`docs/MATPHOTO-API.md` (repository Real-TTX/ThixPhoto); this note says how MatPhoto implements it and what it adds to the web. The iOS app **MatPhoto for iOS**
+(repository MatPhotoMobile; until 11.12.2026 a part of the repository MatMobile) uses the same API and the additions of the section [MatPhoto for iOS](#matphoto-for-ios-favourites-people-the-import-explore-decided-2026-12-07): the heart, the
+people, the smart import and Explore – and the backup of the phone ([below](#matphoto-for-ios-the-backup-of-a-device-built-2026-12-07), `docs/DEVICE-BACKUP.md`).
 
 ## Signing in a device
 
@@ -90,7 +90,7 @@ in both, and Lightroom and digiKam read them too. The features of the faces and 
 - **The API** carries the regions in `marks.faces` (x, y from the top left, width, height, name, notNames), read only: `PUT …/marks` and the web's marks keep
   the faces the sidecar has (`MarkService.WriteAsync` writes faces only for `PeopleSidecars`); a change of them raises the revision (the trigger counts
   `FaceRegions`) and the `version`. ThixPhoto uses **no people endpoints**: it shows the names of a MatPhoto library (page Personen, the person filter)
-  and leaves naming to MatPhoto – a second recognition on the client and a second way to name would only give two truths. MatMobile names through the
+  and leaves naming to MatPhoto – a second recognition on the client and a second way to name would only give two truths. MatPhoto for iOS names through the
   people endpoints of the server (below), which are MatPhoto's own naming, as the web's.
 
 ## The development is rendered by the server
@@ -256,9 +256,9 @@ nothing that was cut or silenced: its preview is the edited cover picture whatev
 as "… (bearbeitet).mp4" once it is made, else leaves the video out; without ffmpeg it does not play). With the length of a video unknown (a WebM without one)
 an end set counts as a trim.
 
-## MatMobile: favourites, people, the import, Explore (decided 2026-12-07)
+## MatPhoto for iOS: favourites, people, the import, Explore (decided 2026-12-07)
 
-The iOS app MatMobile (MatPhoto) shows and sets the hearts, shows and names the people the server found, runs the smart import of a folder of a storage and
+MatPhoto for iOS (repository MatPhotoMobile) shows and sets the hearts, shows and names the people the server found, runs the smart import of a folder of a storage and
 shows Explore. Every rule is the web's: the endpoints call the business layer of the pages (`LibraryService`, `PeopleService`, `ImportService`), so an
 account may do through the app exactly what it may do in the web. Ids are strings, dates ISO 8601 (`takenDate`, `startDate`, `endDate` local without a zone
 as in a Media; `createDate`, `finishedDate` UTC with the zone), errors `{ message, field }` in German. Tests: `AppApiTests` (the last four).
@@ -377,7 +377,7 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   `person:<id>`. **400** `{ field: "scope" }` for a scope that cannot be read (`year:abc`) or is none of these (`album:…`, `list:…`, `search:…`, `all`, none);
   **404** for `person:<id>` of a person the account sees no photo of. A place or camera nobody has answers `[]`.
 
-## MatMobile: the backup of a device (built 2026-12-07)
+## MatPhoto for iOS: the backup of a device (built 2026-12-07)
 
 The concept is `docs/DEVICE-BACKUP.md`. Every library that is not read-only has an **import folder** (`Storage.ImportPath`, `Imports` by default; Administration
 → Storages → a library → tab Import): MatPhoto never scans it (nothing of it in the timeline, Explore, the search, the duplicates; no album, move, upload or
