@@ -1,8 +1,8 @@
 # Imports on the storage and device backup – concept
 
 > Status: **built in MatPhoto** (7.12.2026; approved as written, second version): the import folder per library, devices and backup items (migration
-> `DeviceBackup`), the API `backup/*` and `import/waiting` (`docs/APP-API.md`, "MatMobile: the backup of a device"), the automatic sorting, Konto → Geräte,
-> Administration → Geräte, the tab Import of a library, Import → Wartet auf dich. MatMobile and the test stack are next.
+> `DeviceBackup`), the API `backup/*` and `import/waiting` (`docs/APP-API.md`, "MatPhoto for iOS: the backup of a device"), the automatic sorting, Konto → Geräte,
+> Administration → Geräte, the tab Import of a library, Import → Wartet auf dich. MatPhoto for iOS and the test stack are next.
 >
 > Decided while building: the entity of the import folders is `ImportFolder` (`ImportSource` is the kind of an import). The migration switches `Imports` on for
 > every library that is not read-only – not where albums lie in a folder `Imports` already or the default folder of the imports of the installation is
@@ -106,7 +106,7 @@
 
 Errors are `{ message, field }` as everywhere.
 
-## The iOS app (MatMobile)
+## The iOS app (MatPhoto for iOS)
 
 - **What is backed up**: all photos or *chosen albums* of the iPhone (the albums of Photos with their numbers), videos, screenshots, from a date, Wi-Fi only
   – for every target.
@@ -122,7 +122,7 @@ Errors are `{ message, field }` as everywhere.
 1. MatPhoto: the import folder per library (setting, never scanned, the folders it manages), web uploads into it, the page Import with *Wartet auf dich*,
    the in-place grouping of folders below *Imports* by time and place; then devices and backup items (entities, migration), the API `backup/*`, automatic
    sorting in the background worker, Konto → Geräte, Administration → Geräte; database and contract tests.
-2. MatMobile: device id, the choice of albums, the MatPhoto target onto `backup/*`, *Wartet / Einsortieren*, the NAS layout; tests.
+2. MatPhoto for iOS: device id, the choice of albums, the MatPhoto target onto `backup/*`, *Wartet / Einsortieren*, the NAS layout; tests.
 3. Test stack, then live on photo.schmoldt.it.
 
 ## Decided by default (say if not)

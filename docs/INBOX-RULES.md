@@ -1,10 +1,10 @@
 # Throwaway photos and the rules of the inbox – concept
 
 > Status: **approved as written** (9.12.2026): "Abgelehnt" is the mark of a throwaway photo, the timer is off by default. Concerns MatPhoto, ThixPhoto and
-> MatMobile together. **Step 1 built in MatPhoto** (9.12.2026: `thixphoto:RejectedAt`, the views, *Abgelehnt*, the timer, the API – `docs/APP-API.md`
+> MatPhoto for iOS together. **Step 1 built in MatPhoto** (9.12.2026: `thixphoto:RejectedAt`, the views, *Abgelehnt*, the timer, the API – `docs/APP-API.md`
 > "Rejected photos"); ThixPhoto and the iOS app follow. **Step 3 built** (10.12.2026, on `feature/inbox-rules` of MatPhoto and ThixPhoto and a branch of
-> MatMobile): the fates *Ablehnen* / *Verwerfen* in the review, *Aufräumen?*, the rules without AI – the shared format is [below](#step-3--what-the-three-apps-share).
-> **Step 2 built** (10.12.2026: MatMobile – albums of Photos never backed up, single photos never backed up, the hidden ones said; MatPhoto keeps them in
+> MatPhoto for iOS): the fates *Ablehnen* / *Verwerfen* in the review, *Aufräumen?*, the rules without AI – the shared format is [below](#step-3--what-the-three-apps-share).
+> **Step 2 built** (10.12.2026: MatPhoto for iOS – albums of Photos never backed up, single photos never backed up, the hidden ones said; MatPhoto keeps them in
 > the device's `selection.notBackedUp` and Settings → Geräte names them). **Step 4 built** (10.12.2026): the image model chosen by a test – section
 > [Step 4](#step-4--the-image-model) –, "ähnlich wie abgelehnte Fotos" and "Inhalt" in MatPhoto (server), ThixPhoto and the rules of the iOS app.
 
@@ -24,7 +24,7 @@ by hand.
   the app API (`marks.flag`), in the filters of the grid (`flag=reject`).
 - **MatPhoto's inbox**: every library's folder *Imports*, never scanned; the review of the smart import (groups by time and place, duplicates folded,
   a group switched off); **discard** (into `.matphoto-trash`, marked, the device never uploads it again); the automatic sorting per device.
-- **MatMobile's backup** chooses all photos or albums, videos yes/no, screenshots yes/no, from a date. It fetches without `includeHiddenAssets`: **photos
+- **The backup of the iOS app** chooses all photos or albums, videos yes/no, screenshots yes/no, from a date. It fetches without `includeHiddenAssets`: **photos
   hidden on the iPhone ("Ausgeblendet") are not backed up** today (to be confirmed on a device).
 - **ThixPhoto's import** (cards, folders) has the same review; its index has text embeddings of the AI descriptions (search by meaning).
 
