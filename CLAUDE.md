@@ -179,7 +179,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   ThixPhoto's shared set (`tests/ThixPhoto.Tests/Fixtures/Video`, the same files and `SHA256SUMS`, its `make.sh`). Locally the LGPL build of BtbN (no libx264) converts with
   libopenh264; its folder on the PATH runs the real-ffmpeg tests.
 - **Run / test the app: always rebuild the container** (`./scripts/redeploy.ps1`, `-Clean` for empty volumes). CSS, JS and cshtml are baked into the image.
-- **Sample photos:** `dotnet run --project tools/SampleData -- sample-data` (48 files with EXIF dates, GPS, cameras, screenshots, a duplicate, a panorama, an inbox).
+- **Sample photos:** `dotnet run --project tools/SampleData -- sample-data` (40 files with EXIF dates 2024–2026, GPS, cameras, screenshots, a duplicate, a panorama, an inbox); with `--stock <folder>` the pictures are real photos of picsum.photos (Unsplash License, cached in that folder as `picsum-<id>.jpg`, downloaded when missing) – the README's screenshots are made so, without it they are drawn.
   The local compose mounts `./sample-data` as `/storage/sample` (Administration → Storages → New → Local folder `/storage/sample`). `sample-data/` is not committed.
 - **Test account (always):** `admin@example.com` / `Start12345` – the first account of a fresh stack (it becomes the administrator).
 - **Real tests are end to end in a browser** (Playwright with the installed Edge, `channel: 'msedge'`): scan, grid, viewer (keys, swipe), favourites, lists, import

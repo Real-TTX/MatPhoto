@@ -74,7 +74,7 @@ in bit by bit) is a storage with *Scan* off: **Import → From a storage** reads
 
 ```bash
 dotnet build MatPhoto.slnx                                  # 0 warnings
-dotnet run --project tools/SampleData -- sample-data        # 48 sample photos with EXIF, GPS, screenshots, duplicates, an inbox
+dotnet run --project tools/SampleData -- sample-data        # 40 sample photos with EXIF, GPS, screenshots, duplicates, an inbox (--stock <folder>: real photos of picsum.photos, Unsplash License)
 ./scripts/redeploy.ps1                                      # rebuilds and starts the local stack (-Clean: empty volumes)
 node scripts/models.js                                     # the models of the face recognition (the image brings them itself)
 MATPHOTO_TEST_DB="Host=localhost;Port=4832;Username=matphoto;Password=matphoto;Database=postgres" dotnet test   # with ffmpeg on the PATH: the conversions too
