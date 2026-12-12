@@ -182,7 +182,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
 - **Sample photos:** `dotnet run --project tools/SampleData -- sample-data` (40 files with EXIF dates 2024–2026, GPS, cameras, screenshots, a duplicate, a panorama, an inbox); with `--stock <folder>` the pictures are real photos of picsum.photos (Unsplash License, cached in that folder as `picsum-<id>.jpg`, downloaded when missing) – the README's screenshots are made so, without it they are drawn.
   The local compose mounts `./sample-data` as `/storage/sample` (Administration → Storages → New → Local folder `/storage/sample`). `sample-data/` is not committed.
 - **Test account (always):** `admin@example.com` / `Start12345` – the first account of a fresh stack (it becomes the administrator).
-- **Real tests are end to end in a browser** (Playwright with the installed Edge, `channel: 'msedge'`): scan, grid, viewer (keys, swipe), favourites, lists, import
+- **Real tests are end to end in a browser** (Playwright's own headless shell via `__launchTarget()`): scan, grid, viewer (keys, swipe), favourites, lists, import
   (upload and storage folder), duplicates, a phone (390 px), dark mode.
 - **Migrations:** `dotnet ef migrations add <Name> -p src/MatPhoto -o Data/Migrations` (local tool in `dotnet-tools.json`; a design-time factory exists). Applied at start-up.
 - **Updating MatUi:** take the release of MatDesign (`origin/main`): the CSS is the parts of `src/MatUi/wwwroot/css` joined in the order of the first line of `matui.css`;
