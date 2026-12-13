@@ -36,7 +36,7 @@
                                 <span class="md-thumb">@Ui.Icon("smartphone")</span>
                                 <span>
                                     <strong>@d.Name</strong>
-                                    <small class="md-muted">@(d.App == "matmobile" ? "MatMobile" : d.App)@(selection.Length > 0 ? " · " + selection : "")</small>
+                                    <small class="md-muted">@(d.App == "matmobile" ? L["Devices.App.Ios"].Value : d.App)@(selection.Length > 0 ? " · " + selection : "")</small>
                                     <small class="md-muted md-block-line">
                                         @if (connection is null)
                                         {
