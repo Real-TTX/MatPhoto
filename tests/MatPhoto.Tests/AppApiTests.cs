@@ -134,11 +134,11 @@ public sealed class AppApiTests : IAsyncLifetime
         /// <summary>SHA-256 of the file as MatPhoto's indexer makes it (64 lowercase hex; empty when unknown, an older MatPhoto sends none).</summary>
         public string ContentHash { get; init; } = "";
 
-        /// <summary>The heart of the account (MatMobile's PhotoAPI.swift: <c>favorite: Bool?</c>; ThixPhoto reads none, an older MatPhoto sends none).</summary>
+        /// <summary>The heart of the account (MatPhotoMobile's ios/Shared/PhotoAPI.swift: <c>favorite: Bool?</c>; ThixPhoto reads none, an older MatPhoto sends none).</summary>
         public bool? Favorite { get; init; }
     }
 
-    // ---- the shapes of MatMobile (Apps/MatPhoto/Shared/PhotoAPI.swift): people, the import, Explore ---------------------------------------------
+    // ---- the shapes of MatPhoto for iOS (MatPhotoMobile ios/Shared/PhotoAPI.swift): people, the import, Explore ---------------------------------------------
 
     private sealed record PersonDto(string Id, string? Name, int PhotoCount, string? CoverFaceId, bool Hidden);
 
@@ -188,7 +188,7 @@ public sealed class AppApiTests : IAsyncLifetime
     private sealed record ImportRowDto(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate,
         bool Automatic = false);
 
-    // ---- the shapes of MatMobile's backup (docs/DEVICE-BACKUP.md) ----------------------------------------------------------------------------
+    // ---- the shapes of the backup of MatPhoto for iOS (docs/DEVICE-BACKUP.md) ----------------------------------------------------------------------------
 
     private sealed record BackupCountsDto(int BackedUp, int Waiting, int Imported);
 
@@ -2115,7 +2115,7 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Empty(none!);
     }
 
-    // ---- MatMobile: favourites, people, the import, Explore -------------------------------------------------------------------------------
+    // ---- MatPhoto for iOS: favourites, people, the import, Explore -------------------------------------------------------------------------------
 
     /// <summary>A second library only Anna sees, with one photo of 2026 (scanned).</summary>
     private async Task<(Storage Storage, long Photo)> PrivateLibraryAsync()
@@ -2602,7 +2602,7 @@ public sealed class AppApiTests : IAsyncLifetime
 
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
 
-    /// <summary>One file of a backup as MatMobile sends it (multipart: asset, resource, takenDate, modified, file).</summary>
+    /// <summary>One file of a backup as MatPhoto for iOS sends it (multipart: asset, resource, takenDate, modified, file).</summary>
     private static MultipartFormDataContent BackupFile(string asset, string resource, byte[] bytes, string fileName, string? taken = null, string? modified = null)
     {
         var content = new MultipartFormDataContent { { new StringContent(asset), "asset" }, { new StringContent(resource), "resource" } };

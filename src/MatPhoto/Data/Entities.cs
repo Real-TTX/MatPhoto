@@ -1160,7 +1160,7 @@ public sealed class Device : Entity
     /// <summary>The name it gave itself (<c>iPhone</c>).</summary>
     public string Name { get; set; } = string.Empty;
 
-    /// <summary>The app (<c>matmobile</c>).</summary>
+    /// <summary>The app (<c>matmobile</c> = MatPhoto for iOS, repository MatPhotoMobile; the wire value stays).</summary>
     public string App { get; set; } = string.Empty;
 
     /// <summary>The library it backs up into (its import folder); null = none chosen yet.</summary>
