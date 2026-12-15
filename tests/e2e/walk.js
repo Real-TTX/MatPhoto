@@ -1,14 +1,27 @@
 // End-to-end walk through MatPhoto with Playwright's headless shell (playwright-core): register, storage, scan, grid, viewer, favourite, list, albums, explore, search,
-// duplicates, the import of the inbox (moved into suggested albums), a phone in dark mode. Run against a fresh local stack with fresh sample photos:
+// duplicates, the import of a folder waiting in the import folder (its review: an album skipped, a photo moved, a new album of a selection, a merge, the viewer,
+// the warning before leaving; the run and what still waits), a phone in dark mode. Run against a fresh local stack with fresh sample photos:
 //   npm i playwright-core; node tests/e2e/walk.js [folder for the screenshots]
+// MATPHOTO_URL (default http://localhost:4830), MATPHOTO_STORAGE (the sample folder as the server sees it, default /storage/sample) and MATPHOTO_SAMPLE (the same
+// folder on this disk, default ./sample-data): its Inbox is moved into the import folder (Imports/Kamera) before the first scan – it waits there for the import.
 const { chromium } = require('playwright-core');
 const fs = require('fs');
 const path = require('path');
-const BASE = 'http://localhost:4830';
+const BASE = process.env.MATPHOTO_URL || 'http://localhost:4830';
+const STORAGE = process.env.MATPHOTO_STORAGE || '/storage/sample';
+const SAMPLE = process.env.MATPHOTO_SAMPLE || path.join(__dirname, '..', '..', 'sample-data');
 const OUT = process.argv[2] || path.join(__dirname, 'shots');
 fs.mkdirSync(OUT, { recursive: true });
 const errors = [];
 const log = (...a) => console.log(...a);
+const check = (ok, what) => { if (!ok) errors.push('check failed: ' + what); log(ok ? 'ok' : 'FAILED', what); };
+
+// the inbox of the samples waits in the import folder of the library (never scanned): Wartet auf dich → Einsortieren
+const inbox = path.join(SAMPLE, 'Inbox'), waiting = path.join(SAMPLE, 'Imports', 'Kamera');
+if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
+  fs.mkdirSync(path.dirname(waiting), { recursive: true });
+  fs.renameSync(inbox, waiting);
+}
 
 (async () => {
   const browser = await chromium.launch({ ...__launchTarget('msedge'), headless: true });
@@ -42,7 +55,7 @@ const log = (...a) => console.log(...a);
     await page.goto(BASE + '/Admin/Storages/Edit');
     await page.fill('input[name="Name"]', 'Beispiel-NAS');
     await page.locator('input[name="Kind"][value="Local"]').check({ force: true });
-    await page.fill('input#RootPath', '/storage/sample');
+    await page.fill('input#RootPath', STORAGE);
     await shot('02-storage-edit');
     await Promise.all([page.waitForNavigation(), page.locator('.md-btn-row button[type="submit"]').first().click()]);
     log('after create', page.url());
@@ -110,27 +123,137 @@ const log = (...a) => console.log(...a);
   await page.waitForTimeout(800);
   await shot('08-album');
 
-  // the import of the inbox (a folder of the storage)
+  // the import: the folder waiting in the import folder, sorted into albums through its review
   await page.goto(BASE + '/Import');
-  await page.fill('input[name="SourcePath"]', 'Inbox');
-  await page.locator('input#MoveFiles').check({ force: true });
   await page.waitForTimeout(800);
   await shot('15-import');
-  await Promise.all([page.waitForNavigation(), page.locator('form[data-import-storage] button[type="submit"]').click()]);
+  const kamera = page.locator('section[aria-labelledby="import-waiting"] tr', { hasText: 'Kamera' });
+  check(await kamera.count() === 1, 'Wartet auf dich lists the folder Kamera');
+  await Promise.all([page.waitForNavigation(), kamera.locator('button[type="submit"]').click()]);
   for (let i = 0; i < 60 && !(await page.locator('.md-group').count()); i++) {
     await page.waitForTimeout(2000);
     if (!(await page.locator('[data-import-status]').count())) await page.reload();
   }
-  await page.waitForTimeout(500);
-  await shot('16-import-review');
-  const groups = await page.locator('.md-group').count();
-  if (groups) {
-    await Promise.all([page.waitForNavigation(), page.locator('.md-btn-row button[type="submit"]').first().click()]);
-    for (let i = 0; i < 60 && !(await page.locator('.mat-alert--success').count()); i++) { await page.waitForTimeout(2000); if (!(await page.locator('[data-import-status]').count())) await page.reload(); }
-    await shot('16b-import-done');
-    log('import', await page.locator('.mat-alert').first().textContent());
+  const reviewUrl = page.url().split('#')[0];
+  const groupsOf = () => page.locator('.md-group').evaluateAll(s => s.map(g => ({
+    id: g.dataset.group, title: g.querySelector('[data-group-title]').textContent.trim(), files: g.querySelectorAll('[data-kind="group"]').length, action: g.dataset.action })));
+  // a select of the toolkit (a picker): open it, choose
+  const pick = async (id, value) => {
+    const wrap = page.locator(`#${id}`).locator('xpath=ancestor::div[contains(concat(" ", @class, " "), " mat-picker ")][1]');
+    await wrap.locator('.mat-picker__trigger').click();
+    await wrap.locator(`.mat-picker__option[data-value="${value}"]`).click();
+  };
+  const submitted = async click => { await Promise.all([page.waitForNavigation(), click()]); await page.waitForSelector('.md-group'); };
+  let groups = await groupsOf();
+  log('suggested', groups);
+  const [munich, berlin] = groups.filter(g => g.files >= 6);
+  const screenshots = groups.find(g => g.files < 6);
+  check(groups.length >= 3 && munich && berlin && screenshots, 'the analysis suggests the day in Munich, the zoo in Berlin and the screenshots');
+  check(await page.locator('.md-strip__item:not([data-kind="duplicate"])').first().getAttribute('data-sub').then(s => !/Imports\//.test(s || '')), 'a tile names no internal path');
+
+  // skip the album of Berlin (it waits again after the run)
+  await pick(`group-fate-${berlin.id}`, 'skip');
+  check(await page.locator(`#group-${berlin.id}`).getAttribute('data-action') === 'skip', 'Überspringen marks the album');
+
+  // the viewer: X rejects the photo shown, the button says so; it steps only through the files of the albums
+  await page.locator(`#group-${munich.id} .md-strip__open`).first().click();
+  await page.waitForSelector('.md-viewer:not([hidden]) .md-viewer__img');
+  await page.keyboard.press('x');
+  check(await page.locator('.md-viewer__fate[data-fate="reject"][aria-pressed="true"]').count() === 1, 'X rejects in the viewer');
+  const viewerCount = await page.locator('.md-viewer__title small').textContent();
+  check(viewerCount.includes(`von ${groups.reduce((n, g) => n + g.files, 0)}`), 'the viewer counts the files of the albums: ' + viewerCount);
+  await page.waitForTimeout(600);
+  await shot('web-review-viewer');
+  await page.keyboard.press('Escape');
+
+  // one photo into the album of the screenshots: the selection and its bar; the form (the skip, the reject) is saved first
+  const boxes = sel => page.locator(`#group-${sel} [data-select]`);
+  await boxes(munich.id).nth(1).check();
+  await page.waitForSelector('[data-review-selbar]:not([hidden])');
+  await page.waitForTimeout(300);
+  await shot('web-review-selection');
+  await page.locator('[data-menu-toggle="review-move-menu"]').click();
+  await submitted(() => page.locator(`#review-move-menu [data-move-to="${screenshots.id}"]`).click());
+  groups = await groupsOf();
+  check(groups.find(g => g.id === screenshots.id)?.files === screenshots.files + 1, 'the photo moved into the other album');
+  check(groups.find(g => g.id === berlin.id)?.action === 'skip', 'the skip was saved before the move');
+  check(await page.locator(`#group-${munich.id} [data-fate="reject"]`).count() === 1, 'the reject was saved before the move');
+
+  // a new album of three photos (a box, then Shift on the third), then merged back into the album of Munich
+  await boxes(munich.id).nth(0).check();
+  await boxes(munich.id).nth(2).click({ modifiers: ['Shift'] });
+  check(await page.locator('[data-sel-count]').textContent() === '3 ausgewählt', 'Shift selects a range');
+  await page.locator('[data-menu-toggle="review-move-menu"]').click();
+  await submitted(() => page.locator('#review-move-menu [data-move-to="new"]').click());
+  const before = groups;
+  groups = await groupsOf();
+  const added = groups.find(g => !before.some(b => b.id === g.id));
+  check(added && added.files === 3 && groups.length === before.length + 1, 'Neues Album aus Auswahl makes an album of the three');
+  check(page.url().endsWith(`#group-${added?.id}`), 'the page shows the new album');
+  await page.locator(`[data-menu-toggle="group-menu-${added.id}"]`).click();
+  await submitted(() => page.locator(`#group-menu-${added.id} button[value="${added.id}:${munich.id}"]`).click());
+  groups = await groupsOf();
+  check(groups.length === before.length && groups.find(g => g.id === munich.id)?.files === munich.files - 1, 'Zusammenführen mit merges the album back');
+
+  // the page Import goes on with the open review (the folder's files are all in it)
+  await page.goto(BASE + '/Import');
+  const goOn = page.locator('section[aria-labelledby="import-waiting"] tr', { hasText: 'Kamera' }).locator('a[href^="/Import/Review/"]');
+  check(await goOn.count() === 1, 'Wartet auf dich offers Weiter prüfen for the open review');
+  await Promise.all([page.waitForNavigation(), goOn.click()]);
+  check(page.url().startsWith(reviewUrl), 'Weiter prüfen opens the review');
+
+  // the review in light and dark, wide and on a phone (the page scrolls inside the layout: the window is made as tall as the page for the whole of it)
+  const whole = async (p, name) => {
+    const size = p.viewportSize();
+    const height = await p.evaluate(() => Math.max(...[...document.querySelectorAll('body, body *')].map(e => e.scrollHeight)));
+    await p.setViewportSize({ width: size.width, height: Math.min(height, 6000) });
+    await p.waitForTimeout(400);
+    await p.screenshot({ path: path.join(OUT, name + '.png') });
+    await p.setViewportSize(size);
+    log('shot', name);
+  };
+  await page.goto(reviewUrl);
+  await page.waitForTimeout(800);
+  await page.evaluate(() => document.querySelectorAll('details').forEach(d => { d.open = true; }));
+  await whole(page, 'web-review-desktop-light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await whole(page, 'web-review-desktop-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  for (const scheme of ['light', 'dark']) {
+    const small = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'de-DE', colorScheme: scheme, storageState: await context.storageState() });
+    const p3 = await small.newPage();
+    p3.on('pageerror', e => errors.push('phone pageerror ' + e.message));
+    await p3.goto(reviewUrl);
+    await p3.waitForTimeout(1200);
+    await whole(p3, `web-review-phone-${scheme}`);
+    if (scheme === 'light') {
+      await p3.locator('.md-group [data-select]').nth(1).tap();
+      await p3.waitForTimeout(400);
+      await p3.screenshot({ path: path.join(OUT, 'web-review-phone-selection.png') });
+    }
+    await small.close();
   }
-  log('suggested groups', groups, await page.locator('.md-group input[id^="group-name-"]').evaluateAll(n => n.map(x => x.value)));
+
+  // a change asks before leaving; sending the form does not
+  await page.fill(`#group-name-${munich.id}`, '2026.05.03 Ausflug München');
+  check((await page.locator(`#group-title-${munich.id}`).textContent()).trim() === '2026.05.03 Ausflug München', 'the heading follows the name');
+  let asked = false;
+  page.once('dialog', d => { asked = d.type() === 'beforeunload'; d.dismiss(); });
+  await page.locator('.mat-crumbs a, nav[aria-label] a[href="/Import/History"]').first().click().catch(() => {});
+  await page.waitForTimeout(800);
+  check(asked && page.url().startsWith(reviewUrl), 'leaving with a change asks first');
+
+  // the run: the skipped album waits again
+  await Promise.all([page.waitForNavigation(), page.locator('.md-btn-row button[type="submit"]').first().click()]);
+  for (let i = 0; i < 60 && !(await page.locator('.mat-alert--success').count()); i++) { await page.waitForTimeout(2000); if (!(await page.locator('[data-import-status]').count())) await page.reload(); }
+  const result = (await page.locator('.mat-alert--success .md-done').textContent()).replace(/\s+/g, ' ').trim();
+  log('import', result);
+  check(result.includes(`${berlin.files} warten weiter`), 'the result counts the files still waiting');
+  await shot('web-review-done');
+  await page.goto(BASE + '/Import');
+  check(await page.locator('section[aria-labelledby="import-waiting"] tr', { hasText: 'Kamera' }).locator('td.mat-num').textContent().then(s => s.trim().startsWith(String(berlin.files))),
+    'the skipped files wait again under Wartet auf dich');
+  await shot('15b-import-waiting');
 
   // the phone and dark mode
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, locale: 'de-DE', colorScheme: 'dark', storageState: await context.storageState() });
