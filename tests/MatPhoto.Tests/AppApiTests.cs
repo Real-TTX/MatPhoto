@@ -3123,7 +3123,7 @@ public sealed class AppApiTests : IAsyncLifetime
                 never.GetProperty("later").GetInt32()));
         }
 
-        Assert.Equal("Alle Fotos · nur WLAN · nie aus „Nicht sichern“ · 3000 Fotos nie · ausgeblendete nie", DevicesText(stored));
+        Assert.Equal("Alle Fotos · nur WLAN · ohne „Nicht sichern“ · 3000 Fotos ausgeschlossen · ohne ausgeblendete", DevicesText(stored));
 
         // refused on its field, nothing changed: a photo that is no text, a count that is no number, too many photos
         Assert.Equal("selection.notBackedUp", (await ErrorAsync(await api.PatchAsync("backup/device", JsonBody("""{"selection":{"notBackedUp":{"photos":[7]}}}""")),
@@ -3475,31 +3475,37 @@ public sealed class AppApiTests : IAsyncLifetime
         var waiting = Assert.Single(await ReadAsync<List<WaitingFolderDto>>(await api.GetAsync("import/waiting")));
         Assert.Equal((1, 0, (string?)null), (waiting.Count, waiting.Held, waiting.Review));
 
-        // "Aufräumen?" (the default rule suggests screenshots): one kept in the viewer, then "Alle verwerfen" – the kept one stays kept
+        // "Aufräumen?" (the default rule suggests screenshots): one kept and one skipped in the viewer, then "Alle verwerfen" – they stay as the person said
         await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-s1", "photo",
             Jpeg("#ffffff-#e0e0e0", new DateTime(2026, 12, 1, 9, 0, 0)), "Screenshot_20261201-090000.jpg", "2026-12-01T08:00:00Z")));
         await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-s2", "photo",
             Jpeg("#f0f0ff-#d0d0d0", new DateTime(2026, 12, 1, 9, 5, 0)), "Screenshot_20261201-090500.jpg", "2026-12-01T08:05:00Z")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-s3", "photo",
+            Jpeg("#fff0f0-#d0c0c0", new DateTime(2026, 12, 1, 9, 10, 0)), "Screenshot_20261201-091000.jpg", "2026-12-01T08:10:00Z")));
         var second = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
         await worker.RunAsync(await SessionIdAsync(second), CancellationToken.None);
         var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{second}"));
         var files = review.Groups.SelectMany(g => g.Items).ToDictionary(i => i.FileName, i => long.Parse(i.Id, System.Globalization.CultureInfo.InvariantCulture));
-        Assert.Equal(2, review.Cleanup!.Count);
+        Assert.Equal(3, review.Cleanup!.Count);
         var kept = files["Screenshot_20261201-090000.jpg"];
         var other = files["Screenshot_20261201-090500.jpg"];
+        var skipped = files["Screenshot_20261201-091000.jpg"];
         var (found, errors) = await WithDbAsync(async db =>
         {
             var view = (await ImportService.GetAsync(db, _anna.Id, Guid.Parse(second)))!;
             return await ImportService.DecideAsync(db, _anna.Id, Guid.Parse(second), new ImportDecision(_storage.Id, string.Empty,
                 view.Groups.Select(g => new ImportGroupDecision(g.Id, g.Name, g.Include, g.ExistingAlbumId, g.Fate)).ToList(),
-                [new ImportItemDecision(kept, null, Dismissed: true)], ImportCleanup.Discard), start: false);
+                [new ImportItemDecision(kept, null, Dismissed: true), new ImportItemDecision(skipped, ImportFate.Skip), new ImportItemDecision(other, null)], ImportCleanup.Discard),
+                start: false);
         });
         Assert.True(found);
         Assert.Empty(errors);
         var after = (await ReadAsync<ImportDto>(await api.GetAsync($"import/{second}"))).Groups.SelectMany(g => g.Items).ToDictionary(i => i.FileName);
         Assert.Equal((null, true), (after["Screenshot_20261201-090000.jpg"].Fate, after["Screenshot_20261201-090000.jpg"].Rule!.Dismissed));
         Assert.Equal(("discard", false), (after["Screenshot_20261201-090500.jpg"].Fate, after["Screenshot_20261201-090500.jpg"].Rule!.Dismissed));
-        Assert.Equal(other.ToString(System.Globalization.CultureInfo.InvariantCulture), Assert.Single((await ReadAsync<ImportDto>(await api.GetAsync($"import/{second}"))).Cleanup!));
+        Assert.Equal(("skip", false), (after["Screenshot_20261201-091000.jpg"].Fate, after["Screenshot_20261201-091000.jpg"].Rule!.Dismissed));
+        Assert.Equal(new[] { other, skipped }.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)).Order(),
+            (await ReadAsync<ImportDto>(await api.GetAsync($"import/{second}"))).Cleanup!.Order());
     }
 
     [DbFact]

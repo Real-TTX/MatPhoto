@@ -39,6 +39,10 @@ public enum ImportCleanup
 public sealed record ImportRow(Guid Token, ImportSource Source, string? SourceName, ImportState State, int TotalCount, int ImportedCount, int SkippedCount, int FailedCount, DateTime CreateDate,
     DateTime? FinishedDate, bool Automatic = false, string? SourcePath = null);
 
+/// <summary>An import the person is not done with (analysing or in review): where its files come from and which library they go into.</summary>
+public sealed record OpenImport(Guid Token, ImportState State, ImportSource Source, string? SourceName, string? SourcePath, string? TargetName, int TotalCount, DateTime CreateDate,
+    bool Inbox);
+
 /// <summary>
 /// What the person decided on the review page: the target and, per group, its name, whether it is imported, into which album and its fate; per file a fate of
 /// its own (<see cref="Items"/>: only the files named change); <see cref="Cleanup"/>: a button of "Aufräumen?", applied after the files.
@@ -514,6 +518,22 @@ public static class ImportService
             r.FailedCount, r.CreateDate, r.FinishedDate, r.Automatic, r.SourcePath)).ToList();
     }
 
+    /// <summary>
+    /// The imports the person is not done with – analysing, or waiting in their review – newest first, with the names of their source and target (the page
+    /// Import lists them under Wartet auf dich).
+    /// </summary>
+    public static async Task<IReadOnlyList<OpenImport>> OpenAsync(AppDbContext db, long userId, CancellationToken ct = default)
+    {
+        var rows = await db.ImportSessions.AsNoTracking().Where(s => s.UserId == userId && (s.State == ImportState.Analyzing || s.State == ImportState.Review))
+            .OrderByDescending(s => s.CreateDate)
+            .Select(s => new { s.Token, s.State, s.Source, s.SourceStorageId, s.SourcePath, s.TargetStorageId, s.TotalCount, s.CreateDate, s.Inbox })
+            .ToListAsync(ct);
+        var ids = rows.SelectMany(r => new[] { r.SourceStorageId, r.TargetStorageId }).OfType<long>().Distinct().ToList();
+        var names = await db.Storages.IgnoreQueryFilters().Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.Name, ct);
+        return rows.Select(r => new OpenImport(r.Token, r.State, r.Source, r.SourceStorageId is { } source ? names.GetValueOrDefault(source) : null, r.SourcePath,
+            r.TargetStorageId is { } target ? names.GetValueOrDefault(target) : null, r.TotalCount, r.CreateDate, r.Inbox)).ToList();
+    }
+
     /// <summary>The most albums offered to the groups of an import (those nearest to a group first; the albums chosen always).</summary>
     public const int MaxAlbumChoices = 500;
 
@@ -631,6 +651,7 @@ public static class ImportService
         var groups = await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).ToListAsync(ct);
         var files = await db.ImportItems.Where(i => i.ImportSessionId == session.Id && i.ImportGroupId != null).ToListAsync(ct);
         var canSkip = CanSkip(session);
+        var decided = new HashSet<long>();
         foreach (var input in decision.Items ?? [])
         {
             if (files.FirstOrDefault(i => i.Id == input.Id) is not { } file)
@@ -645,18 +666,25 @@ public static class ImportService
                 continue;
             }
 
+            var before = (file.Fate, file.RuleDismissed);
             file.Fate = input.Fate;
             if (input.Dismissed is { } dismissed && file.RuleIndex is not null)
             {
                 file.RuleDismissed = dismissed;
             }
+
+            // what the person changed with this request (the web sends every fate of its own each time)
+            if ((file.Fate, file.RuleDismissed) != before)
+            {
+                decided.Add(file.Id);
+            }
         }
 
-        // a button of "Aufräumen?": every file still there after the decisions above (a file the person just kept is not)
+        // a button of "Aufräumen?": every file still there after the decisions above (a file the person just kept or gave a fate of its own is not)
         if (decision.Cleanup is { } cleanup)
         {
             var rules = session.InboxRules is { } json ? InboxRules.Parse(json).Rules?.Count ?? 0 : 0;
-            foreach (var file in files.Where(f => f.RuleIndex is { } index && index < rules && !f.RuleDismissed))
+            foreach (var file in files.Where(f => f.RuleIndex is { } index && index < rules && !f.RuleDismissed && !decided.Contains(f.Id)))
             {
                 (file.Fate, file.RuleDismissed) = cleanup switch
                 {
