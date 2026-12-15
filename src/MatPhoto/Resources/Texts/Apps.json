@@ -143,6 +143,6 @@
   "Marks.Saved": { "en": "Saved.", "de": "Gespeichert." },
   "Marks.Changed": { "en": "{0} photos changed.", "de": "{0} Fotos geändert." },
   "Marks.Refused": { "en": "{0} you may only look at.", "de": "{0} darfst du nur ansehen." },
-  "Api.Error.ImportFate": { "en": "A fate is import, reject or discard.", "de": "Ein Schicksal ist import, reject oder discard." },
-  "Api.Error.ImportItem": { "en": "This file is no file of a group of this import.", "de": "Diese Datei gehört zu keiner Gruppe dieses Imports." }
+  "Api.Error.ImportFate": { "en": "Unknown action.", "de": "Unbekannte Aktion." },
+  "Api.Error.ImportItem": { "en": "This file is not in an album of this import.", "de": "Diese Datei gehört zu keinem Album dieses Imports." }
 }

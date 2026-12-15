@@ -269,6 +269,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<long>("Size")
                         .HasColumnType("bigint");
 
+                    b.Property<DateTime?>("SkippedDate")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<short>("State")
                         .HasColumnType("smallint");
 
@@ -900,6 +903,9 @@ namespace MatPhoto.Data.Migrations
                     b.Property<string>("TargetPath")
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
+
+                    b.Property<long?>("TargetStorageId")
+                        .HasColumnType("bigint");
 
                     b.Property<int>("Traits")
                         .HasColumnType("integer");

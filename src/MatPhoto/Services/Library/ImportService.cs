@@ -5,27 +5,48 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MatPhoto.Services.Library;
 
+/// <summary>
+/// A file of an import. <paramref name="TargetStorageId"/>: the library it went to (with <paramref name="TargetPath"/>; null before it was imported, or for an
+/// import of before 15.12.2026: then the target of the import).
+/// </summary>
 public sealed record ImportItemView(long Id, string FileName, string SourcePath, long Size, MediaType Type, MediaTraits Traits, DateTime? TakenDate, DateSource DateSource, string? City,
     string? Country, string? CameraModel, string Hash, bool HasThumb, long? DuplicateOfMediaId, long? DuplicateOfItemId, ImportItemState State, string? Error, string? TargetPath, int Width, int Height,
-    ImportFate? Fate = null, string? Rule = null, InboxRuleAction? RuleAction = null, bool RuleDismissed = false);
+    ImportFate? Fate = null, string? Rule = null, InboxRuleAction? RuleAction = null, bool RuleDismissed = false, long? TargetStorageId = null);
 
 public sealed record ImportGroupView(long Id, int Position, string Name, DateTime? StartDate, DateTime? EndDate, string? Place, string Reason, bool Include, long? ExistingAlbumId,
     IReadOnlyList<ImportItemView> Items, ImportFate Fate = ImportFate.Import);
 
+/// <summary>
+/// An import as its pages show it. <paramref name="Waiting"/>: the files of a done import of an import folder that still wait there (skipped, switched off, not
+/// readable); <paramref name="CanSkip"/>: a file not imported stays where it is (false only for an upload into the data volume: it is gone once the import is done).
+/// </summary>
 public sealed record ImportView(long Id, Guid Token, ImportSource Source, string? SourceName, string? SourcePath, bool MoveFiles, ImportState State, long? TargetStorageId, string TargetFolder,
     int TotalCount, int DoneCount, int ImportedCount, int SkippedCount, int FailedCount, string? Message, DateTime CreateDate, DateTime? FinishedDate, IReadOnlyList<ImportGroupView> Groups,
     IReadOnlyList<ImportItemView> Duplicates, IReadOnlyList<ImportItemView> Unreadable, bool InPlace, int Stayed, long? SourceStorageId = null, bool Inbox = false, bool Automatic = false,
-    IReadOnlyList<ImportItemView>? Cleanup = null, int RejectedCount = 0, int DiscardedCount = 0);
+    IReadOnlyList<ImportItemView>? Cleanup = null, int RejectedCount = 0, int DiscardedCount = 0, int Waiting = 0, bool CanSkip = true);
+
+/// <summary>An import started, or – <paramref name="Reopened"/> – the open review of the same files the person goes on with (no second import of one folder).</summary>
+public sealed record ImportStart(Guid Token, bool Reopened = false);
+
+/// <summary>A button of "Aufräumen?" (Alle verwerfen / ablehnen / behalten): every file there after the decisions of the same request.</summary>
+public enum ImportCleanup
+{
+    Discard,
+    Reject,
+    Keep,
+}
 
 public sealed record ImportRow(Guid Token, ImportSource Source, string? SourceName, ImportState State, int TotalCount, int ImportedCount, int SkippedCount, int FailedCount, DateTime CreateDate,
     DateTime? FinishedDate, bool Automatic = false, string? SourcePath = null);
 
 /// <summary>
 /// What the person decided on the review page: the target and, per group, its name, whether it is imported, into which album and its fate; per file a fate of
-/// its own (<see cref="Items"/>: only the files named change).
+/// its own (<see cref="Items"/>: only the files named change); <see cref="Cleanup"/>: a button of "Aufräumen?", applied after the files.
 /// </summary>
-public sealed record ImportDecision(long? TargetStorageId, string? TargetFolder, IReadOnlyList<ImportGroupDecision> Groups, IReadOnlyList<ImportItemDecision>? Items = null);
+public sealed record ImportDecision(long? TargetStorageId, string? TargetFolder, IReadOnlyList<ImportGroupDecision> Groups, IReadOnlyList<ImportItemDecision>? Items = null,
+    ImportCleanup? Cleanup = null);
 
+/// <summary>A group as decided: <see cref="ImportFate.Skip"/> as its fate switches it off (<see cref="Include"/> false) and keeps the fate it has.</summary>
 public sealed record ImportGroupDecision(long Id, string? Name, bool Include, long? ExistingAlbumId, ImportFate Fate = ImportFate.Import);
 
 /// <summary>
@@ -37,8 +58,8 @@ public sealed record ImportItemDecision(long Id, ImportFate? Fate, bool? Dismiss
 /// <summary>A file of an import to look at: in a storage (<see cref="Storage"/> + <see cref="Path"/>) or in the staging folder (<see cref="LocalFile"/>).</summary>
 public sealed record ImportFile(string FileName, string MimeType, long Size, DateTime Modified, Storage? Storage, string? Path, string? LocalFile);
 
-/// <summary>An album that exists and might be the right one for a group (the select on the review page).</summary>
-public sealed record AlbumChoice(long Id, string Name, long StorageId, DateTime? StartDate, string Path = "");
+/// <summary>An album that exists and might be the right one for a group (the select on the review page), with the name of its library.</summary>
+public sealed record AlbumChoice(long Id, string Name, long StorageId, DateTime? StartDate, string Path = "", string StorageName = "");
 
 /// <summary>What a person may import from (every storage they may read; <paramref name="CanMove"/>: they may move files out of it) and into (the libraries they may change).</summary>
 public sealed record ImportSources(IReadOnlyList<(StorageGrant Storage, bool CanMove)> Sources, IReadOnlyList<StorageGrant> Targets);
@@ -137,16 +158,27 @@ public static class ImportService
         return session;
     }
 
-    /// <summary>An import of a folder of a storage (moving the files needs the role Editor on it).</summary>
+    /// <summary>An import of a folder of a storage (moving the files needs the role Editor on it); see <see cref="StartFromStorageAsync"/>.</summary>
     public static async Task<Outcome<Guid>> CreateFromStorageAsync(AppDbContext db, long userId, long storageId, string? path, bool move, CancellationToken ct = default)
+    {
+        var started = await StartFromStorageAsync(db, userId, storageId, path, move, ct);
+        return started.Ok ? Outcome<Guid>.Success(started.Value!.Token) : new Outcome<Guid>(default, started.Error, started.NotAllowed, started.Field);
+    }
+
+    /// <summary>
+    /// An import of a folder of a storage (moving the files needs the role Editor on it). A folder of an import folder (Wartet auf dich) is always moved; when
+    /// an import of the person that is not done holds it (collecting, analysing, in review), that one is answered (<see cref="ImportStart.Reopened"/>) instead of
+    /// a second import of the same folder.
+    /// </summary>
+    public static async Task<Outcome<ImportStart>> StartFromStorageAsync(AppDbContext db, long userId, long storageId, string? path, bool move, CancellationToken ct = default)
     {
         var found = await StorageAccess.FindAsync(db, userId, storageId, move ? AccessRole.Editor : AccessRole.Viewer, ct);
         if (found is null)
         {
             // a storage the person may read but not change: they may copy out of it, not move
             return move && await StorageAccess.FindAsync(db, userId, storageId, AccessRole.Viewer, ct) is not null
-                ? Outcome<Guid>.Fail(Text.T("Import.Error.SourceMove"), "move")
-                : Outcome<Guid>.Fail(Text.T("Import.Error.Source"), "storage");
+                ? Outcome<ImportStart>.Fail(Text.T("Import.Error.SourceMove"), "move")
+                : Outcome<ImportStart>.Fail(Text.T("Import.Error.Source"), "storage");
         }
 
         string folder;
@@ -156,7 +188,7 @@ public static class ImportService
         }
         catch (StorageException)
         {
-            return Outcome<Guid>.Fail(Text.T("Import.Error.Folder"), "path");
+            return Outcome<ImportStart>.Fail(Text.T("Import.Error.Folder"), "path");
         }
 
         // the import folder of a library: a folder in it is the person's own (or, for an administrator, one nobody owns) and is always moved, as new files
@@ -164,20 +196,25 @@ public static class ImportService
         {
             if (ImportFolders.TopOf(found.Value.Storage, folder) is not { } top)
             {
-                return Outcome<Guid>.Fail(Text.T("Import.Error.InboxRoot"), "path");
+                return Outcome<ImportStart>.Fail(Text.T("Import.Error.InboxRoot"), "path");
             }
 
             if (!await ImportFolders.MayImportAsync(db, userId, storageId, top, ct))
             {
-                return Outcome<Guid>.Fail(Text.T("Import.Error.InboxOther"), "path");
+                return Outcome<ImportStart>.Fail(Text.T("Import.Error.InboxOther"), "path");
             }
 
             if (found.Value.Role < AccessRole.Editor)
             {
-                return Outcome<Guid>.Fail(Text.T("Import.Error.SourceMove"), "move");
+                return Outcome<ImportStart>.Fail(Text.T("Import.Error.SourceMove"), "move");
             }
 
-            return Outcome<Guid>.Success((await CreateInboxAsync(db, userId, found.Value.Storage, folder, null, automatic: false, ct)).Token);
+            if (await ImportFolders.OpenReviewAsync(db, userId, storageId, folder, ct) is { } open)
+            {
+                return Outcome<ImportStart>.Success(new ImportStart(open, Reopened: true));
+            }
+
+            return Outcome<ImportStart>.Success(new ImportStart((await CreateInboxAsync(db, userId, found.Value.Storage, folder, null, automatic: false, ct)).Token));
         }
 
         // a library sorted in place: the albums go to its top, not into the import folder of the settings
@@ -189,7 +226,7 @@ public static class ImportService
             State = ImportState.Analyzing, TargetStorageId = target, TargetFolder = target == storageId ? string.Empty : settings.ImportFolder,
         }).Entity;
         await db.SaveChangesAsync(ct);
-        return Outcome<Guid>.Success(session.Token);
+        return Outcome<ImportStart>.Success(new ImportStart(session.Token));
     }
 
     /// <summary>
@@ -396,6 +433,9 @@ public static class ImportService
         var inPlace = IsInPlace(s);
         var rules = s.InboxRules is { } json ? InboxRules.Parse(json).Rules ?? [] : [];
         ImportItemView ViewOf(ImportItem i) => View(i, rules);
+
+        // what a done import of an import folder left there: skipped, switched off, not readable (they wait again)
+        var waiting = s.State == ImportState.Done && s.Inbox ? items.Count(i => i.State is ImportItemState.Ready or ImportItemState.Failed) : 0;
         return new ImportView(s.Id, s.Token, s.Source, sourceName, s.SourcePath, s.MoveFiles || inPlace, s.State, s.TargetStorageId, s.TargetFolder, s.TotalCount, s.DoneCount, s.ImportedCount,
             s.SkippedCount, s.FailedCount, s.Message, s.CreateDate, s.FinishedDate,
             groups.Select(g => new ImportGroupView(g.Id, g.Position, g.Name, g.StartDate, g.EndDate, g.Place, g.Reason, g.Include, g.ExistingAlbumId, byGroup[g.Id].Select(ViewOf).ToList(), g.Fate)).ToList(),
@@ -403,8 +443,14 @@ public static class ImportService
             items.Where(i => i.ImportGroupId == null && i.DuplicateOfMediaId == null && i.DuplicateOfItemId == null && i.State is ImportItemState.Failed).Select(ViewOf).ToList(),
             inPlace, inPlace ? items.Count(i => i.State == ImportItemState.Imported && i.TargetPath == i.SourcePath) : 0, s.SourceStorageId, s.Inbox, s.Automatic,
             items.Where(i => i.ImportGroupId != null && i.RuleIndex is { } index && index < rules.Count && !i.RuleDismissed).Select(ViewOf).ToList(),
-            s.RejectedCount, s.DiscardedCount);
+            s.RejectedCount, s.DiscardedCount, waiting, CanSkip(s));
     }
+
+    /// <summary>
+    /// Whether a file of an import may be skipped: a file not imported stays where it is – in an import folder it waits again. Not for an upload into the data
+    /// volume (a library without an import folder): its files are gone once the import is done.
+    /// </summary>
+    public static bool CanSkip(ImportSession session) => !(session.Source == ImportSource.Upload && session.SourceStorageId is null);
 
     /// <summary>
     /// Whether an import sorts a storage in place: a folder of a library imported into the same library (a NAS connected anew). The files are moved there, never
@@ -437,7 +483,9 @@ public static class ImportService
 
         var item = row.Item;
         var mime = MediaFormats.Of(item.FileName)?.MimeType ?? "application/octet-stream";
-        var (storageId, path) = item.State == ImportItemState.Imported && item.TargetPath is { } target && row.TargetStorageId is { } into
+
+        // imported: in the library it went to (an album of another library than the target too)
+        var (storageId, path) = item.State == ImportItemState.Imported && item.TargetPath is { } target && (item.TargetStorageId ?? row.TargetStorageId) is { } into
             ? (into, target)
             : (row.SourceStorageId, item.SourcePath);
         if (row.Source == ImportSource.Upload && row.SourceStorageId is null && item.State != ImportItemState.Imported)
@@ -466,17 +514,55 @@ public static class ImportService
             r.FailedCount, r.CreateDate, r.FinishedDate, r.Automatic, r.SourcePath)).ToList();
     }
 
-    /// <summary>The albums an import could go into: those of the storages the person may write, with the dates near the import first.</summary>
+    /// <summary>The most albums offered to the groups of an import (those nearest to a group first; the albums chosen always).</summary>
+    public const int MaxAlbumChoices = 500;
+
+    /// <summary>How many days before or after the photos of a group an album that is offered may start.</summary>
+    private const int Near = 7;
+
+    /// <summary>
+    /// The albums an import could go into: those of the storages the person may write that start within a week of a group (a backup of years offers the albums
+    /// near each of its groups, the nearest first when there are more than <see cref="MaxAlbumChoices"/>), and every album a group is in now (also a matched
+    /// one far from the dates) – by date.
+    /// </summary>
     public static async Task<IReadOnlyList<AlbumChoice>> AlbumChoicesAsync(AppDbContext db, long userId, ImportView view, CancellationToken ct = default)
     {
         var writable = await StorageAccess.WritableIdsAsync(db, userId, ct);
-        var dates = view.Groups.Where(g => g.StartDate != null).Select(g => g.StartDate!.Value.Date).ToList();
-        var from = dates.Count == 0 ? DateTime.MinValue : dates.Min().AddDays(-7);
-        var to = dates.Count == 0 ? DateTime.MaxValue : dates.Max().AddDays(8);
-        var near = await db.Albums.AsNoTracking().Where(a => writable.Contains(a.StorageId) && a.Path != string.Empty
-                && ((a.StartDate != null && a.StartDate >= from && a.StartDate < to) || view.Groups.Select(g => g.ExistingAlbumId).Contains(a.Id)))
-            .OrderBy(a => a.StartDate).Take(200).Select(a => new AlbumChoice(a.Id, a.Name, a.StorageId, a.StartDate, a.Path)).ToListAsync(ct);
-        return near;
+        var days = view.Groups.Where(g => g.StartDate != null).Select(g => (From: g.StartDate!.Value.Date, To: (g.EndDate ?? g.StartDate.Value).Date.AddDays(1))).ToList();
+        var chosen = view.Groups.Where(g => g.ExistingAlbumId != null).Select(g => g.ExistingAlbumId!.Value).Distinct().ToList();
+        var from = days.Count == 0 ? DateTime.MaxValue : days.Min(s => s.From).AddDays(-Near);
+        var to = days.Count == 0 ? DateTime.MinValue : days.Max(s => s.To).AddDays(Near);
+        var albums = await db.Albums.AsNoTracking().Where(a => writable.Contains(a.StorageId) && a.Path != string.Empty
+                && ((a.StartDate != null && a.StartDate >= from && a.StartDate < to) || chosen.Contains(a.Id)))
+            .Select(a => new AlbumChoice(a.Id, a.Name, a.StorageId, a.StartDate, a.Path, a.Storage!.Name)).ToListAsync(ct);
+
+        // how many days an album starts from the days of the nearest group (0: on them); a chosen album stays whatever its date
+        double Distance(AlbumChoice album) => chosen.Contains(album.Id) ? -1
+            : album.StartDate is not { } start || days.Count == 0 ? double.MaxValue
+            : days.Min(d => start < d.From ? (d.From - start).TotalDays : start >= d.To ? (start - d.To).TotalDays : 0);
+        return albums.Select(a => (Album: a, Distance: Distance(a))).Where(x => x.Distance <= Near).OrderBy(x => x.Distance).ThenBy(x => x.Album.StartDate)
+            .Take(Math.Max(MaxAlbumChoices, chosen.Count)).Select(x => x.Album).OrderBy(a => a.StartDate ?? DateTime.MaxValue).ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>
+    /// The words of each album choice: its name, and where two choices share a name, where it lies – its path, with its library when they lie in two.
+    /// </summary>
+    public static IReadOnlyDictionary<long, string> AlbumLabels(IReadOnlyList<AlbumChoice> choices)
+    {
+        var labels = new Dictionary<long, string>();
+        foreach (var same in choices.GroupBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase))
+        {
+            var libraries = same.Select(c => c.StorageId).Distinct().Count();
+            foreach (var choice in same)
+            {
+                labels[choice.Id] = same.Count() == 1 ? choice.Name
+                    : libraries > 1 ? $"{choice.StorageName} / {choice.Path}"
+                    : choice.Path;
+            }
+        }
+
+        return labels;
     }
 
     /// <summary>
@@ -528,7 +614,10 @@ public static class ImportService
         }
     }
 
-    /// <summary>Saves the decisions of the review page; with <paramref name="start"/> the import runs (in the background). Answers the errors in words.</summary>
+    /// <summary>
+    /// Saves the decisions of the review page; with <paramref name="start"/> the import runs (in the background). Answers the errors in words; a refused request
+    /// saves nothing. Every save keeps the review alive (the housekeeping cancels a review only a week after its last change).
+    /// </summary>
     public static async Task<(bool Found, List<FieldError> Errors)> DecideAsync(AppDbContext db, long userId, Guid token, ImportDecision decision, bool start, CancellationToken ct = default)
     {
         var session = await db.ImportSessions.FirstOrDefaultAsync(s => s.Token == token && s.UserId == userId && s.State == ImportState.Review, ct);
@@ -541,6 +630,7 @@ public static class ImportService
         var writable = await StorageAccess.WritableIdsAsync(db, userId, ct);
         var groups = await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).ToListAsync(ct);
         var files = await db.ImportItems.Where(i => i.ImportSessionId == session.Id && i.ImportGroupId != null).ToListAsync(ct);
+        var canSkip = CanSkip(session);
         foreach (var input in decision.Items ?? [])
         {
             if (files.FirstOrDefault(i => i.Id == input.Id) is not { } file)
@@ -548,10 +638,32 @@ public static class ImportService
                 continue;
             }
 
+            // a file not imported of an upload into the data volume would be gone
+            if (input.Fate == ImportFate.Skip && !canSkip)
+            {
+                errors.Add(new FieldError(ItemField(file.Id), Text.T("Import.Error.Skip")));
+                continue;
+            }
+
             file.Fate = input.Fate;
             if (input.Dismissed is { } dismissed && file.RuleIndex is not null)
             {
                 file.RuleDismissed = dismissed;
+            }
+        }
+
+        // a button of "Aufräumen?": every file still there after the decisions above (a file the person just kept is not)
+        if (decision.Cleanup is { } cleanup)
+        {
+            var rules = session.InboxRules is { } json ? InboxRules.Parse(json).Rules?.Count ?? 0 : 0;
+            foreach (var file in files.Where(f => f.RuleIndex is { } index && index < rules && !f.RuleDismissed))
+            {
+                (file.Fate, file.RuleDismissed) = cleanup switch
+                {
+                    ImportCleanup.Discard => (ImportFate.Discard, false),
+                    ImportCleanup.Reject => (ImportFate.Reject, false),
+                    _ => ((ImportFate?)null, true),
+                };
             }
         }
 
@@ -574,8 +686,9 @@ public static class ImportService
                 continue;
             }
 
-            group.Include = input.Include;
-            group.Fate = input.Fate;
+            // a group is skipped by switching it off; it keeps its fate for when it is switched on again
+            group.Include = input.Include && input.Fate != ImportFate.Skip;
+            group.Fate = input.Fate == ImportFate.Skip ? group.Fate : input.Fate;
             group.ExistingAlbumId = null;
             if (input.ExistingAlbumId is { } albumId)
             {
@@ -589,8 +702,9 @@ public static class ImportService
                 }
             }
 
+            // a name and a target only for a group that puts a file into a new album (not one whose files are all discarded or skipped)
             var name = AlbumNames.Clean(input.Name ?? string.Empty);
-            if (group.Include && group.ExistingAlbumId is null && files.Any(f => f.ImportGroupId == group.Id && FateOf(f, group) != ImportFate.Discard))
+            if (group.ExistingAlbumId is null && files.Any(f => f.ImportGroupId == group.Id && Imports(f, group)))
             {
                 needsTarget = true;
                 if (name.Length == 0)
@@ -614,25 +728,59 @@ public static class ImportService
             errors.Add(new FieldError("TargetFolder", Text.T("Import.Error.IntoInbox")));
         }
 
-        session.TargetStorageId = decision.TargetStorageId;
-        session.TargetFolder = folder;
         if (errors.Count == 0 && start)
         {
-            // the files of an import folder that are all in the library already: the run takes them out of it (nothing to choose)
-            // a file discarded acts whether its group is switched on or not
-            if (!groups.Any(g => g.Include) && !files.Any(f => f.Fate == ImportFate.Discard) && !(session.Inbox && groups.Count == 0))
+            // nothing chosen is refused – unless there is no group at all (every file a duplicate or unreadable: the run cleans up) or the duplicates of an import
+            // folder go into the trash; a file discarded acts whether its group is switched on or not, a file skipped does nothing
+            var byId = groups.ToDictionary(g => g.Id);
+            var acts = files.Any(f => byId.TryGetValue(f.ImportGroupId!.Value, out var g) && (Imports(f, g) || Discards(f, g)));
+            if (!acts && groups.Count > 0 && !(session.Inbox && await db.ImportItems.AnyAsync(i => i.ImportSessionId == session.Id && i.ImportGroupId == null
+                    && (i.DuplicateOfMediaId != null || i.DuplicateOfItemId != null), ct)))
             {
                 errors.Add(new FieldError("Groups", Text.T("Import.Error.Nothing")));
             }
-            else
-            {
-                session.State = ImportState.Importing;
-                session.DoneCount = 0;
-            }
         }
 
+        if (errors.Count > 0)
+        {
+            Revert(db);
+            return (true, errors);
+        }
+
+        session.TargetStorageId = decision.TargetStorageId;
+        session.TargetFolder = folder;
+        if (start)
+        {
+            session.State = ImportState.Importing;
+            session.DoneCount = 0;
+        }
+
+        Touch(db, session);
         await db.SaveChangesAsync(ct);
         return (true, errors);
+    }
+
+    /// <summary>The field of a file of the review in an error: <c>Item&lt;id&gt;</c> (the API answers <c>item:&lt;id&gt;</c>).</summary>
+    public static string ItemField(long itemId) => "Item" + itemId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>Whether the run puts a file into an album: its group is switched on and its fate (its own, else the group's) imports it, rejected or not.</summary>
+    public static bool Imports(ImportItem item, ImportGroup group) => group.Include && FateOf(item, group) is ImportFate.Import or ImportFate.Reject;
+
+    /// <summary>Whether the run discards a file: by its group's fate while the group is switched on, by its own fate whether the group is on or not.</summary>
+    public static bool Discards(ImportItem item, ImportGroup group) => group.Include ? FateOf(item, group) == ImportFate.Discard : item.Fate == ImportFate.Discard;
+
+    /// <summary>A change of the review keeps it alive: its <see cref="Entity.UpdateDate"/> becomes now (the housekeeping cancels a review a week after it).</summary>
+    private static void Touch(AppDbContext db, ImportSession session) => db.Entry(session).Property(s => s.UpdateDate).IsModified = true;
+
+    /// <summary>Takes back what a refused request changed on the records of the import it loaded: nothing of it is saved.</summary>
+    private static void Revert(AppDbContext db)
+    {
+        db.ChangeTracker.DetectChanges();
+        foreach (var entry in db.ChangeTracker.Entries().Where(e => e.State == EntityState.Modified && e.Entity is ImportSession or ImportGroup or ImportItem).ToList())
+        {
+            entry.CurrentValues.SetValues(entry.OriginalValues);
+            entry.State = EntityState.Unchanged;
+        }
     }
 
     /// <summary>Stops an import that is not running and removes its uploads (an import that is done stays in the history).</summary>
@@ -795,20 +943,184 @@ public static class ImportService
     /// <summary>The name of a group: the date of its first photo and the town most photos were taken in.</summary>
     private static ImportGroup Describe(List<ImportItem> items, string reason, LibraryOptions options)
     {
+        var group = new ImportGroup { Reason = reason };
+        Recount(group, items);
+        group.Name = AlbumNames.Compose(group.StartDate is { } start ? DateOnly.FromDateTime(start) : null, group.Place, options.AlbumDateFormat);
+        return group;
+    }
+
+    /// <summary>
+    /// The dates and the place of a group from its files (its first and last photo, the town – else the country – most were taken in) and their number; a group
+    /// by time is one by place once it has a place, and back. Its name stays.
+    /// </summary>
+    private static void Recount(ImportGroup group, IReadOnlyCollection<ImportItem> items)
+    {
         var start = items.Where(i => i.TakenDate != null).Select(i => i.TakenDate!.Value).DefaultIfEmpty().Min();
         var end = items.Where(i => i.TakenDate != null).Select(i => i.TakenDate!.Value).DefaultIfEmpty().Max();
         var place = items.Where(i => i.City != null).GroupBy(i => i.City).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault()
             ?? items.Where(i => i.Country != null).GroupBy(i => i.Country).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
-        var date = start == default ? (DateOnly?)null : DateOnly.FromDateTime(start);
-        return new ImportGroup
+        group.StartDate = start == default ? null : start;
+        group.EndDate = end == default ? null : end;
+        group.Place = place;
+        group.ItemCount = items.Count;
+        if (group.Reason is "time" or "place")
         {
-            Name = AlbumNames.Compose(date, place, options.AlbumDateFormat),
-            StartDate = start == default ? null : start,
-            EndDate = end == default ? null : end,
-            Place = place,
-            Reason = place is not null && reason == "time" ? "place" : reason,
-            ItemCount = items.Count,
-        };
+            group.Reason = place is null ? "time" : "place";
+        }
+    }
+
+    // ---- moving files between the groups of a review --------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Moves files of a review into another group of the import (<paramref name="groupId"/>), or – <paramref name="groupId"/> null – into a new group right
+    /// after the group of the first file, named <paramref name="name"/> (else as the analysis names these files: the date of the first and the town most were
+    /// taken in). Only files of the groups of this import (no duplicate, no unreadable file); a file keeps its own fate and rule, one without follows its new
+    /// group. The groups touched get their dates and place anew (their names stay), a group left empty goes, the positions are 1..n again – in one save.
+    /// Answers the group the files are in now: not found for an import of somebody else, a conflict when it is not in review, invalid on <c>items</c> or
+    /// <c>group</c>.
+    /// </summary>
+    public static async Task<LibraryChange<long>> MoveItemsAsync(AppDbContext db, long userId, Guid token, IReadOnlyCollection<long> itemIds, long? groupId, string? name,
+        CancellationToken ct = default)
+    {
+        var options = LibraryOptions.From(await SettingsStore.LoadAsync(db, ct));
+        return await ChangeGroupsAsync(db, userId, token, ct, async (session, groups, files) =>
+        {
+            var byId = files.ToDictionary(f => f.Id);
+            var ids = itemIds.Distinct().ToList();
+            if (ids.Count == 0 || ids.Any(id => !byId.ContainsKey(id)))
+            {
+                return LibraryChange<long>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.MoveItems"), "items");
+            }
+
+            var moving = ids.Select(id => byId[id]).ToList();
+            ImportGroup target;
+            if (groupId is { } id)
+            {
+                if (groups.FirstOrDefault(g => g.Id == id) is not { } other)
+                {
+                    return LibraryChange<long>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.MoveGroup"), "group");
+                }
+
+                target = other;
+            }
+            else
+            {
+                // a new group of these files, right after the group of the first one
+                var suggested = Describe(moving, "time", options);
+                var cleaned = AlbumNames.Clean(name ?? string.Empty);
+                target = new ImportGroup
+                {
+                    ImportSessionId = session.Id, Name = cleaned.Length > 0 ? cleaned
+                        : suggested.Name.Length > 0 ? suggested.Name
+                        : AlbumNames.Compose(DateOnly.FromDateTime(DateTime.Now), Text.T("Import.Undated"), options.AlbumDateFormat),
+                    Reason = suggested.Reason, Include = true, Fate = ImportFate.Import,
+                };
+                db.ImportGroups.Add(target);
+                await db.SaveChangesAsync(ct);
+                groups.Insert(groups.FindIndex(g => g.Id == moving[0].ImportGroupId) + 1, target);
+            }
+
+            var touched = moving.Select(f => f.ImportGroupId!.Value).Append(target.Id).ToHashSet();
+            foreach (var file in moving)
+            {
+                file.ImportGroupId = target.Id;
+            }
+
+            Settle(db, groups, files, touched);
+            return LibraryChange<long>.Success(target.Id);
+        });
+    }
+
+    /// <summary>
+    /// Merges a group of a review into another one (<paramref name="intoId"/>): every file of it goes there (a file without a fate of its own follows that group),
+    /// the group is gone; the dates and the place of the other one are made anew, its name, album and switch stay; the positions are 1..n again. Answers the group
+    /// the files are in now: not found for an import of somebody else, a conflict when it is not in review, invalid on <c>group</c> (not of this import, or the
+    /// same as <paramref name="intoId"/>) or <c>into</c>.
+    /// </summary>
+    public static Task<LibraryChange<long>> MergeGroupsAsync(AppDbContext db, long userId, Guid token, long groupId, long intoId, CancellationToken ct = default)
+        => ChangeGroupsAsync(db, userId, token, ct, (_, groups, files) =>
+        {
+            if (groups.FirstOrDefault(g => g.Id == groupId) is not { } from)
+            {
+                return Task.FromResult(LibraryChange<long>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.MoveGroup"), "group"));
+            }
+
+            if (groups.FirstOrDefault(g => g.Id == intoId) is not { } into)
+            {
+                return Task.FromResult(LibraryChange<long>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.MoveGroup"), "into"));
+            }
+
+            if (from.Id == into.Id)
+            {
+                return Task.FromResult(LibraryChange<long>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.MergeSelf"), "group"));
+            }
+
+            foreach (var file in files.Where(f => f.ImportGroupId == from.Id))
+            {
+                file.ImportGroupId = into.Id;
+            }
+
+            Settle(db, groups, files, new HashSet<long> { from.Id, into.Id });
+            return Task.FromResult(LibraryChange<long>.Success(into.Id));
+        });
+
+    /// <summary>
+    /// A change of the groups of a review in one transaction: the import of the person (else not found) is held in review while it changes (a start or a
+    /// cancel meanwhile waits for it, one before it wins: conflict) and stays alive; its groups by position and the files in them are given to
+    /// <paramref name="change"/>, whose answer decides whether it is saved.
+    /// </summary>
+    private static async Task<LibraryChange<long>> ChangeGroupsAsync(AppDbContext db, long userId, Guid token, CancellationToken ct,
+        Func<ImportSession, List<ImportGroup>, List<ImportItem>, Task<LibraryChange<long>>> change)
+    {
+        var session = await db.ImportSessions.AsNoTracking().FirstOrDefaultAsync(s => s.Token == token && s.UserId == userId, ct);
+        if (session is null)
+        {
+            return LibraryChange<long>.Fail(ChangeStatus.NotFound);
+        }
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var now = DateTime.UtcNow;
+        if (await db.ImportSessions.Where(s => s.Id == session.Id && s.State == ImportState.Review)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.UpdateDate, now).SetProperty(s => s.UpdateUserId, userId), ct) == 0)
+        {
+            return LibraryChange<long>.Fail(ChangeStatus.Conflict, Text.T("Import.Error.NotReview"));
+        }
+
+        var groups = await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).OrderBy(g => g.Position).ThenBy(g => g.Id).ToListAsync(ct);
+        var ids = groups.Select(g => g.Id).ToList();
+        var files = await db.ImportItems.Where(i => i.ImportSessionId == session.Id && i.ImportGroupId != null && ids.Contains(i.ImportGroupId.Value)).ToListAsync(ct);
+        var result = await change(session, groups, files);
+        if (!result.Ok)
+        {
+            return result;
+        }
+
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return result;
+    }
+
+    /// <summary>After files changed groups: the groups touched get their dates and place anew (their names stay), a group left empty goes, the positions are 1..n.</summary>
+    private static void Settle(AppDbContext db, List<ImportGroup> groups, IReadOnlyList<ImportItem> files, IReadOnlySet<long> touched)
+    {
+        foreach (var group in groups.ToList())
+        {
+            var members = files.Where(f => f.ImportGroupId == group.Id).ToList();
+            if (members.Count == 0)
+            {
+                db.ImportGroups.Remove(group);
+                groups.Remove(group);
+            }
+            else if (touched.Contains(group.Id))
+            {
+                Recount(group, members);
+            }
+        }
+
+        for (var i = 0; i < groups.Count; i++)
+        {
+            groups[i].Position = i + 1;
+        }
     }
 
     internal static ImportItemView View(ImportItem i, IReadOnlyList<InboxRule> rules)

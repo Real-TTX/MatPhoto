@@ -56,7 +56,7 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
     /// <summary>The choice of a group as the page shows it.</summary>
     public static string FateValue(ImportGroupView group) => !group.Include ? "off" : FateName(group.Fate);
 
-    public static string FateName(ImportFate fate) => fate switch { ImportFate.Reject => "reject", ImportFate.Discard => "discard", _ => "import" };
+    public static string FateName(ImportFate fate) => fate switch { ImportFate.Reject => "reject", ImportFate.Discard => "discard", ImportFate.Skip => "skip", _ => "import" };
 
     /// <summary>The fates of the files as import.js starts with them (those of their own and those taken out of "Aufräumen?").</summary>
     public string ItemFatesJson() => System.Text.Json.JsonSerializer.Serialize(Import.Groups.SelectMany(g => g.Items)
@@ -108,17 +108,16 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
             // a broken field changes no file
         }
 
-        // "Alle verwerfen / ablehnen / behalten" of "Aufräumen?": every file there
-        if (CleanupAll is "discard" or "reject" or "keep" && await ImportService.GetAsync(db, UserId, token, HttpContext.RequestAborted) is { Cleanup: { } cleanup })
+        // "Alle verwerfen / ablehnen / behalten" of "Aufräumen?": every file still there once the fates posted with it are saved (a file just kept is not)
+        ImportCleanup? cleanup = CleanupAll switch { "discard" => ImportCleanup.Discard, "reject" => ImportCleanup.Reject, "keep" => ImportCleanup.Keep, _ => null };
+        if (cleanup is not null)
         {
-            items.RemoveAll(i => cleanup.Any(c => c.Id == i.Id));
-            items.AddRange(cleanup.Select(c => ItemDecision(c.Id, CleanupAll)));
             start = false;
         }
 
         var decision = new ImportDecision(long.TryParse(TargetStorageId, out var target) ? target : null, TargetFolder,
-            Groups.Select(g => new ImportGroupDecision(g.Id, g.Name, g.Fate is "" ? g.Include : g.Fate != "off", long.TryParse(g.Album, out var album) ? album : null,
-                g.Fate switch { "reject" => ImportFate.Reject, "discard" => ImportFate.Discard, _ => ImportFate.Import })).ToList(), items);
+            Groups.Select(g => new ImportGroupDecision(g.Id, g.Name, g.Fate is "" ? g.Include : g.Fate is not ("off" or "skip"), long.TryParse(g.Album, out var album) ? album : null,
+                g.Fate switch { "reject" => ImportFate.Reject, "discard" => ImportFate.Discard, _ => ImportFate.Import })).ToList(), items, cleanup);
         var (found, errors) = await ImportService.DecideAsync(db, UserId, token, decision, start, HttpContext.RequestAborted);
         if (!found)
         {
@@ -149,6 +148,7 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
         "import" => new(id, ImportFate.Import),
         "reject" => new(id, ImportFate.Reject),
         "discard" => new(id, ImportFate.Discard),
+        "skip" => new(id, ImportFate.Skip),
         "keep" => new(id, null, Dismissed: true),
         _ => new(id, null, Dismissed: false),
     };
@@ -171,11 +171,14 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
         return true;
     }
 
-    /// <summary>The choices of the album of a group: a new folder, or an album that exists (those of dates near the import).</summary>
+    /// <summary>
+    /// The choices of the album of a group: a new folder, or an album that exists (those of dates near the import; where two share a name, where each lies).
+    /// </summary>
     public List<Choice> AlbumOptions()
     {
+        var labels = ImportService.AlbumLabels(Albums);
         var list = new List<Choice> { new(string.Empty, Text.T("Import.NewAlbum")) };
-        list.AddRange(Albums.Select(a => new Choice(a.Id.ToString(CultureInfo.InvariantCulture), a.Name)));
+        list.AddRange(Albums.Select(a => new Choice(a.Id.ToString(CultureInfo.InvariantCulture), labels[a.Id])));
         return list;
     }
 }

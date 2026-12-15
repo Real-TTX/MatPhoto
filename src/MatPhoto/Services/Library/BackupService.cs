@@ -423,11 +423,14 @@ public static class BackupService
 
     /// <summary>
     /// Starts the import of waiting files of a device (the smart import: the analysis, then its review): the ones given (all of one library), else those in its
-    /// library (when none wait there, in the library where most wait) – never those an import that has not ended holds. Needs the role Editor on the library;
-    /// invalid (field <c>items</c>) for a file that is not a waiting one of the device or files of two libraries, a conflict (<c>items</c>) when nothing is left
-    /// to sort. <paramref name="automatic"/>: the automatic sorting (its suggestions are imported unchanged).
+    /// library (when none wait there, in the library where most wait) – never those an import that has not ended holds. A person who sorts while their review of
+    /// the device's files is open goes on there (<see cref="ImportStart.Reopened"/>: all files, or files given that it holds all). Needs the role Editor on the
+    /// library; invalid (field <c>items</c>) for a file that is not a waiting one of the device or files of two libraries, a conflict (<c>items</c>) when nothing
+    /// is left to sort. <paramref name="automatic"/>: the automatic sorting (its suggestions are imported unchanged; it never takes a file an import left waiting
+    /// on purpose, <see cref="BackupItem.SkippedDate"/>).
     /// </summary>
-    public static async Task<LibraryChange<Guid>> SortAsync(AppDbContext db, long userId, Device device, IReadOnlyCollection<long>? ids, bool automatic, CancellationToken ct = default)
+    public static async Task<LibraryChange<ImportStart>> SortAsync(AppDbContext db, long userId, Device device, IReadOnlyCollection<long>? ids, bool automatic,
+        CancellationToken ct = default)
     {
         List<BackupItem> items;
         if (ids is not null)
@@ -435,42 +438,50 @@ public static class BackupService
             items = await db.BackupItems.AsNoTracking().Where(b => b.DeviceId == device.Id && ids.Contains(b.Id)).ToListAsync(ct);
             if (ids.Count == 0 || items.Count != ids.Count || items.Any(b => b.State != BackupState.Waiting || b.StorageId is null || b.Path is null))
             {
-                return LibraryChange<Guid>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.BackupItems"), "items");
+                return LibraryChange<ImportStart>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.BackupItems"), "items");
             }
 
             if (items.Select(b => b.StorageId).Distinct().Count() > 1)
             {
-                return LibraryChange<Guid>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.BackupOneLibrary"), "items");
+                return LibraryChange<ImportStart>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.BackupOneLibrary"), "items");
             }
         }
         else
         {
-            var all = await db.BackupItems.AsNoTracking().Where(b => b.DeviceId == device.Id && b.State == BackupState.Waiting && b.StorageId != null && b.Path != null).ToListAsync(ct);
+            var all = await db.BackupItems.AsNoTracking().Where(b => b.DeviceId == device.Id && b.State == BackupState.Waiting && b.StorageId != null && b.Path != null
+                && (!automatic || b.SkippedDate == null)).ToListAsync(ct);
             var library = device.LibraryId is { } own && all.Any(b => b.StorageId == own) ? own : all.GroupBy(b => b.StorageId).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
             items = all.Where(b => b.StorageId == library).ToList();
         }
 
         if (items.Count == 0)
         {
-            return LibraryChange<Guid>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.BackupNothing"), "items");
+            return LibraryChange<ImportStart>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.BackupNothing"), "items");
         }
 
         var storageId = items[0].StorageId!.Value;
         var found = await StorageAccess.FindAsync(db, userId, storageId, ct: ct);
         if (found is not { Storage.IsLibrary: true } || found.Value.Role < AccessRole.Editor || found.Value.Storage.IsReadOnly)
         {
-            return LibraryChange<Guid>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
+            return LibraryChange<ImportStart>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
         }
 
         var held = await ImportFolders.HeldAsync(db, storageId, null, ct);
         var free = items.Where(b => !held.Contains(b.Path!)).ToList();
-        if (free.Count == 0)
+        var folder = await db.ImportFolders.Where(f => f.DeviceId == device.Id && f.StorageId == storageId).Select(f => f.Path).FirstOrDefaultAsync(ct)
+            ?? ImportFolders.TopOf(found.Value.Storage, items[0].Path!) ?? AlbumNames.ParentOf(items[0].Path!);
+
+        // the person's review of these files is open: they go on there (never a second import of one folder, never a dead end)
+        if (!automatic && (ids is null || free.Count == 0) && await ImportFolders.OpenReviewAsync(db, userId, storageId, folder, ct) is { } open)
         {
-            return LibraryChange<Guid>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.BackupHeld"), "items");
+            return LibraryChange<ImportStart>.Success(new ImportStart(open, Reopened: true));
         }
 
-        var folder = await db.ImportFolders.Where(f => f.DeviceId == device.Id && f.StorageId == storageId).Select(f => f.Path).FirstOrDefaultAsync(ct)
-            ?? ImportFolders.TopOf(found.Value.Storage, free[0].Path!) ?? AlbumNames.ParentOf(free[0].Path!);
+        if (free.Count == 0)
+        {
+            return LibraryChange<ImportStart>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.BackupHeld"), "items");
+        }
+
         var session = await ImportService.CreateInboxAsync(db, userId, found.Value.Storage, folder,
             free.Select(b => new ImportItem
             {
@@ -478,7 +489,7 @@ public static class BackupService
             }).ToList(), automatic, ct);
         ActivityLog.Add(db, userId, "import", device.Name, $"{free.Count} files{(automatic ? ", automatic" : string.Empty)}", storageId: storageId);
         await db.SaveChangesAsync(ct);
-        return LibraryChange<Guid>.Success(session.Token);
+        return LibraryChange<ImportStart>.Success(new ImportStart(session.Token));
     }
 
     /// <summary>
@@ -560,15 +571,17 @@ public static class BackupService
 
     /// <summary>
     /// The devices whose files are sorted by themselves and are due – they uploaded nothing for <see cref="AutoSortQuiet"/>, their last automatic import is at
-    /// least <see cref="AutoSortEvery"/> ago, files wait – each get an import of their waiting files, marked automatic (the worker takes the suggestions as they
-    /// are). A device whose import cannot start now (its files held, no right) is tried again an hour later. Answers the imports started.
+    /// least <see cref="AutoSortEvery"/> ago, files wait that no import left waiting on purpose (<see cref="BackupItem.SkippedDate"/>) – each get an import of
+    /// those files, marked automatic (the worker takes the suggestions as they are). A device whose import cannot start now (its files held, no right) is tried
+    /// again an hour later. Answers the imports started.
     /// </summary>
     public static async Task<int> AutoSortAsync(AppDbContext db, DateTime now, CancellationToken ct = default)
     {
         var quiet = now - AutoSortQuiet;
         var every = now - AutoSortEvery;
         var due = await db.Devices.Where(d => d.AutoSort && d.LibraryId != null && d.LastBackupDate != null && d.LastBackupDate <= quiet
-            && (d.AutoSortDate == null || d.AutoSortDate <= every) && db.BackupItems.Any(b => b.DeviceId == d.Id && b.State == BackupState.Waiting)).ToListAsync(ct);
+            && (d.AutoSortDate == null || d.AutoSortDate <= every) && db.BackupItems.Any(b => b.DeviceId == d.Id && b.State == BackupState.Waiting && b.SkippedDate == null))
+            .ToListAsync(ct);
         var started = 0;
         foreach (var device in due)
         {
@@ -582,11 +595,19 @@ public static class BackupService
     }
 
     /// <summary>
-    /// After the run of an import of an import folder: the waiting files of devices it imported are <see cref="BackupState.Imported"/> where it put them (the
-    /// photo is looked up once a scan recorded it), those the library had already <see cref="BackupState.There"/> (their copy went into the trash).
+    /// After the run of an import of an import folder (also one that failed halfway): the waiting files of devices it imported are
+    /// <see cref="BackupState.Imported"/> where it put them, in the library it put them in (the photo is looked up once a scan recorded it), those it discarded
+    /// <see cref="BackupState.Discarded"/>, those the library had already <see cref="BackupState.There"/> (their copy went into the trash). A file it left
+    /// waiting on purpose – an automatic import (whatever kept it), or a person's review that skipped it, switched its group off or could not read it – gets
+    /// <see cref="BackupItem.SkippedDate"/>, so the automatic sorting does not take it again; a file a person's run could not move waits without it.
     /// </summary>
-    internal static async Task ImportedAsync(AppDbContext db, long storageId, long? targetStorageId, IReadOnlyList<ImportItem> items, CancellationToken ct)
+    internal static async Task ImportedAsync(AppDbContext db, ImportSession session, IReadOnlyList<ImportItem> items, IReadOnlyDictionary<long, ImportGroup> groups,
+        CancellationToken ct)
     {
+        var storageId = session.SourceStorageId!.Value;
+        var now = DateTime.UtcNow;
+        bool Left(ImportItem item) => session.Automatic || item.ImportGroupId is not { } groupId || !groups.TryGetValue(groupId, out var group) || !group.Include
+            || item.Fate == ImportFate.Skip;
         var byPath = items.GroupBy(i => i.SourcePath, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         foreach (var chunk in byPath.Keys.Chunk(1000))
         {
@@ -595,9 +616,10 @@ public static class BackupService
             foreach (var backup in backups)
             {
                 var item = byPath[backup.Path!];
+                backup.SkippedDate = null;
                 if (item.State == ImportItemState.Imported && item.TargetPath is { } target)
                 {
-                    (backup.State, backup.Path, backup.StorageId, backup.MediaId) = (BackupState.Imported, target, targetStorageId ?? storageId, null);
+                    (backup.State, backup.Path, backup.StorageId, backup.MediaId) = (BackupState.Imported, target, item.TargetStorageId ?? session.TargetStorageId ?? storageId, null);
                 }
                 else if (item.State == ImportItemState.Discarded)
                 {
@@ -607,6 +629,10 @@ public static class BackupService
                 else if (item.State == ImportItemState.Skipped && (item.DuplicateOfMediaId is not null || item.DuplicateOfItemId is not null))
                 {
                     (backup.State, backup.Path, backup.MediaId) = (BackupState.There, null, item.DuplicateOfMediaId);
+                }
+                else if (Left(item))
+                {
+                    backup.SkippedDate = now;
                 }
             }
 
@@ -635,7 +661,7 @@ public static class BackupService
             var sorted = await SortAsync(db, userId, device, null, automatic: false, ct);
             if (sorted.Ok)
             {
-                token = sorted.Value;
+                token = sorted.Value!.Token;
             }
             else if (sorted.Status != ChangeStatus.Conflict)
             {
@@ -703,11 +729,14 @@ public static class BackupService
         return true;
     }
 
-    /// <summary>Starts the import of the waiting files of a device of the person (the button Einsortieren); not found when it is not theirs.</summary>
-    public static async Task<LibraryChange<Guid>> SortAsync(AppDbContext db, long userId, long deviceId, CancellationToken ct = default)
+    /// <summary>
+    /// Starts the import of the waiting files of a device of the person (the button Einsortieren), or answers their open review of them; not found when it is not
+    /// theirs.
+    /// </summary>
+    public static async Task<LibraryChange<ImportStart>> SortAsync(AppDbContext db, long userId, long deviceId, CancellationToken ct = default)
         => await db.Devices.FirstOrDefaultAsync(d => d.Id == deviceId && d.UserId == userId, ct) is { } device
             ? await SortAsync(db, userId, device, null, automatic: false, ct)
-            : LibraryChange<Guid>.Fail(ChangeStatus.NotFound);
+            : LibraryChange<ImportStart>.Fail(ChangeStatus.NotFound);
 
     // ---- the pieces ---------------------------------------------------------------------------------------------------------------------------------
 
