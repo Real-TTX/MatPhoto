@@ -2,60 +2,96 @@
 @model MatPhoto.Pages.Import.ReviewModel
 @{
     var v = Model.Import;
+    var files = v.Groups.Sum(g => g.Items.Count);
     ViewData["Title"] = L["Import.Review"].Value;
-    ViewData["PageSub"] = L["Import.State." + v.State].Value;
+    ViewData["PageSub"] = v.State == ImportState.Review ? L["Import.Summary", files, v.Groups.Count].Value : L["Import.State." + v.State].Value;
     ViewData["NavKey"] = "imports";
     ViewData["Crumbs"] = new List<(string, string?)> { (L["Import.History"].Value, "/Import/History"), (L["Import.Review"].Value, null) };
     var running = v.State is ImportState.Collecting or ImportState.Analyzing or ImportState.Importing;
     var percent = v.TotalCount == 0 ? 0 : (int)Math.Round(100.0 * v.DoneCount / v.TotalCount);
-    var groupsTotal = v.Groups.Sum(g => g.Items.Count);
     var token = v.Token.ToString("n");
+    var culture = System.Globalization.CultureInfo.CurrentUICulture;
+    // what becomes of the files when the import is cancelled: they wait again, uploads are deleted, a folder of a storage stays as it is
+    var cancelText = v.Inbox ? "Import.CancelConfirmInbox" : v.Source == ImportSource.Upload ? "Import.CancelConfirm" : "Import.CancelConfirmStorage";
     const int StripShown = 14;
 
-    // a file of the import in a strip: a click shows it large (import.js); the ones after the first few wait behind "+N". A file of a group shows its fate of its
-    // own (Ablehnen, Verwerfen) and can be given one in the viewer (data-fate); one a rule names says why (data-rule).
-    void Tile(ImportItemView i, bool later, bool decidable = false)
+    // a file of the import in a strip: a click shows it large (import.js). "group": a file of an album, with its own action (data-fate) and a box to select it;
+    // "copy": the same file again under Aussortieren (the viewer shows it among the files of the albums); "duplicate": a file already in the library.
+    void Tile(ImportItemView i, string kind, bool later)
     {
-        var place = i.City ?? i.Country;
-        var sub = string.Join(" · ", new[] { i.TakenDate?.ToString("g", System.Globalization.CultureInfo.CurrentUICulture), i.SourcePath.Contains('/') ? i.SourcePath : null, i.CameraModel, place }
-            .Where(s => !string.IsNullOrEmpty(s)));
-        var fate = i.Fate is { } own ? ReviewModel.FateName(own) : i.RuleDismissed ? "keep" : "";
-        <button type="button" class="md-strip__item@(fate is "reject" or "discard" ? " is-fate-" + fate : "")" title="@i.FileName" aria-label="@i.FileName" hidden="@later" data-import-item="@i.Id" data-name="@i.FileName" data-sub="@sub"
-                data-video="@(i.Type == MediaType.Video ? "1" : "0")" data-thumb="@(i.HasThumb ? "1" : "0")" data-decidable="@(decidable ? "1" : null)" data-fate="@(decidable ? fate : null)"
-                data-rule="@(decidable && i.Rule is not null && !i.RuleDismissed ? i.Rule : null)">
-            @if (i.HasThumb)
+        var sub = string.Join(" · ", new[] { i.TakenDate?.ToString("g", culture), i.CameraModel, i.City ?? i.Country }.Where(s => !string.IsNullOrEmpty(s)));
+        var fate = kind == "duplicate" ? null : Model.FateOf(i);
+        <div class="md-strip__item" id="@(kind == "group" ? "Item" + i.Id : null)" data-import-item="@i.Id" data-kind="@kind" data-name="@i.FileName" data-sub="@sub"
+             data-video="@(i.Type == MediaType.Video ? "1" : "0")" data-thumb="@(i.HasThumb ? "1" : "0")" data-fate="@fate"
+             data-rule="@(kind != "duplicate" && i.Rule is not null && !i.RuleDismissed ? i.Rule : null)" hidden="@later">
+            <button type="button" class="md-strip__open" title="@i.FileName" aria-label="@i.FileName">
+                @if (i.HasThumb)
+                {
+                    <img src="/import/@token/thumb/@i.Id" alt="" loading="lazy" decoding="async" draggable="false" />
+                }
+                else
+                {
+                    @Ui.Icon(i.Type == MediaType.Video ? "video" : "image")
+                }
+                @if (i.Type == MediaType.Video) { <span class="md-strip__badge">@Ui.Icon("play")</span> }
+                @if (kind != "duplicate") { <span class="md-strip__fate" aria-hidden="true">@Ui.Icon("x")@Ui.Icon("trash")@Ui.Icon("clock")</span> }
+            </button>
+            @if (kind == "group")
             {
-                <img src="/import/@token/thumb/@i.Id" alt="" loading="lazy" decoding="async" draggable="false" />
+                <input type="checkbox" class="md-strip__check" data-select aria-label="@L["Import.Select", i.FileName]" />
             }
-            else
+        </div>
+    }
+
+    void Strip(IReadOnlyList<ImportItemView> items, string kind, int shown)
+    {
+        <div class="md-strip" data-import-strip>
+            @for (var k = 0; k < items.Count; k++)
             {
-                @Ui.Icon(i.Type == MediaType.Video ? "video" : "image")
+                Tile(items[k], kind, k >= shown);
             }
-            @if (i.Type == MediaType.Video) { <span class="md-strip__badge">@Ui.Icon("play")</span> }
-            @if (decidable) { <span class="md-strip__fate" aria-hidden="true">@Ui.Icon("x")@Ui.Icon("trash")</span> }
-        </button>
+            @if (items.Count > shown)
+            {
+                <button type="button" class="md-strip__more" data-strip-more aria-label="@L["Import.ShowAll", items.Count]" title="@L["Import.ShowAll", items.Count]">+@(items.Count - shown)</button>
+            }
+        </div>
     }
 }
 
 @if (running)
 {
-    <div class="mat-card" data-import-status="@v.Token.ToString("n")">
+    <div class="mat-card" data-import-status="@token">
         <div class="mat-card__body md-progress">
             <p class="md-progress__text"><span class="mat-spinner mat-spinner--sm" aria-hidden="true"></span> <span data-progress-text>@L[v.State == ImportState.Importing ? "Import.Importing" : "Import.Analyzing", v.DoneCount, v.TotalCount]</span></p>
             <div class="mat-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@percent"><span class="mat-meter__fill" data-progress-bar data-value="@percent"></span></div>
             <p class="mat-hint">@L["Import.Background"]</p>
         </div>
+        @if (v.State != ImportState.Importing)
+        {
+            <form class="mat-card__foot" method="post" asp-page-handler="Cancel">
+                <button type="submit" class="mat-btn mat-btn--ghost mat-btn--sm" data-confirm="@L[cancelText]">@Ui.Icon("x")<span>@L["Import.Cancel"]</span></button>
+            </form>
+        }
     </div>
 }
 else if (v.State == ImportState.Done)
 {
-    <div class="mat-alert mat-alert--success" role="status">@Ui.Icon("check-circle")<div class="mat-alert__body"><strong>@L["Import.Done", v.ImportedCount]</strong> @L["Import.DoneText", v.SkippedCount, v.FailedCount]@if (v.Stayed > 0) { @(" ")@L["Import.Stayed", v.Stayed] }@if (v.RejectedCount + v.DiscardedCount > 0) { @(" ")@L["Import.DoneFates", v.RejectedCount, v.DiscardedCount] }</div></div>
+    var facts = new List<string>();
+    if (v.SkippedCount > 0) { facts.Add(L["Import.DoneDuplicates", v.SkippedCount].Value); }
+    if (v.FailedCount > 0) { facts.Add(L["Import.DoneFailed", v.FailedCount].Value); }
+    if (v.RejectedCount > 0) { facts.Add(L["Import.DoneRejected", v.RejectedCount].Value); }
+    if (v.DiscardedCount > 0) { facts.Add(L["Import.DoneDiscarded", v.DiscardedCount].Value); }
+    if (v.Stayed > 0) { facts.Add(L["Import.Stayed", v.Stayed].Value); }
+    <div class="mat-alert mat-alert--success" role="status">@Ui.Icon("check-circle")<div class="mat-alert__body">
+        <p class="md-done"><strong>@L["Import.Done", v.ImportedCount]</strong>@if (v.Waiting > 0) { <span class="md-done__sep" aria-hidden="true">·</span><a href="/Import">@L["Import.StillWaiting", v.Waiting]</a> }@foreach (var fact in facts) { <span class="md-done__sep" aria-hidden="true">·</span><span>@fact</span> }</p>
+        @if (v.ImportedCount > 0) { <p class="md-muted">@L["Import.DoneScan"]</p> }
+    </div></div>
     <div class="md-cards">
-        @foreach (var g in v.Groups.Where(g => g.Include && g.Items.Any(i => i.State == ImportItemState.Imported)))
+        @foreach (var g in v.Groups.Where(g => g.Items.Any(i => i.State == ImportItemState.Imported)))
         {
             var first = g.Items.FirstOrDefault(i => i.HasThumb && i.State == ImportItemState.Imported);
             <div class="md-card">
-                <span class="md-card__media">@if (first is not null) { <img src="/import/@v.Token.ToString("n")/thumb/@first.Id" alt="" loading="lazy" /> } else { @Ui.Icon("album", "md-card__placeholder") }</span>
+                <span class="md-card__media">@if (first is not null) { <img src="/import/@token/thumb/@first.Id" alt="" loading="lazy" /> } else { @Ui.Icon("album", "md-card__placeholder") }</span>
                 <span class="md-card__body"><span class="md-card__title">@g.Name</span><span class="md-card__meta">@L["Import.Files", g.Items.Count(i => i.State == ImportItemState.Imported)]@(AlbumText.Places(g.Items.Select(i => (i.City, i.Country))) is { } where ? " · " + where : "")</span></span>
             </div>
         }
@@ -72,103 +108,128 @@ else if (v.State is ImportState.Failed or ImportState.Cancelled)
 }
 else
 {
-    <form class="mat-form" method="post" novalidate data-import-review>
+    <form class="mat-form md-review" method="post" novalidate data-import-review data-can-skip="@(v.CanSkip ? "1" : "0")">
         <partial name="_FormSummary" model="ViewData.ModelState" />
         <input type="hidden" name="ItemFates" value="@Model.ItemFatesJson()" data-item-fates />
-        <div class="mat-alert mat-alert--info" role="note">@Ui.Icon("wand")<div class="mat-alert__body"><strong>@L["Import.Suggested", v.Groups.Count, groupsTotal]</strong> @L["Import.SuggestedText"]</div></div>
+        <input type="hidden" name="MoveItems" value="" data-move-items />
 
-        <div class="mat-card">
-            <div class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("server")@L["Import.Target"]</h2></div>
+        <section class="mat-card" aria-labelledby="review-target">
+            <div class="mat-card__head"><h2 class="mat-card__title" id="review-target">@Ui.Icon("folder")@L["Import.Target"]</h2></div>
             <div class="mat-card__body mat-form">
-                <md-field name="TargetStorageId" kind="radios" label="@L["Import.TargetStorage"]" value="@Model.TargetStorageId" options="Model.Targets" />
-                <md-field name="TargetFolder" label="@L["Import.TargetFolder"]" value="@Model.TargetFolder" maxlength="2000" optional mono hint="@L["Import.TargetFolder.Hint"]" autocomplete="off" />
-                @if (v.InPlace)
+                @if (Model.Targets.Count == 1)
                 {
-                    <div class="mat-alert mat-alert--info" role="note">@Ui.Icon("wand")<div class="mat-alert__body"><strong>@L["Import.InPlace", v.SourceName ?? ""]</strong> @L["Import.InPlaceText"]</div></div>
-                }
-                else if (v.Source == ImportSource.Storage)
-                {
-                    <p class="mat-hint">@Ui.Icon(v.MoveFiles ? "folder-open" : "copy") @L[v.MoveFiles ? "Import.WillMove" : "Import.WillCopy", v.SourceName ?? "", v.SourcePath ?? ""]</p>
-                }
-            </div>
-        </div>
-
-        @for (var n = 0; n < v.Groups.Count; n++)
-        {
-            var g = v.Groups[n];
-            var idName = $"Groups[{n}]";
-            var errorKey = $"Group{g.Id}";
-            <section class="mat-card md-group" aria-labelledby="group-@g.Id">
-                <input type="hidden" name="@($"{idName}.Id")" value="@g.Id" />
-                <div class="mat-card__head md-group__head">
-                    <h2 class="mat-card__title" id="group-@g.Id">@Ui.Icon(g.Reason switch { "screenshots" => "screenshot", "nodate" => "calendar", "place" => "map-pin", "folder" => "folder", _ => "album" })<span>@L["Import.Group", n + 1]</span></h2>
-                    <span class="mat-pill mat-pill--plain">@L["Import.Reason." + g.Reason]</span>
-                    <span class="md-group__meta">@AlbumText.Dates(null, g.StartDate, g.EndDate) · @L["Import.Files", g.Items.Count]</span>
-                </div>
-                <div class="mat-card__body mat-form">
-                    @{
-                        var places = AlbumText.Places(g.Items.Select(i => (i.City, i.Country)));
-                        var located = g.Items.Count(i => i.City is not null || i.Country is not null);
-                    }
-                    <p class="md-group__place@(places is null ? " is-unknown" : "")">
-                        @Ui.Icon("map-pin")
-                        @if (places is null)
-                        {
-                            <span>@L["Import.NoPlace"]</span>
-                        }
-                        else
-                        {
-                            <span>@places</span>
-                            @if (located < g.Items.Count) { <small>@L["Import.PlaceCount", located, g.Items.Count]</small> }
-                        }
-                    </p>
-                    <div class="md-strip" data-import-strip>
-                        @for (var k = 0; k < g.Items.Count; k++)
-                        {
-                            Tile(g.Items[k], k >= StripShown, decidable: true);
-                        }
-                        @if (g.Items.Count > StripShown)
-                        {
-                            <button type="button" class="md-strip__more" data-strip-more aria-label="@L["Import.ShowAll", g.Items.Count]" title="@L["Import.ShowAll", g.Items.Count]">+@(g.Items.Count - StripShown)</button>
-                        }
-                    </div>
+                    // one library: named, not chosen
                     <div class="mat-form__grid">
                         <div class="mat-field">
-                            <label class="mat-label" for="group-name-@g.Id">@L["Import.AlbumName"]</label>
-                            <input class="mat-input mat-mono" id="group-name-@g.Id" name="@($"{idName}.Name")" value="@g.Name" maxlength="120" autocomplete="off" />
-                            <span class="mat-hint">@L["Import.AlbumName.Hint", DateTime.Today.ToString(Model.DateFormat, System.Globalization.CultureInfo.InvariantCulture)]</span>
-                            @if (ViewData.ModelState.TryGetValue(errorKey, out var entry) && entry.Errors.Count > 0)
-                            {
-                                <span class="mat-error">@entry.Errors[0].ErrorMessage</span>
-                            }
+                            <span class="mat-label">@L["Import.TargetStorage"]</span>
+                            <p class="md-review__library" id="TargetStorageId">@Ui.Icon("server")<span>@Model.Targets[0].Label</span></p>
+                            <input type="hidden" name="TargetStorageId" value="@Model.Targets[0].Value" />
                         </div>
-                        <md-field name="@($"{idName}.Album")" id="@($"group-album-{g.Id}")" kind="select" label="@L["Import.Into"]" value="@(g.ExistingAlbumId?.ToString() ?? "")" options="Model.AlbumOptions()" />
+                        <md-field name="TargetFolder" label="@L["Import.TargetFolder"]" value="@Model.TargetFolder" maxlength="2000" optional mono hint="@L["Import.TargetFolder.Hint"]" autocomplete="off" />
                     </div>
-                    <md-field name="@($"{idName}.Fate")" id="@($"group-fate-{g.Id}")" kind="select" label="@L["Import.Fate"]" value="@ReviewModel.FateValue(g)" options="ReviewModel.FateOptions()" hint="@L["Import.Fate.Hint"]" />
+                }
+                else
+                {
+                    <md-field name="TargetStorageId" kind="radios" label="@L["Import.TargetStorage"]" value="@Model.TargetStorageId" options="Model.Targets" />
+                    <md-field name="TargetFolder" label="@L["Import.TargetFolder"]" value="@Model.TargetFolder" maxlength="2000" optional mono hint="@L["Import.TargetFolder.Hint"]" autocomplete="off" />
+                }
+                @if (v.InPlace)
+                {
+                    <p class="mat-hint md-review__source">@Ui.Icon("info") <span><strong>@L["Import.InPlace", v.SourceName ?? ""]</strong> @L["Import.InPlaceText"]</span></p>
+                }
+                else if (v.Source == ImportSource.Storage && !v.Inbox)
+                {
+                    <p class="mat-hint md-review__source">@Ui.Icon(v.MoveFiles ? "folder-open" : "copy") <span>@L[v.MoveFiles ? "Import.WillMove" : "Import.WillCopy", v.SourceName ?? "", v.SourcePath ?? ""]</span></p>
+                }
+            </div>
+        </section>
+
+        <div class="md-review__groups" data-review-groups>
+            @for (var n = 0; n < v.Groups.Count; n++)
+            {
+                var g = v.Groups[n];
+                var idName = $"Groups[{n}]";
+                var shown = Model.Shown(g);
+                var title = shown.Title;
+                var meta = new[] { AlbumText.Dates(null, g.StartDate, g.EndDate), AlbumText.Places(g.Items.Select(i => (i.City, i.Country))), L["Import.Files", g.Items.Count].Value }
+                    .Where(s => !string.IsNullOrEmpty(s));
+                ViewData.ModelState.TryGetValue($"Group{g.Id}", out var entry);
+                var error = entry is { Errors.Count: > 0 } ? entry.Errors[0].ErrorMessage : null;
+                <section class="mat-card md-group@(error is null ? "" : " is-invalid")" id="group-@g.Id" data-group="@g.Id" data-action="@shown.Action" aria-labelledby="group-title-@g.Id">
+                    <input type="hidden" name="@($"{idName}.Id")" value="@g.Id" />
+                    <div class="mat-card__head md-group__head">
+                        <div class="md-group__heading">
+                            <h2 class="mat-card__title md-group__title" id="group-title-@g.Id" data-group-title>@title</h2>
+                            <p class="md-group__meta">@string.Join(" · ", meta)</p>
+                        </div>
+                        @if (v.Groups.Count > 1)
+                        {
+                            <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" data-menu-toggle="group-menu-@g.Id" aria-haspopup="menu" aria-expanded="false" aria-label="@L["Import.GroupMenu", title]" data-tip="@L["Import.MergeInto"]">@Ui.Icon("more-vertical")</button>
+                            <div class="mat-menu md-review__menu" id="group-menu-@g.Id" role="menu" aria-label="@L["Import.MergeInto"]" hidden>
+                                <p class="md-review__menu-title">@L["Import.MergeInto"]</p>
+                                @foreach (var other in v.Groups.Where(o => o.Id != g.Id))
+                                {
+                                    <button type="submit" class="mat-menu__item" role="menuitem" asp-page-handler="Merge" name="Merge" value="@($"{g.Id}:{other.Id}")">@Ui.Icon("album")<span data-group-label="@other.Id">@Model.Shown(other).Title</span></button>
+                                }
+                            </div>
+                        }
+                    </div>
+                    <div class="mat-card__body md-group__body">
+                        @{ Strip(g.Items, "group", StripShown); }
+                        <div class="md-group__fields">
+                            <div class="mat-field" data-group-name-field hidden="@(shown.Album != ReviewModel.NewAlbum)">
+                                <label class="mat-label" for="group-name-@g.Id">@L["Import.AlbumName"]</label>
+                                <input class="mat-input" id="group-name-@g.Id" name="@($"{idName}.Name")" value="@shown.Name" maxlength="120" autocomplete="off" data-group-name />
+                                <span class="mat-error" aria-live="polite"></span>
+                            </div>
+                            <md-field name="@($"{idName}.Album")" id="@($"group-album-{g.Id}")" kind="select" label="@L["Import.Into"]" value="@shown.Album" options="Model.AlbumOptions(g)" />
+                            <md-field name="@($"{idName}.Fate")" id="@($"group-fate-{g.Id}")" kind="select" label="@L["Import.Fate"]" value="@shown.Action" options="ReviewModel.FateOptions(v.CanSkip)" />
+                        </div>
+                        @if (error is not null)
+                        {
+                            <p class="mat-error" id="Group@(g.Id)">@error</p>
+                        }
+                    </div>
+                </section>
+            }
+
+            @if (v.Groups.Count > 0)
+            {
+                <div class="md-selbar mat-bulk md-review__selbar" data-review-selbar role="toolbar" aria-label="@L["Import.Selection"]" hidden>
+                    <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon" data-sel-clear aria-label="@L["Import.ClearSelection"]" data-tip="@L["Import.ClearSelection"]">@Ui.Icon("x")</button>
+                    <span class="mat-bulk__count" data-sel-count aria-live="polite"></span>
+                    <button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-menu-toggle="review-move-menu" aria-haspopup="menu" aria-expanded="false">@Ui.Icon("arrow-right")<span>@L["Import.MoveTo"]</span></button>
+                    <div class="mat-menu md-review__menu" id="review-move-menu" role="menu" aria-label="@L["Import.MoveTo"]" hidden>
+                        @foreach (var g in v.Groups)
+                        {
+                            <button type="submit" class="mat-menu__item" role="menuitem" asp-page-handler="Move" name="MoveTo" value="@g.Id" data-move-to="@g.Id">@Ui.Icon("album")<span data-group-label="@g.Id">@Model.Shown(g).Title</span></button>
+                        }
+                        <div class="mat-menu__sep" role="separator"></div>
+                        <button type="submit" class="mat-menu__item" role="menuitem" asp-page-handler="Move" name="MoveTo" value="new" data-move-to="new">@Ui.Icon("album-plus")<span>@L["Import.NewFromSelection"]</span></button>
+                    </div>
+                    <span class="md-review__fates">
+                        @if (v.CanSkip)
+                        {
+                            <button type="button" class="mat-btn mat-btn--ghost mat-btn--sm" data-sel-fate="skip" aria-label="@L["Import.FateSkip"]" data-tip="@L["Import.FateSkip"]">@Ui.Icon("clock")<span>@L["Import.FateSkip"]</span></button>
+                        }
+                        <button type="button" class="mat-btn mat-btn--ghost mat-btn--sm" data-sel-fate="reject" aria-label="@L["Import.FateReject"]" data-tip="@L["Import.FateReject"]">@Ui.Icon("x")<span>@L["Import.FateReject"]</span></button>
+                        <button type="button" class="mat-btn mat-btn--ghost mat-btn--sm" data-sel-fate="discard" aria-label="@L["Import.FateDiscard"]" data-tip="@L["Import.FateDiscard"]">@Ui.Icon("trash")<span>@L["Import.FateDiscard"]</span></button>
+                        <button type="button" class="mat-btn mat-btn--ghost mat-btn--sm" data-sel-fate="import" aria-label="@L["Import.FateImport"]" data-tip="@L["Import.FateImport"]">@Ui.Icon("check")<span>@L["Import.FateImport"]</span></button>
+                    </span>
                 </div>
-            </section>
-        }
+            }
+        </div>
 
         @if (v.Cleanup is { Count: > 0 } cleanup)
         {
             <details class="mat-card md-cleanup" data-cleanup>
-                <summary class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("wand")@L["Import.Cleanup", cleanup.Count]</h2></summary>
+                <summary class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("filter")@L["Import.Cleanup", cleanup.Count]</h2></summary>
                 <div class="mat-card__body">
                     <p class="mat-hint">@L["Import.Cleanup.Hint"]</p>
                     @foreach (var reason in cleanup.GroupBy(i => (i.Rule, i.RuleAction)))
                     {
                         <h3 class="md-cleanup__reason">@reason.Key.Rule <span class="mat-pill mat-pill--plain">@L["Import.RuleAction." + InboxRules.ActionName(reason.Key.RuleAction ?? InboxRuleAction.Suggest)]</span> <small>@L["Import.Files", reason.Count()]</small></h3>
-                        <div class="md-strip" data-import-strip>
-                            @{ var list = reason.ToList(); }
-                            @for (var k = 0; k < list.Count; k++)
-                            {
-                                Tile(list[k], k >= 40, decidable: true);
-                            }
-                            @if (list.Count > 40)
-                            {
-                                <button type="button" class="md-strip__more" data-strip-more aria-label="@L["Import.ShowAll", list.Count]" title="@L["Import.ShowAll", list.Count]">+@(list.Count - 40)</button>
-                            }
-                        </div>
+                        Strip(reason.ToList(), "copy", 40);
                     }
                     <div class="mat-actions md-cleanup__actions">
                         <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Save" name="CleanupAll" value="discard">@Ui.Icon("trash")<span>@L["Import.Cleanup.DiscardAll"]</span></button>
@@ -188,17 +249,11 @@ else
             <details class="mat-card md-dupes-import">
                 <summary class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("duplicate")@L["Import.Duplicates", v.Duplicates.Count]</h2></summary>
                 <div class="mat-card__body">
-                    <p class="mat-hint">@L["Import.Duplicates.Hint"]</p>
-                    <div class="md-strip" data-import-strip>
-                        @for (var k = 0; k < v.Duplicates.Count; k++)
-                        {
-                            Tile(v.Duplicates[k], k >= 40);
-                        }
-                        @if (v.Duplicates.Count > 40)
-                        {
-                            <button type="button" class="md-strip__more" data-strip-more aria-label="@L["Import.ShowAll", v.Duplicates.Count]" title="@L["Import.ShowAll", v.Duplicates.Count]">+@(v.Duplicates.Count - 40)</button>
-                        }
-                    </div>
+                    @if (v.Inbox)
+                    {
+                        <p class="mat-hint">@L["Import.Duplicates.Inbox"]</p>
+                    }
+                    @{ Strip(v.Duplicates, "duplicate", 40); }
                 </div>
             </details>
         }
@@ -209,7 +264,7 @@ else
                 <ul class="mat-alert__list">@foreach (var i in v.Unreadable.Take(10)) { <li>@i.FileName: @i.Error</li> }</ul></div></div>
         }
 
-        <md-buttons save="@L["Import.Run"]" save-icon="import" back="/Import/History" delete-handler="Cancel" delete-label="@L["Import.Cancel"]" delete-confirm="@L[v.Inbox ? "Import.CancelConfirmInbox" : "Import.CancelConfirm"]">
+        <md-buttons save="@L["Import.Run"]" save-icon="import" back="/Import/History" delete-handler="Cancel" delete-label="@L["Import.Cancel"]" delete-confirm="@L[cancelText]">
             <button type="submit" class="mat-btn mat-btn--secondary md-btn-collapse" asp-page-handler="Save" aria-label="@L["Import.SaveForLater"]" data-tip="@L["Import.SaveForLater"]">@Ui.Icon("save")<span>@L["Import.SaveForLater"]</span></button>
         </md-buttons>
     </form>

@@ -9,10 +9,10 @@ using Microsoft.AspNetCore.Mvc;
 namespace MatPhoto.Pages.Import;
 
 /// <summary>
-/// The start of an import: on top what waits for the person in the import folders of the libraries (their web uploads and the backups of their devices; for an
-/// administrator also the folders nobody owns) – choosing one starts its import –, then files of this device (chosen, a whole folder, or dropped; <c>import.js</c>
-/// sends them one by one into the import folder of the library chosen and starts the analysis), or a folder of a storage (the inbox the phone syncs to, a card
-/// reader), copied or moved. Either way the next page is the review of the suggested albums.
+/// The start of an import: on top what waits for the person (Wartet auf dich) – the folders of the import folders of the libraries (their web uploads and the
+/// backups of their devices; for an administrator also the folders nobody owns; Einsortieren starts the import, a folder with an open review goes on with it)
+/// and the other imports left in review –, then files of this device (chosen, a whole folder, or dropped; <c>import.js</c> sends them one by one into the import
+/// folder of the library chosen and starts the analysis), or a folder of a storage, copied or moved. Either way the next page is the review.
 /// </summary>
 public sealed class IndexModel(AppDbContext db, LibrarySettings settings, StorageConnections connections, ImportWorker worker) : AppPageModel
 {
@@ -27,8 +27,13 @@ public sealed class IndexModel(AppDbContext db, LibrarySettings settings, Storag
     /// <summary>The storages a source may be moved out of (the person is Editor there).</summary>
     public string MovableSources { get; private set; } = string.Empty;
 
-    /// <summary>What waits in the import folders for the person (Wartet auf dich).</summary>
+    /// <summary>What waits in the import folders for the person (Wartet auf dich); a folder with an open review goes on with it.</summary>
     public IReadOnlyList<WaitingFolder> Waiting { get; private set; } = [];
+
+    /// <summary>The other imports the person is not done with (a folder of a storage, an upload into the data volume): Wartet auf dich too.</summary>
+    public IReadOnlyList<OpenImport> Open { get; private set; } = [];
+
+    public string Zone => Me.TimeZone;
 
     /// <summary>The libraries an upload may go into (offered when there are several), and the one chosen at first: the default of the installation.</summary>
     public List<Choice> Libraries { get; private set; } = [];
@@ -90,6 +95,8 @@ public sealed class IndexModel(AppDbContext db, LibrarySettings settings, Storag
         var fixedId = (await InstanceSettingsAsync()).ImportStorageId?.ToString(CultureInfo.InvariantCulture);
         UploadLibrary = Libraries.FirstOrDefault(l => l.Value == fixedId)?.Value ?? Libraries.FirstOrDefault()?.Value ?? string.Empty;
         Waiting = await ImportFolders.WaitingAsync(db, connections, UserId, ct);
+        var listed = Waiting.Where(w => w.Review is not null).Select(w => w.Review!.Value).ToHashSet();
+        Open = (await ImportService.OpenAsync(db, UserId, ct)).Where(o => !listed.Contains(o.Token)).ToList();
     }
 
     private Task<SystemSetting> InstanceSettingsAsync() => Services.SettingsStore.LoadAsync(db, HttpContext.RequestAborted);

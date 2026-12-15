@@ -1,8 +1,8 @@
 /* MatPhoto – the import.
    The start page: files of the device (chosen, a whole folder, or dropped; folders that are dropped are walked) are sent one after the other, three at a time, to
    /live/import/{token}/files with their folder (it helps to name the album) – into the import folder of the library chosen –; then the analysis starts and the
-   review page follows. A folder of a storage is chosen
-   by its path with a small browser of its folders. The review page: while the import works, its progress (asked every two seconds), then the page again. */
+   review page follows. A folder of a storage is chosen by its path with a small browser of its folders. The review page: the actions of the files, the selection
+   and its bar, the viewer; while the import works, its progress (asked every two seconds), then the page again. */
 import { t, el, icon, request, token, toast, debounce } from './util.js';
 
 const PARALLEL = 3;
@@ -201,26 +201,159 @@ if (storageForm) {
   browse();
 }
 
-// ---- the fates of single files (docs/INBOX-RULES.md) -----------------------------------------------------------------------------------
-// A file of a group may have a fate of its own: Ablehnen (imported, rejected), Verwerfen (into the trash) or as its group; a file of "Aufräumen?" may be taken back
-// out (keep). The hidden field ItemFates carries them to the server; every tile of the file (in its group and in "Aufräumen?") shows it.
+// ---- the review --------------------------------------------------------------------------------------------------------------------
+// The albums the analysis suggests, each a card: its name (the heading follows the field), the album it goes into, its action. A file may have an action of
+// its own (Importieren, Ablehnen, Verwerfen, Überspringen; none: as its album) – the hidden field ItemFates carries them to the server, every tile of the
+// file (in its album and under Aussortieren) shows it. Files are selected by their box (Shift: a range, Ctrl or Cmd on the picture: one more); the bar of the
+// selection gives them an action or moves them (the form is posted: the server saves it, then moves). Nothing is saved before the form is sent: leaving the
+// page with changes asks first.
 
-const fateField = document.querySelector('[data-item-fates]');
+const review = document.querySelector('[data-import-review]');
+const fateField = review?.querySelector('[data-item-fates]');
 const fates = (() => { try { return JSON.parse(fateField?.value || '{}'); } catch { return {}; } })();
+const canSkip = review?.dataset.canSkip === '1';
+let dirty = false;
+let leaving = false;
+
+/** The tiles of a file: in its album and, when a rule names it, under Aussortieren. */
+const tilesOf = id => review.querySelectorAll(`[data-import-item="${id}"]:not([data-kind="duplicate"])`);
 
 function setFate(id, fate) {
-  fates[id] = fate;
+  if ((fates[id] || '') === fate) return;
+  if (fate) fates[id] = fate; else fates[id] = '';
   if (fateField) fateField.value = JSON.stringify(fates);
-  for (const tile of document.querySelectorAll(`[data-import-item="${id}"][data-decidable]`)) {
-    tile.dataset.fate = fate;
-    tile.classList.toggle('is-fate-reject', fate === 'reject');
-    tile.classList.toggle('is-fate-discard', fate === 'discard');
-  }
+  for (const tile of tilesOf(id)) tile.dataset.fate = fate;
+  dirty = true;
+}
+
+/** The action given to a file: Importieren takes a file a rule names out of Aussortieren (keep); in the viewer the same action again is "as the album". */
+function nextFate(tile, fate, toggle) {
+  const current = tile.dataset.fate || '';
+  if (fate === 'import' && tile.dataset.rule) return 'keep';
+  return toggle && current === fate ? '' : fate;
+}
+
+/** The album a tile of an album is in: its card, its heading and its action. */
+const groupOf = tile => tile.closest('[data-group]');
+const titleOf = group => group?.querySelector('[data-group-title]')?.textContent.trim() || '';
+
+function moveFiles(ids, target) {
+  const field = review.querySelector('[data-move-items]');
+  const button = review.querySelector(`[data-move-to="${target}"]`);
+  if (!field || !button || !ids.length) return;
+  field.value = ids.join(',');
+  leaving = true;
+  review.requestSubmit(button);
+}
+
+if (review) {
+  // the heading of a card and its name in every menu follow the field; an album chosen hides the name (the album keeps its own)
+  const label = (group, text) => {
+    group.querySelector('[data-group-title]').textContent = text;
+    for (const n of review.querySelectorAll(`[data-group-label="${group.dataset.group}"]`)) n.textContent = text;
+  };
+  const albumOf = group => {
+    const input = group.querySelector('input[name$=".Album"]');
+    return input?.value && input.value !== 'new' ? (input.closest('.mat-picker')?.querySelector('.mat-picker__value')?.textContent.trim() || '') : '';
+  };
+  review.addEventListener('input', e => {
+    if (e.target.matches('[data-select]')) return;
+    dirty = true;
+    const group = e.target.closest('[data-group]');
+    if (group && e.target.matches('[data-group-name]') && !albumOf(group)) label(group, e.target.value.trim());
+  });
+  review.addEventListener('change', e => {
+    if (e.target.matches('[data-select]')) return;
+    dirty = true;
+    const group = e.target.closest('[data-group]');
+    if (!group) return;
+    if (e.target.name?.endsWith('.Fate')) group.dataset.action = e.target.value;
+    if (e.target.name?.endsWith('.Album')) {
+      const album = albumOf(group);
+      const field = group.querySelector('[data-group-name-field]');
+      if (field) field.hidden = !!album;
+      label(group, album || group.querySelector('[data-group-name]')?.value.trim() || '');
+    }
+  });
+  review.addEventListener('submit', () => { leaving = true; });
+  window.addEventListener('beforeunload', e => {
+    if (dirty && !leaving) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  // ---- the selection
+  const bar = review.querySelector('[data-review-selbar]');
+  const count = bar?.querySelector('[data-sel-count]');
+  const selected = new Set();
+  let anchor = null;
+  const visible = () => [...review.querySelectorAll('[data-kind="group"]')].filter(tile => !tile.hidden);
+
+  const mark = (tile, on) => {
+    const id = tile.dataset.importItem;
+    if (on) selected.add(id); else selected.delete(id);
+    tile.classList.toggle('is-selected', on);
+    const box = tile.querySelector('[data-select]');
+    if (box) box.checked = on;
+  };
+  const range = (from, to) => {
+    const all = visible();
+    const a = all.indexOf(from), b = all.indexOf(to);
+    if (a < 0 || b < 0) { mark(to, true); return; }
+    for (const tile of all.slice(Math.min(a, b), Math.max(a, b) + 1)) mark(tile, true);
+  };
+  const refresh = () => {
+    review.classList.toggle('has-selection', selected.size > 0);
+    if (!bar) return;
+    bar.hidden = selected.size === 0;
+    count.textContent = t('Import.Selected', selected.size);
+    review.querySelector('[data-move-items]').value = [...selected].join(',');
+    // the album every file chosen is in already is no place to move them to
+    const groups = new Set([...selected].map(id => groupOf(review.querySelector(`[data-kind="group"][data-import-item="${id}"]`))?.dataset.group));
+    for (const item of bar.querySelectorAll('[data-move-to]')) {
+      item.hidden = groups.size === 1 && groups.has(item.dataset.moveTo);
+    }
+  };
+  const clear = () => { for (const id of [...selected]) for (const tile of review.querySelectorAll(`[data-kind="group"][data-import-item="${id}"]`)) mark(tile, false); anchor = null; refresh(); };
+
+  review.addEventListener('click', e => {
+    const box = e.target.closest('[data-select]');
+    if (box) {
+      const tile = box.closest('[data-import-item]');
+      if (e.shiftKey && anchor && anchor !== tile) range(anchor, tile); else mark(tile, box.checked);
+      anchor = tile;
+      refresh();
+      return;
+    }
+    const open = e.target.closest('.md-strip__open');
+    const tile = open?.closest('[data-kind="group"]');
+    if (tile && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.shiftKey && anchor) range(anchor, tile); else mark(tile, !selected.has(tile.dataset.importItem));
+      anchor = tile;
+      refresh();
+    }
+  }, true);
+  bar?.addEventListener('click', e => {
+    if (e.target.closest('[data-sel-clear]')) { clear(); return; }
+    const action = e.target.closest('[data-sel-fate]')?.dataset.selFate;
+    if (!action) return;
+    for (const id of selected) {
+      const tile = review.querySelector(`[data-kind="group"][data-import-item="${id}"]`);
+      if (tile) setFate(id, nextFate(tile, action, false));
+    }
+    clear();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !selected.size || document.documentElement.classList.contains('md-viewer-open')) return;
+    if (document.querySelector('.mat-menu:not([hidden]), dialog[open]')) return;
+    clear();
+  });
 }
 
 // ---- looking at the files of an import ------------------------------------------------------------------------------------------------
-// A click on a file of the review page shows it large, on black like the viewer of the grid: the preview of the cache (a video plays from its original), the next and
-// the previous file loaded ahead, the arrow keys and a swipe go through every file of the page, Escape or a swipe down closes. "+N" shows the rest of a strip.
+// A click on a file shows it large, on black like the viewer of the grid: the preview of the cache (a video plays from its original), the next and the previous
+// file loaded ahead, the arrow keys and a swipe go through the files of the albums (a file already in the library: through those), Escape or a swipe down
+// closes. The viewer gives a file of an album its action (U, X, Delete, S) and moves it into another album. "+N" shows the rest of a strip.
 
 const tiles = [...document.querySelectorAll('[data-import-item]')];
 if (tiles.length) {
@@ -235,36 +368,50 @@ if (tiles.length) {
       more.remove();
       return;
     }
-    const tile = e.target.closest('[data-import-item]');
-    if (tile) (viewer ||= new ImportViewer(tiles, url)).show(tiles.indexOf(tile));
+    const open = e.target.closest('.md-strip__open');
+    const tile = open?.closest('[data-import-item]');
+    if (!tile) return;
+    // the files of the albums (a copy under Aussortieren shows its file there); a file already in the library among those
+    const kind = tile.dataset.kind === 'duplicate' ? 'duplicate' : 'group';
+    const list = [...document.querySelectorAll(`[data-kind="${kind}"]`)];
+    const target = kind === 'group' ? list.find(x => x.dataset.importItem === tile.dataset.importItem) : tile;
+    (viewer ||= new ImportViewer(url)).show(list, Math.max(0, list.indexOf(target)), tile);
   });
 }
 
 class ImportViewer {
-  constructor(tiles, url) {
-    this.tiles = tiles;
+  constructor(url) {
     this.url = url;
+    this.list = [];
     this.index = -1;
     this.cache = new Map();
     const button = (name, label, ico) => el('button', { type: 'button', class: 'md-viewer__btn', 'aria-label': label, title: label, dataset: { v: name } }, icon(ico));
-    const fateButton = (fate, label, ico) => el('button', { type: 'button', class: 'md-viewer__fate', 'aria-pressed': 'false', title: label, dataset: { fate } }, icon(ico), el('span', { text: label }));
+    const fateButton = (fate, label, ico, key) => el('button', { type: 'button', class: 'md-viewer__fate', 'aria-pressed': 'false', title: `${label} (${key})`, dataset: { fate } }, icon(ico), el('span', { text: label }));
     this.name = el('strong');
     this.sub = el('small');
     this.stage = el('div', { class: 'md-viewer__stage' });
     this.prev = el('button', { type: 'button', class: 'md-viewer__nav md-viewer__nav--prev', 'aria-label': t('Viewer.Previous'), dataset: { v: 'prev' } }, icon('chevron-left'));
     this.next = el('button', { type: 'button', class: 'md-viewer__nav md-viewer__nav--next', 'aria-label': t('Viewer.Next'), dataset: { v: 'next' } }, icon('chevron-right'));
-    this.node = el('div', { class: 'md-viewer', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('Viewer.Label'), hidden: true, tabindex: '-1' },
+    this.menu = el('div', { class: 'mat-menu md-viewer__menu', id: 'md-viewer-move', role: 'menu', 'aria-label': t('Import.MoveTo'), hidden: true });
+    this.move = el('button', { type: 'button', class: 'md-viewer__fate', 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: t('Import.MoveTo'), dataset: { menuToggle: 'md-viewer-move' } },
+      icon('arrow-right'), el('span', { text: t('Import.MoveTo') }));
+    this.node = el('div', { class: 'md-viewer md-viewer--import', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('Viewer.Label'), hidden: true, tabindex: '-1' },
       el('header', { class: 'md-viewer__bar' },
         button('close', t('Import.Back'), 'back'),
         el('div', { class: 'md-viewer__title' }, this.name, this.sub),
-        this.fateBar = el('div', { class: 'md-viewer__fates', role: 'group', 'aria-label': t('Import.FateLabel') },
-          fateButton('import', t('Import.FateImport'), 'check'), fateButton('reject', t('Import.FateReject'), 'x'), fateButton('discard', t('Import.FateDiscard'), 'trash')),
         el('div', { class: 'md-viewer__actions' }, button('download', t('Viewer.Download'), 'download'))),
-      el('div', { class: 'md-viewer__body' }, this.stage, this.prev, this.next));
+      el('div', { class: 'md-viewer__body' }, this.stage, this.prev, this.next),
+      this.tools = el('div', { class: 'md-viewer__tools', role: 'group', 'aria-label': t('Import.FateLabel') },
+        this.fateBar = el('div', { class: 'md-viewer__fates' },
+          fateButton('import', t('Import.FateImport'), 'check', 'U'), fateButton('reject', t('Import.FateReject'), 'x', 'X'),
+          fateButton('discard', t('Import.FateDiscard'), 'trash', t('Import.KeyDelete')), canSkip ? fateButton('skip', t('Import.FateSkip'), 'clock', 'S') : null),
+        this.move, this.menu));
     document.body.append(this.node);
     this.node.addEventListener('click', e => {
+      const target = e.target.closest('[data-move-target]');
+      if (target) { moveFiles([this.tile.dataset.importItem], target.dataset.moveTarget); return; }
       const f = e.target.closest('[data-fate]');
-      if (f && this.node.contains(f)) { this.decide(f.dataset.fate); return; }
+      if (f && this.fateBar.contains(f)) { this.decide(f.dataset.fate); return; }
       const b = e.target.closest('[data-v]');
       if (!b) return;
       if (b.dataset.v === 'close') this.close();
@@ -278,25 +425,29 @@ class ImportViewer {
       }
     });
     this.node.addEventListener('keydown', e => {
+      if (e.target.closest('.mat-menu')) return; // the menu of "Verschieben nach …" has its own keys
       if (e.key === 'Escape') { e.preventDefault(); this.close(); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); this.go(1); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); this.go(-1); }
-      // Lightroom's keys: X rejects, U takes the fate away; Delete discards
-      else if (this.tile?.dataset.decidable && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        const fate = { x: 'reject', X: 'reject', u: 'import', U: 'import', Delete: 'discard' }[e.key];
+      // Lightroom's keys: X rejects, U imports; Delete discards, S skips
+      else if (this.decidable && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const fate = { x: 'reject', X: 'reject', u: 'import', U: 'import', Delete: 'discard', s: canSkip ? 'skip' : null, S: canSkip ? 'skip' : null }[e.key];
         if (fate) { e.preventDefault(); this.decide(fate); }
       }
     });
     this.swipe();
   }
 
-  get tile() { return this.tiles[this.index]; }
+  get tile() { return this.list[this.index]; }
 
-  show(index) {
-    if (index < 0 || index >= this.tiles.length) return;
+  get decidable() { return this.tile?.dataset.kind === 'group'; }
+
+  show(list, index, from) {
+    if (index < 0 || index >= list.length) return;
+    this.list = list;
     this.index = index;
     if (this.node.hidden) {
-      this.returnFocus = document.activeElement;
+      this.returnFocus = from?.querySelector('.md-strip__open') || document.activeElement;
       this.node.hidden = false;
       document.documentElement.classList.add('md-viewer-open');
       this.node.focus({ preventScroll: true });
@@ -304,10 +455,10 @@ class ImportViewer {
     const tile = this.tile;
     const id = tile.dataset.importItem;
     this.name.textContent = tile.dataset.name || '';
-    this.sub.textContent = [t('Import.Position', index + 1, this.tiles.length), tile.dataset.rule, tile.dataset.sub].filter(Boolean).join(' · ');
+    this.sub.textContent = [t('Import.Position', index + 1, list.length), this.decidable ? titleOf(groupOf(tile)) : null, tile.dataset.rule, tile.dataset.sub].filter(Boolean).join(' · ');
     this.showFate();
     this.prev.hidden = index === 0;
-    this.next.hidden = index === this.tiles.length - 1;
+    this.next.hidden = index === list.length - 1;
     this.stage.replaceChildren();
     if (tile.dataset.video === '1') {
       const video = el('video', { class: 'md-viewer__video', controls: true, autoplay: true, playsinline: true, preload: 'metadata', src: this.url('original', id) });
@@ -323,29 +474,35 @@ class ImportViewer {
       this.stage.append(el('div', { class: 'md-viewer__missing' }, icon('image'), el('p', { text: t('Viewer.NoPreview') })));
     }
     for (const n of [index + 1, index - 1, index + 2]) {
-      const other = this.tiles[n];
+      const other = list[n];
       if (other && other.dataset.thumb === '1' && other.dataset.video !== '1') this.load(other.dataset.importItem);
     }
   }
 
-  /** The fate of the file shown: "import" takes its own fate away (or, for a file of "Aufräumen?", takes it back out: keep). */
   decide(fate) {
     const tile = this.tile;
-    if (!tile?.dataset.decidable) return;
-    const current = tile.dataset.fate || '';
-    const next = fate === 'import' ? (tile.dataset.rule ? 'keep' : 'import') : current === fate ? '' : fate;
-    setFate(tile.dataset.importItem, next);
+    if (!this.decidable) return;
+    setFate(tile.dataset.importItem, nextFate(tile, fate, true));
     this.showFate();
   }
 
+  /** The action of the file shown: its own pressed; without one, the action of its album marked. The other albums to move it to. */
   showFate() {
     const tile = this.tile;
-    this.fateBar.hidden = !tile?.dataset.decidable;
-    const fate = tile?.dataset.fate || '';
+    this.tools.hidden = !this.decidable;
+    if (!this.decidable) return;
+    const group = groupOf(tile);
+    const own = tile.dataset.fate === 'keep' ? '' : tile.dataset.fate || '';
+    const inherited = own ? '' : group?.dataset.action || 'import';
     for (const b of this.fateBar.querySelectorAll('[data-fate]')) {
-      const on = b.dataset.fate === fate || (b.dataset.fate === 'import' && (fate === 'keep' || fate === 'import'));
-      b.setAttribute('aria-pressed', String(on));
+      b.setAttribute('aria-pressed', String(b.dataset.fate === own));
+      b.classList.toggle('is-inherited', b.dataset.fate === inherited);
     }
+    const others = [...document.querySelectorAll('[data-group]')].filter(g => g !== group);
+    this.menu.replaceChildren(
+      ...others.map(g => el('button', { type: 'button', class: 'mat-menu__item', role: 'menuitem', dataset: { moveTarget: g.dataset.group } }, icon('album'), el('span', { text: titleOf(g) }))),
+      others.length ? el('div', { class: 'mat-menu__sep', role: 'separator' }) : null,
+      el('button', { type: 'button', class: 'mat-menu__item', role: 'menuitem', dataset: { moveTarget: 'new' } }, icon('album-plus'), el('span', { text: t('Import.NewAlbum') })));
   }
 
   load(id) {
@@ -363,19 +520,20 @@ class ImportViewer {
   }
 
   go(direction) {
-    this.show(this.index + direction);
+    this.show(this.list, this.index + direction);
   }
 
   close() {
     if (this.node.hidden) return;
     this.node.hidden = true;
+    this.menu.hidden = true;
     this.stage.replaceChildren();
     document.documentElement.classList.remove('md-viewer-open');
     // the file that was shown last, in its strip (shown, if it waited behind "+N")
     const tile = this.tile;
     if (tile?.hidden) tile.closest('[data-import-strip]')?.querySelector('[data-strip-more]')?.click();
     tile?.scrollIntoView({ block: 'nearest' });
-    (tile || this.returnFocus)?.focus?.({ preventScroll: true });
+    (tile?.querySelector('.md-strip__open') || this.returnFocus)?.focus?.({ preventScroll: true });
   }
 
   swipe() {

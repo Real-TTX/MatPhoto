@@ -307,13 +307,13 @@ public sealed class LibraryTests
         items.Add(new ImportItem { Id = 99, State = ImportItemState.Ready, TakenDate = new DateTime(2023, 11, 9), DuplicateOfMediaId = 7 });
 
         var groups = ImportService.Suggest(items, options, new DateOnly(2026, 1, 1));
-        Assert.Equal(["2023.11.09 Hamburg", "2023.11.09 Munich", "2023.11.01 Screenshots", "2026.01.01 Import without date"],
+        Assert.Equal(["2023.11.09 Hamburg", "2023.11.09 Munich", "2023.11.01 Screenshots", "2026.01.01 Undated"],
             groups.Select(g => Languages(g.Group.Name)));
         Assert.Equal([5, 3, 1, 1], groups.Select(g => g.Items.Count));
         Assert.DoesNotContain(groups.SelectMany(g => g.Items), i => i.Id == 99);
         Assert.Equal("place", groups[0].Group.Reason);
 
-        static string Languages(string name) => name.Replace("Bildschirmfotos", "Screenshots").Replace("Import ohne Datum", "Import without date");
+        static string Languages(string name) => name.Replace("Bildschirmfotos", "Screenshots").Replace("Ohne Datum", "Undated");
     }
 
     [Fact]

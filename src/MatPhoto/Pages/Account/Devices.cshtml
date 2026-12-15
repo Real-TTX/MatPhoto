@@ -84,7 +84,7 @@
                                 @if (d.Waiting > 0)
                                 {
                                     <form method="post" asp-page-handler="Sort" asp-route-id="@d.Id" class="md-loc-inline">
-                                        <button type="submit" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" aria-label="@L["Devices.SortNamed", d.Name]" data-tip="@L["Devices.Sort"]">@Ui.Icon("wand")</button>
+                                        <button type="submit" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" aria-label="@L["Devices.SortNamed", d.Name]" data-tip="@L["Devices.Sort"]">@Ui.Icon("import")</button>
                                     </form>
                                 }
                                 <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm md-danger" href="/Account/Devices/Remove?id=@d.Id" aria-label="@L["Devices.RemoveNamed", d.Name]" data-tip="@L["Devices.Remove"]">@Ui.Icon("trash")</a>
@@ -100,7 +100,7 @@
                                 <span class="md-thumb">@Ui.Icon("monitor")</span>
                                 <span>
                                     <strong>@a.DeviceName</strong>
-                                    <small class="md-muted">@(a.Client == "thixphoto" ? "ThixPhoto" : a.Client) · @L["Devices.OnlyConnection"]</small>
+                                    <small class="md-muted">@(a.Client == "thixphoto" ? L["Devices.App.Desktop"].Value : a.Client) · @L["Devices.OnlyConnection"]</small>
                                     <small class="md-muted md-block-line">
                                         @L["Devices.Connected", Dates.Stamp(a.CreateDate, Model.Zone)]
                                         @if (a.LastUsedDate is { } used)

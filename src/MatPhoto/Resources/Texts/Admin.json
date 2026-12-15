@@ -151,7 +151,7 @@
   "Scan.Phase.done": { "en": "Done", "de": "Fertig" },
   "Scan.Phase.failed": { "en": "Failed", "de": "Fehlgeschlagen" },
   "About.Title": { "en": "About MatPhoto", "de": "Über MatPhoto" },
-  "About.Tagline": { "en": "Your photos and videos from your storages: albums as folders, lists, places, duplicates and a smart import.", "de": "Deine Fotos und Videos aus deinen Speichern: Alben als Ordner, Listen, Orte, Duplikate und ein kluger Import." },
+  "About.Tagline": { "en": "Your photos and videos from your storages: albums as folders, lists, places, duplicates and an import with album suggestions.", "de": "Deine Fotos und Videos aus deinen Speichern: Alben als Ordner, Listen, Orte, Duplikate und ein Import mit Albumvorschlägen." },
   "About.Version": { "en": "Version", "de": "Version" },
   "About.Channel": { "en": "Channel", "de": "Kanal" },
   "About.Channel.Release": { "en": "Release", "de": "Release" },

@@ -9,29 +9,48 @@ using Microsoft.AspNetCore.Mvc;
 namespace MatPhoto.Pages.Import;
 
 /// <summary>
-/// One import: while it is analysed or imported a progress (the page asks every two seconds), then the review – the suggested albums with their names (to change), whether
-/// each is imported and into which album, the target storage and folder, the duplicates that stay out – and at the end what came of it.
+/// One import: while it is analysed or imported a progress (the page asks every two seconds), then the review – the target, the suggested albums (name, album,
+/// action, the files with their own actions; files move into another album or a new one, albums merge), *Aussortieren*, the files already in the library – and
+/// at the end what came of it. Moving and merging save the form first, then change the groups (<see cref="ImportService.MoveItemsAsync"/>,
+/// <see cref="ImportService.MergeGroupsAsync"/>).
 /// </summary>
 public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySettings settings, IConfiguration configuration) : AppPageModel
 {
+    /// <summary>How many days before or after its photos an album is offered to a group (the business layer offers the albums near any group).</summary>
+    private const int NearDays = 7;
+
+    /// <summary>The choice "Neues Album" of a group (any value that is no album id means a new album).</summary>
+    public const string NewAlbum = "new";
+
     [BindProperty] public string TargetStorageId { get; set; } = string.Empty;
 
     [BindProperty] public string TargetFolder { get; set; } = string.Empty;
 
     [BindProperty] public List<GroupInput> Groups { get; set; } = [];
 
-    /// <summary>The fates of single files (import.js): JSON <c>{ "12": "reject" }</c> – <c>import</c>, <c>reject</c>, <c>discard</c>, <c>keep</c> (taken out of
-    /// "Aufräumen?"), empty (as its group).</summary>
+    /// <summary>The fates of single files (import.js): JSON <c>{ "12": "reject" }</c> – <c>import</c>, <c>reject</c>, <c>discard</c>, <c>skip</c>,
+    /// <c>keep</c> (taken out of *Aussortieren*), empty (as its album).</summary>
     [BindProperty] public string ItemFates { get; set; } = string.Empty;
 
-    /// <summary>A button of "Aufräumen?": every file there <c>discard</c>, <c>reject</c> or <c>keep</c>.</summary>
+    /// <summary>A button of *Aussortieren*: every file there <c>discard</c>, <c>reject</c> or <c>keep</c>.</summary>
     [BindProperty] public string CleanupAll { get; set; } = string.Empty;
+
+    /// <summary>The files to move (import.js: the selection, or the file of the viewer), their ids with commas.</summary>
+    [BindProperty] public string MoveItems { get; set; } = string.Empty;
+
+    /// <summary>Where they go: the id of a group, or <c>new</c> (a new album of them).</summary>
+    [BindProperty] public string MoveTo { get; set; } = string.Empty;
+
+    /// <summary>A merge: <c>group:into</c> (every file of the first group into the second).</summary>
+    [BindProperty] public string Merge { get; set; } = string.Empty;
 
     public ImportView Import { get; private set; } = null!;
 
     public List<Choice> Targets { get; private set; } = [];
 
     public IReadOnlyList<AlbumChoice> Albums { get; private set; } = [];
+
+    private IReadOnlyDictionary<long, string> labels = new Dictionary<long, string>();
 
     public string DateFormat => settings.Current.AlbumDateFormat;
 
@@ -43,25 +62,51 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
         public bool Include { get; set; }
 
-        /// <summary><c>import</c>, <c>reject</c>, <c>discard</c> or <c>off</c> (switched off); empty: as <see cref="Include"/> says.</summary>
+        /// <summary><c>import</c>, <c>reject</c>, <c>discard</c> or <c>skip</c> (switched off); empty: as <see cref="Include"/> says.</summary>
         public string Fate { get; set; } = string.Empty;
 
         public string Album { get; set; } = string.Empty;
     }
 
-    /// <summary>The choices of what becomes of a group.</summary>
-    public static List<Choice> FateOptions() =>
-        [new("import", Text.T("Import.Fate.import")), new("reject", Text.T("Import.Fate.reject")), new("discard", Text.T("Import.Fate.discard")), new("off", Text.T("Import.Fate.off"))];
+    /// <summary>The actions of a group; Überspringen is "Nicht importieren" where a file not imported is gone (an upload into the data volume).</summary>
+    public static List<Choice> FateOptions(bool canSkip) =>
+    [
+        new("import", Text.T("Import.Fate.import")), new("reject", Text.T("Import.Fate.reject")), new("discard", Text.T("Import.Fate.discard")),
+        new("skip", Text.T(canSkip ? "Import.Fate.skip" : "Import.Fate.NotImport")),
+    ];
 
-    /// <summary>The choice of a group as the page shows it.</summary>
-    public static string FateValue(ImportGroupView group) => !group.Include ? "off" : FateName(group.Fate);
+    /// <summary>The action of a group as the page shows it.</summary>
+    public static string FateValue(ImportGroupView group) => !group.Include ? "skip" : FateName(group.Fate);
 
     public static string FateName(ImportFate fate) => fate switch { ImportFate.Reject => "reject", ImportFate.Discard => "discard", ImportFate.Skip => "skip", _ => "import" };
 
-    /// <summary>The fates of the files as import.js starts with them (those of their own and those taken out of "Aufräumen?").</summary>
-    public string ItemFatesJson() => System.Text.Json.JsonSerializer.Serialize(Import.Groups.SelectMany(g => g.Items)
+    /// <summary>The fate a file has of its own as import.js keeps it (<c>keep</c>: taken out of *Aussortieren*, as its album), empty: as its album.</summary>
+    public static string OwnFate(ImportItemView item) => item.Fate is { } own && !(item.RuleDismissed && own == ImportFate.Import) ? FateName(own) : item.RuleDismissed ? "keep" : string.Empty;
+
+    /// <summary>The fates of the files as import.js starts with them (those of their own and those taken out of *Aussortieren*); after a refusal those posted.</summary>
+    public string ItemFatesJson() => System.Text.Json.JsonSerializer.Serialize(postedFates ?? Import.Groups.SelectMany(g => g.Items)
         .Where(i => i.Fate is not null || i.RuleDismissed)
-        .ToDictionary(i => i.Id.ToString(CultureInfo.InvariantCulture), i => i.RuleDismissed && i.Fate is null or ImportFate.Import ? "keep" : FateName(i.Fate!.Value)));
+        .ToDictionary(i => i.Id.ToString(CultureInfo.InvariantCulture), OwnFate));
+
+    /// <summary>The action of a file as its tiles show it: after a refusal (nothing was saved) the one posted, else the one stored.</summary>
+    public string FateOf(ImportItemView item) => postedFates?.GetValueOrDefault(item.Id.ToString(CultureInfo.InvariantCulture)) ?? OwnFate(item);
+
+    /// <summary>
+    /// What the card of a group shows – its name, album, action and heading: after a refusal (nothing was saved) what the person posted, so no change is lost,
+    /// else what is stored.
+    /// </summary>
+    public (string Name, string Album, string Action, string Title) Shown(ImportGroupView group)
+    {
+        var posted = Groups.FirstOrDefault(p => p.Id == group.Id);
+        var album = posted is null ? group.ExistingAlbumId?.ToString(CultureInfo.InvariantCulture) ?? NewAlbum
+            : long.TryParse(posted.Album, CultureInfo.InvariantCulture, out var chosen) && labels.ContainsKey(chosen) ? posted.Album : NewAlbum;
+        var name = posted?.Name ?? group.Name;
+        var action = posted is { Fate: "import" or "reject" or "discard" or "skip" } ? posted.Fate : FateValue(group);
+        var title = long.TryParse(album, CultureInfo.InvariantCulture, out var id) && labels.TryGetValue(id, out var label) ? label : name;
+        return (name, album, action, title);
+    }
+
+    private Dictionary<string, string>? postedFates;
 
     public async Task<IActionResult> OnGetAsync(Guid token)
     {
@@ -75,27 +120,98 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
         return Page();
     }
 
-    public Task<IActionResult> OnPostAsync(Guid token) => DecideAsync(token, start: true);
+    public async Task<IActionResult> OnPostAsync(Guid token) => await DecideAsync(token, start: true) ?? Back(token);
 
-    public Task<IActionResult> OnPostSaveAsync(Guid token) => DecideAsync(token, start: false);
+    public async Task<IActionResult> OnPostSaveAsync(Guid token)
+    {
+        if (await DecideAsync(token, start: false) is { } refused)
+        {
+            return refused;
+        }
+
+        Flash(Text.T("Common.Saved"));
+        return Back(token);
+    }
+
+    /// <summary>Files into another album of the review or a new one: the form is saved first, then the files move.</summary>
+    public async Task<IActionResult> OnPostMoveAsync(Guid token)
+    {
+        if (await DecideAsync(token, start: false) is { } refused)
+        {
+            return refused;
+        }
+
+        var ids = MoveItems.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => long.TryParse(s, CultureInfo.InvariantCulture, out var id) ? id : 0).Where(id => id > 0).ToList();
+        long? group = MoveTo == "new" ? null : long.TryParse(MoveTo, CultureInfo.InvariantCulture, out var to) ? to : -1;
+        return await ChangedAsync(token, await ImportService.MoveItemsAsync(db, UserId, token, ids, group, null, HttpContext.RequestAborted));
+    }
+
+    /// <summary>An album of the review into another one: the form is saved first, then the albums merge.</summary>
+    public async Task<IActionResult> OnPostMergeAsync(Guid token)
+    {
+        if (await DecideAsync(token, start: false) is { } refused)
+        {
+            return refused;
+        }
+
+        var parts = Merge.Split(':');
+        var from = parts.Length == 2 && long.TryParse(parts[0], CultureInfo.InvariantCulture, out var f) ? f : 0;
+        var into = parts.Length == 2 && long.TryParse(parts[1], CultureInfo.InvariantCulture, out var i) ? i : 0;
+        return await ChangedAsync(token, await ImportService.MergeGroupsAsync(db, UserId, token, from, into, HttpContext.RequestAborted));
+    }
 
     public async Task<IActionResult> OnPostCancelAsync(Guid token)
     {
-        if (!await ImportService.CancelAsync(db, UserId, token, configuration["DataDirectory"] ?? "/data", HttpContext.RequestAborted))
+        if (await ImportService.CancelAsync(db, UserId, token, configuration["DataDirectory"] ?? "/data", HttpContext.RequestAborted))
+        {
+            Flash(Text.T("Import.Cancelled"));
+            return LocalRedirect("/Import/History");
+        }
+
+        // not there for the person – or it runs (or is done) and cannot be stopped any more: the page says how it stands
+        if (await ImportService.GetAsync(db, UserId, token, HttpContext.RequestAborted) is not { } view)
         {
             return NotFound();
         }
 
-        Flash(Text.T("Import.Cancelled"));
-        return LocalRedirect("/Import/History");
+        if (view.State == ImportState.Importing)
+        {
+            FlashError(Text.T("Import.Error.Running"));
+        }
+
+        return Back(token);
     }
 
-    private async Task<IActionResult> DecideAsync(Guid token, bool start)
+    private LocalRedirectResult Back(Guid token, long? group = null) => LocalRedirect($"/Import/Review/{token:n}{(group is { } id ? "#group-" + id.ToString(CultureInfo.InvariantCulture) : string.Empty)}");
+
+    /// <summary>After a move or a merge: back to the album the files are in now, or the reason on the page.</summary>
+    private async Task<IActionResult> ChangedAsync(Guid token, LibraryChange<long> change)
+    {
+        switch (change.Status)
+        {
+            case ChangeStatus.Ok:
+                return Back(token, change.Value);
+            case ChangeStatus.NotFound:
+                return NotFound();
+            case ChangeStatus.Conflict:
+                FlashError(change.Message ?? Text.T("Import.Error.NotReview"));
+                return Back(token);
+            default:
+                ModelState.AddModelError(string.Empty, change.Message ?? Text.T("Common.CheckForm"));
+                await LoadAsync(token);
+                return Page();
+        }
+    }
+
+    /// <summary>Saves what the form says (and starts the import with <paramref name="start"/>); null when it was taken, else the page to answer.</summary>
+    private async Task<IActionResult?> DecideAsync(Guid token, bool start)
     {
         var items = new List<ImportItemDecision>();
         try
         {
-            foreach (var (key, value) in System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(string.IsNullOrWhiteSpace(ItemFates) ? "{}" : ItemFates) ?? [])
+            postedFates = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(string.IsNullOrWhiteSpace(ItemFates) ? "{}" : ItemFates) ?? [];
+            foreach (var (key, value) in postedFates)
             {
                 if (long.TryParse(key, CultureInfo.InvariantCulture, out var id))
                 {
@@ -106,9 +222,10 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
         catch (System.Text.Json.JsonException)
         {
             // a broken field changes no file
+            postedFates = null;
         }
 
-        // "Alle verwerfen / ablehnen / behalten" of "Aufräumen?": every file still there once the fates posted with it are saved (a file just kept is not)
+        // a button of *Aussortieren*: every file still there once the fates posted with it are saved (a file the person just decided about is not)
         ImportCleanup? cleanup = CleanupAll switch { "discard" => ImportCleanup.Discard, "reject" => ImportCleanup.Reject, "keep" => ImportCleanup.Keep, _ => null };
         if (cleanup is not null)
         {
@@ -121,7 +238,14 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
         var (found, errors) = await ImportService.DecideAsync(db, UserId, token, decision, start, HttpContext.RequestAborted);
         if (!found)
         {
-            return NotFound();
+            // not the person's, or not in review any more (started or cancelled meanwhile): the page shows how it stands
+            if (await ImportService.GetAsync(db, UserId, token, HttpContext.RequestAborted) is null)
+            {
+                return NotFound();
+            }
+
+            FlashError(Text.T("Import.Error.NotReview"));
+            return Back(token);
         }
 
         if (errors.Count > 0)
@@ -135,12 +259,8 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
         {
             worker.Wake();
         }
-        else
-        {
-            Flash(Text.T("Common.Saved"));
-        }
 
-        return LocalRedirect($"/Import/Review/{token:n}");
+        return null;
     }
 
     private static ImportItemDecision ItemDecision(long id, string? fate) => fate switch
@@ -166,19 +286,25 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
         if (view.State == ImportState.Review)
         {
             Albums = await ImportService.AlbumChoicesAsync(db, UserId, view, ct);
+            labels = ImportService.AlbumLabels(Albums);
         }
 
         return true;
     }
 
     /// <summary>
-    /// The choices of the album of a group: a new folder, or an album that exists (those of dates near the import; where two share a name, where each lies).
+    /// The choices of the album of a group: a new album, or an album that exists within a week of its photos (all of them for a group without a date) and the
+    /// one it is in now (or was chosen in the form); where two share a name, where each lies.
     /// </summary>
-    public List<Choice> AlbumOptions()
+    public List<Choice> AlbumOptions(ImportGroupView group)
     {
-        var labels = ImportService.AlbumLabels(Albums);
-        var list = new List<Choice> { new(string.Empty, Text.T("Import.NewAlbum")) };
-        list.AddRange(Albums.Select(a => new Choice(a.Id.ToString(CultureInfo.InvariantCulture), labels[a.Id])));
+        var list = new List<Choice> { new(NewAlbum, Text.T("Import.NewAlbum")) };
+        var shown = Shown(group).Album;
+        var from = group.StartDate?.Date.AddDays(-NearDays);
+        var to = (group.EndDate ?? group.StartDate)?.Date.AddDays(NearDays + 1);
+        list.AddRange(Albums.Where(a => a.Id == group.ExistingAlbumId || a.Id.ToString(CultureInfo.InvariantCulture) == shown || from is null
+                || (a.StartDate is { } start && start >= from && start < to))
+            .Select(a => new Choice(a.Id.ToString(CultureInfo.InvariantCulture), labels[a.Id])));
         return list;
     }
 }

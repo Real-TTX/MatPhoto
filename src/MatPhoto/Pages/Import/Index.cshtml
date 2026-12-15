@@ -2,16 +2,14 @@
 @model MatPhoto.Pages.Import.IndexModel
 @{
     ViewData["Title"] = L["Import.Title"].Value;
-    ViewData["PageSub"] = L["Import.Sub"].Value;
     ViewData["Crumbs"] = new List<(string, string?)> { (L["Import.Title"].Value, null) };
 }
 
-@if (Model.Waiting.Count > 0)
+@if (Model.Waiting.Count + Model.Open.Count > 0)
 {
     <section class="mat-card md-mb" aria-labelledby="import-waiting">
         <div class="mat-card__head"><h2 class="mat-card__title" id="import-waiting">@Ui.Icon("archive")@L["Import.WaitingFor.Title"]</h2></div>
         <div class="mat-card__body">
-            <p class="mat-hint">@L["Import.WaitingFor.Hint"]</p>
             <md-table caption="@L["Import.WaitingFor.Title"]">
                 <thead>
                     <tr>
@@ -34,18 +32,45 @@
                             <td data-label="@L["Devices.Col.Folder"]" class="mat-table__primary">
                                 <div class="mat-table__name">
                                     <span class="md-thumb">@Ui.Icon(w.Kind == ImportFolderKind.Device ? "smartphone" : w.Kind == ImportFolderKind.Web ? "upload" : "folder")</span>
-                                    <span><strong>@w.Name</strong><small class="md-muted">@what</small></span>
+                                    <span><strong>@w.Name</strong><small class="md-muted">@what@if (w.Review is not null) { @(" · ")@L["Import.State.Review"] }</small></span>
                                 </div>
                             </td>
                             <td data-label="@L["Devices.Col.Library"]" class="mat-hide-sm">@w.StorageName</td>
-                            <td data-label="@L["Devices.Col.Files"]" class="mat-num mat-table__keep-label"><span class="mat-pill mat-pill--info">@L["Import.WaitingFor.New", w.Count]</span> <small class="md-muted">@Ui.Bytes(w.Bytes)</small></td>
+                            <td data-label="@L["Devices.Col.Files"]" class="mat-num mat-table__keep-label">@(w.Review is null ? w.Count : w.Count + w.Held)@if (w.Review is null && w.Bytes > 0) { <small class="md-muted"> · @Ui.Bytes(w.Bytes)</small> }</td>
                             <td class="mat-table__cell-actions">
                                 <div class="mat-table__actions">
-                                    <form method="post" asp-page-handler="Waiting" class="md-loc-inline">
-                                        <input type="hidden" name="storage" value="@w.StorageId" />
-                                        <input type="hidden" name="path" value="@w.Path" />
-                                        <button type="submit" class="mat-btn mat-btn--primary mat-btn--sm" aria-label="@L["Import.WaitingFor.StartNamed", w.Name]">@Ui.Icon("wand")<span>@L["Import.WaitingFor.Start"]</span></button>
-                                    </form>
+                                    @if (w.Review is { } review)
+                                    {
+                                        <a class="mat-btn mat-btn--primary mat-btn--sm" href="/Import/Review/@review.ToString("n")" aria-label="@L["Import.WaitingFor.ContinueNamed", w.Name]">@Ui.Icon("arrow-right")<span>@L["Import.WaitingFor.Continue"]</span></a>
+                                    }
+                                    else
+                                    {
+                                        <form method="post" asp-page-handler="Waiting" class="md-loc-inline">
+                                            <input type="hidden" name="storage" value="@w.StorageId" />
+                                            <input type="hidden" name="path" value="@w.Path" />
+                                            <button type="submit" class="mat-btn mat-btn--primary mat-btn--sm" aria-label="@L["Import.WaitingFor.StartNamed", w.Name]">@Ui.Icon("import")<span>@L["Import.WaitingFor.Start"]</span></button>
+                                        </form>
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                    @foreach (var o in Model.Open)
+                    {
+                        var name = o.Source == ImportSource.Upload ? L["Import.Source.Upload"].Value
+                            : string.IsNullOrEmpty(o.SourcePath) ? o.SourceName ?? string.Empty : o.SourcePath[(o.SourcePath.LastIndexOf('/') + 1)..];
+                        <tr>
+                            <td data-label="@L["Devices.Col.Folder"]" class="mat-table__primary">
+                                <div class="mat-table__name">
+                                    <span class="md-thumb">@Ui.Icon(o.Source == ImportSource.Upload ? "upload" : "folder")</span>
+                                    <span><strong>@name</strong><small class="md-muted">@L["Import.State." + o.State] · @Dates.Stamp(o.CreateDate, Model.Zone)</small></span>
+                                </div>
+                            </td>
+                            <td data-label="@L["Devices.Col.Library"]" class="mat-hide-sm">@(o.TargetName ?? o.SourceName)</td>
+                            <td data-label="@L["Devices.Col.Files"]" class="mat-num mat-table__keep-label">@o.TotalCount</td>
+                            <td class="mat-table__cell-actions">
+                                <div class="mat-table__actions">
+                                    <a class="mat-btn mat-btn--primary mat-btn--sm" href="/Import/Review/@o.Token.ToString("n")" aria-label="@L["Import.WaitingFor.ContinueNamed", name]">@Ui.Icon("arrow-right")<span>@L["Import.WaitingFor.Continue"]</span></a>
                                 </div>
                             </td>
                         </tr>
@@ -100,7 +125,6 @@
                 }
                 else
                 {
-                    <p class="mat-hint">@L["Import.FromStorage.Hint"]</p>
                     <md-field name="SourceStorageId" kind="radios" label="@L["Import.Source"]" value="@Model.SourceStorageId" options="Model.Sources" />
                     <md-field name="SourcePath" label="@L["Import.Folder"]" value="@Model.SourcePath" maxlength="2000" optional mono placeholder="Camera Uploads" hint="@L["Import.Folder.Hint"]" autocomplete="off" />
                     <div class="md-folders" data-folders aria-live="polite"></div>
@@ -113,22 +137,13 @@
             {
                 <div class="mat-card__foot">
                     <div class="mat-btn-row mat-btn-row--plain">
-                        <button type="submit" class="mat-btn mat-btn--primary">@Ui.Icon("wand")<span>@L["Import.Analyze"]</span></button>
+                        <button type="submit" class="mat-btn mat-btn--primary">@Ui.Icon("import")<span>@L["Import.Analyze"]</span></button>
                     </div>
                 </div>
             }
         </form>
     </div>
 </div>
-
-<section class="md-section" aria-labelledby="import-how">
-    <h2 class="md-section__title" id="import-how">@Ui.Icon("wand")@L["Import.How"]</h2>
-    <ol class="md-steps">
-        <li>@L["Import.How.1"]</li>
-        <li>@L["Import.How.2"]</li>
-        <li>@L["Import.How.3"]</li>
-    </ol>
-</section>
 
 @section Scripts {
     <script type="module" src="~/js/import.js" asp-append-version="true"></script>

@@ -2,7 +2,6 @@
 @model MatPhoto.Pages.Import.HistoryModel
 @{
     ViewData["Title"] = L["Import.History"].Value;
-    ViewData["PageSub"] = L["Import.History.Sub"].Value;
     ViewData["NavKey"] = "imports";
 }
 
@@ -47,7 +46,16 @@
                         <td data-label="@L["Common.Status"]"><span class="mat-pill @tone">@L["Import.State." + r.State]</span></td>
                         <td data-label="@L["Import.Col.Imported"]" class="mat-num mat-mono mat-table__keep-label">@r.ImportedCount / @r.TotalCount</td>
                         <td data-label="@L["Import.Col.Skipped"]" class="mat-num mat-mono mat-hide-sm">@r.SkippedCount</td>
-                        <td class="mat-table__cell-actions"><div class="mat-table__actions"><a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" href="/Import/Review/@r.Token.ToString("n")" aria-label="@L["Import.Open"]" data-tip="@L["Import.Open"]">@Ui.Icon("chevron-right")</a></div></td>
+                        <td class="mat-table__cell-actions"><div class="mat-table__actions">
+                            @if (r.State == ImportState.Review)
+                            {
+                                <a class="mat-btn mat-btn--primary mat-btn--sm" href="/Import/Review/@r.Token.ToString("n")">@Ui.Icon("arrow-right")<span>@L["Import.WaitingFor.Continue"]</span></a>
+                            }
+                            else
+                            {
+                                <a class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" href="/Import/Review/@r.Token.ToString("n")" aria-label="@L["Import.Open"]" data-tip="@L["Import.Open"]">@Ui.Icon("chevron-right")</a>
+                            }
+                        </div></td>
                     </tr>
                 }
             </tbody>
