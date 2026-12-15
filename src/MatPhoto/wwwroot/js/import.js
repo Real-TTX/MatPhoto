@@ -526,7 +526,7 @@ class ImportViewer {
   close() {
     if (this.node.hidden) return;
     this.node.hidden = true;
-    this.menu.hidden = true;
+    if (!this.menu.hidden) this.move.click(); // the toolkit opened the menu of "Verschieben nach …": it closes it too
     this.stage.replaceChildren();
     document.documentElement.classList.remove('md-viewer-open');
     // the file that was shown last, in its strip (shown, if it waited behind "+N")
