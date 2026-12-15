@@ -11,6 +11,9 @@
 > files the library has already go into the trash (they would wait for ever). `PUT backup/device` keeps what it leaves out, as `PATCH`. The answers carry a
 > little more than the table (`app`, `selection`, `current` of a device; `library` of `known`; the whole backup item). Removing a device also disconnects it.
 > `backup/sort` sorts the files of one library at a time.
+>
+> 15.12.2026: sorting in the review – skip a file, move photos, merge albums – and *Weiter prüfen* (`reopened`, `import/waiting` with `review`/`held`);
+> `BackupItem.SkippedDate` keeps the automatic sorting away from what a person skipped (below, "Sorting into albums").
 
 ## Goal
 
@@ -67,8 +70,15 @@
   review it already has.
 - **Automatic sorting** (per device, off by default): MatPhoto imports the new files of the device folder by itself with its suggestions unchanged – once the
   device has not uploaded for 30 minutes, at most once an hour. It is an import of the history like any other (*automatisch*).
-- A file switched off in the review stays where it is (sorted later, or **discarded**: moved into `.matphoto-trash` and marked, so the device never uploads
-  it again).
+- A file **skipped** in the review (*Überspringen*: per file, or its album switched off) stays where it is and waits again under *Wartet auf dich* (sorted
+  later, or **discarded**: moved into `.matphoto-trash` and marked, so the device never uploads it again). Its backup item stays *waiting* and gets
+  `SkippedDate` (migration `ImportSorting`, 15.12.2026) – so does a file the analysis could not read, and whatever an automatic import left: the automatic
+  sorting never takes such a file again (no import of a skipped photo within the hour, no hourly import of an unreadable file); a sort a person starts takes
+  it, and the end of that run sets or clears it again. A run that fails halfway still records what became of the files it moved.
+- The review can be edited before it runs: photos move into another album or a new one (*Verschieben nach …*, *Neues Album aus Auswahl*), albums merge
+  (*Zusammenführen mit …*); the dates and places follow (`ImportService.MoveItemsAsync`, `MergeGroupsAsync`; API `import/{token}/move|merge`).
+- **An open review is never a dead end**: sorting a device (or a folder of *Wartet auf dich*) while the person's import of it is not done answers that
+  import (`reopened`); `import/waiting` lists the folder with that review (*Weiter prüfen*) even when it holds all of its files.
 
 ## People, rights, privacy
 
@@ -99,10 +109,10 @@
 | `POST backup/files` multipart: `asset`, `resource` (`photo`\|`video`\|`pairedVideo`), `takenDate`, `modified`, `file` | the backup item `{ id, state: "waiting"\|"there", path?, mediaId? }` (`there` writes nothing) |
 | `GET backup/waiting?cursor=` | the files waiting, newest first |
 | `GET backup/waiting/{id}/thumb` | JPEG |
-| `POST backup/sort` `{ items?: [ids] }` | `{ token }` of the import (then `import/{token}` as today) |
+| `POST backup/sort` `{ items?: [ids] }` | `{ token, reopened }` of the import (then `import/{token}` as today; `reopened`: the open review of these files) |
 | `POST backup/discard` `{ items: [ids] }` | 200 – into the trash, never asked for again |
 | `GET backup/devices` | the person's devices |
-| `GET import/waiting` | the person's import folders with their new files (what the page Import shows on top) |
+| `GET import/waiting` | the person's import folders with their new files (what the page Import shows on top), with `review` and `held` |
 
 Errors are `{ message, field }` as everywhere.
 

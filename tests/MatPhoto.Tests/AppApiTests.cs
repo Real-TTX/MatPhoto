@@ -3217,7 +3217,7 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.All((await ReadAsync<ImportDto>(await api.GetAsync($"import/{third}"))).Groups.SelectMany(g => g.Items), item => Assert.Null(item.Rule));
     }
 
-    // ---- sorting an import: skip, move, merge, the open review (CONTRACT of 15.12.2026) ---------------------------------------------------------------
+    // ---- sorting an import: skip, move, merge, the open review (15.12.2026) ---------------------------------------------------------------------------
 
     /// <summary>Backs up a photo of a phone taken at <paramref name="taken"/> (UTC: the clock of the photo one hour later, as in Germany in winter).</summary>
     private static async Task<BackupItemDto> BackUpAsync(HttpClient api, string asset, string colours, DateTime taken, string fileName)

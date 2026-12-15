@@ -113,8 +113,14 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   size, a second app of the person, nothing for another person, its 400s; the waiting files newest first a page at a time, their thumbnails and 404s;
   `discard` into the trash, `there` and never written again; removing a device with its folder kept – disconnected, waiting under `import/waiting`; `import/waiting`;
   `sort` → review → moved into its album within the storage, the device folder kept and its month folders gone, `imported` with its photo after a scan, the
-  400/409s; the automatic sorting – not before 30 minutes, once, decided as suggested, `automatic` in the history). The host of these tests runs no background
-  service (they scan, analyse and import when they mean to).
+  400/409s; the automatic sorting – not before 30 minutes, once, decided as suggested, `automatic` in the history); sorting in the review (15.12.2026): a file
+  skipped or its album switched off or unreadable stays in the device folder, `waiting` (backup/waiting, import/waiting), with `SkippedDate` – the automatic
+  sorting leaves it, a person's sort takes it –, an unreadable file of an automatic import once; `move`/`merge` (dates, place and reason anew, names kept, a
+  new album after the album of the first file, empty albums gone, positions, own fates kept, the refusals on `items`/`group`/`into`, 404, 409), the preview,
+  `reopened` (backup/sort, POST import) and `review`/`held`; the fixes – a cancel during the analysis wins, *Alle verwerfen* leaves a file kept in the same
+  request, a run failing halfway settles what it moved, an album of another library on the backup item and in `FileAsync`, a refused decision saves nothing,
+  the album chosen offered, duplicates alone finished, no skip into the data volume. The host of these tests runs no background service (they scan,
+  analyse and import when they mean to).
   `StorageProviderTests`: the local folder as a location, an empty folder removed alone (one with a hidden file stays), the pool, the words of every error, a lock (SMB, WebDAV) is `Locked`, an FTP 550 is AccessDenied
   only when it says so – and always to RETR of a file SIZE found (a small FTP server on the loopback, vsftpd's "Failed to open file.").
   `RejectedTests` (PostgreSQL): the moment of a rejection in the sidecar and the record (kept by a star, read back by the scan, gone with the flag, a
@@ -204,7 +210,8 @@ src/MatPhoto
                              MediaFavorite, Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item,
                              Activity, SystemSetting (+ DevelopKeys, VideoPrepare, VideoCacheGb, FaceGrouping), TrashItem, AppToken, DeviceLink, ImportFolder (a folder of the
                              import folder of a library and whose it is: web | device), Device (a phone of a person by its X-Mat-Device id: library, selection – a text, with `notBackedUp` (INBOX-RULES step 2) up to 400,000 characters –,
-                             AutoSort), BackupItem (a file of a device: asset + resource, hash, size, path, Waiting | Imported | There | Discarded, MediaId);
+                             AutoSort), BackupItem (a file of a device: asset + resource, hash, size, path, Waiting | Imported | There | Discarded, MediaId,
+                             SkippedDate);
                              Storage.ImportPath (the import folder, `Imports`), ImportSession.Inbox/Automatic; Media's videos: AudioCodec,
                              FrameRate, PlayMode, PlayState, PlayCodecs, PlayError, PlayBytes, PlayUsedDate), AppDbContext.cs, Migrations/ (AppApi: the sequence LibraryRevision
                              and its triggers; SidecarReader: every sidecar read again once; MediaRevisionDevelopHash: the trigger of Media also counts DevelopHash;
@@ -216,7 +223,7 @@ src/MatPhoto
                              `Imports` for every library that is not read-only – not where albums lie in `Imports` or the default import folder is there; FaceQuality:
                              `Face.AlignError`, `SystemSetting.FaceGrouping`, every photo with faces looked at once more; RejectedAt: `Media.RejectedAt`,
                              `Storage.RejectedTrashDays`, the index of the rejected photos per library, the trigger also counts `RejectedAt`; InboxRules:
-                             `Storage.InboxRules`, `ImportSession.InboxRules/RejectedCount/DiscardedCount`, `ImportGroup.Fate`, `ImportItem.Fate/RuleIndex/RuleDismissed`; DeviceSelectionText: `Device.Selection` a text without a length; ImageModel: `Storage.ImageModel`, `Media.ImageEmbedding` real[] + `EmbeddingState`, `ImportItem.ImageEmbedding`; ImageModelSiglip2: `Media.EmbeddingModel`, CLIP's embeddings emptied)
+                             `Storage.InboxRules`, `ImportSession.InboxRules/RejectedCount/DiscardedCount`, `ImportGroup.Fate`, `ImportItem.Fate/RuleIndex/RuleDismissed`; DeviceSelectionText: `Device.Selection` a text without a length; ImageModel: `Storage.ImageModel`, `Media.ImageEmbedding` real[] + `EmbeddingState`, `ImportItem.ImageEmbedding`; ImageModelSiglip2: `Media.EmbeddingModel`, CLIP's embeddings emptied; ImportSorting: `BackupItem.SkippedDate`, `ImportItem.TargetStorageId`)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
                              the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore/Backup: the iOS app's people, smart import,
                              Explore and the backup of a device – `backup/*` with the header X-Mat-Device, `import/waiting` – over PeopleService, ImportService,
@@ -237,7 +244,7 @@ src/MatPhoto
                              with radii by the long edge of the whole picture before the crop and Lightroom's colour noise 25 as its zero, Verstärken, tone and colour
                              with sky/foliage/golden hour/split toning, texture, clarity, glow, sharpening, grain with cells by the long edge of the part shown),
                              DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads – into the import folder of
-                             the library chosen –, Suggest, decisions), ImportFolders (the import folder of a library: never scanned, `Holds`, its folders – the web
+                             the library chosen –, Suggest, decisions, the moves and merges of the review), ImportFolders (the import folder of a library: never scanned, `Holds`, the open review of a folder, its folders – the web
                              folder of a person and day, the folder of a device –, what waits for a person, the folders nobody owns, held files, the tab Import's
                              rename), BackupService (devices, `known`, a file stored once – hashed, `there`, `YYYY/YYYY.MM`, Live Photo pairs –, the waiting files,
                              sort, discard, the automatic sorting, removing a device), ActivityLog, LibraryChanges (a change of files and records of a library and its scan kept apart: the
@@ -370,7 +377,17 @@ storage (`ImportFolders.TrashFileAsync`), its backup item `Discarded`; copied or
 switched-off group – and writes the flag reject with the moment of the run into the sidecar of a file imported with the fate reject
 (`MarkService.RejectFileAsync`; the scan reads it). `RejectedCount`/`DiscardedCount` of the session. The automatic sorting decides with the fates the rules
 gave. The review page: a select "Was passiert?" per group, the viewer's buttons and keys X / Delete / U per file (`ItemFates`, JSON, import.js), the
-folded *Aufräumen?* by reason with *Alle verwerfen / ablehnen / behalten* (`CleanupAll`, saved, not started).
+folded *Aufräumen?* by reason with *Alle verwerfen / ablehnen / behalten* (`ImportDecision.Cleanup`, applied after the fates posted with it, saved, not
+started).
+**Sorting in the review** (15.12.2026): `ImportFate.Skip` is a file's own fate (a group is skipped with `Include` false): the run neither imports
+nor discards it (`ImportService.Imports`/`Discards` decide for the worker and the checks), it stays where it is; not where it would be lost
+(`ImportService.CanSkip`: an upload into the data volume, `Item<id>` error). A group that imports nothing needs no name; start with nothing to import or
+discard is refused unless there is no group at all (duplicates alone: the run cleans up). **A refused decision saves nothing** (`DecideAsync` reverts what
+it changed); every decision, move and merge touches the session (the housekeeping cancels a review a week after its last change). `MoveItemsAsync` /
+`MergeGroupsAsync` change the groups in one transaction holding the session in review (a conditional update of it): files move by `ImportGroupId`, the
+groups touched get dates, place and reason anew (`Recount`; names stay, a new group is named by `Describe`), empty groups go, positions 1..n. The analysis
+moves into review only while the session is still analysing (a cancel wins); a run that fails halfway settles the backup items it moved
+(`BackupService.ImportedAsync` in its catch). `ImportItem.TargetStorageId` is the library a file went to (an album of another library).
 **The image model of the inbox** (`docs/INBOX-RULES.md`, step 4, chosen by `docs/INBOX-MODEL-TEST.md`): `Services/Images/ImageModel` – Google's SigLIP 2
 base patch16-224 (picture model fp16, text model q4f16 – loaded only for words and let go a minute after –, Gemma's SentencePiece through
 Microsoft.ML.Tokenizers' `LlamaTokenizer`, 768 numbers; the picture squashed to 224 × 224, a word lower-cased and padded to 64 tokens), ONNX Runtime on the
@@ -535,7 +552,11 @@ written when a photo the person sees or a waiting file of their devices has it; 
 zone, the photo and video of a Live Photo under one base name; the same asset + resource again answers its item and writes nothing. Discarding moves a file
 into `.matphoto-trash/<stamp>/…` (`ImportFolders.TrashTargetAsync`: `<stamp>-2` when something of that path went there in the same second) and marks it; the
 automatic sorting (`ImportWorker.AutoSortAsync` every minute, `BackupService.AutoSortAsync`) starts an import of a device 30 minutes after its last upload, at most
-hourly, `Automatic`, and the worker decides it as suggested after the analysis. Removing a device (Settings → Geräte) disconnects it and sorts, keeps (the folder
+hourly, `Automatic`, and the worker decides it as suggested after the analysis; it never takes a backup item with `SkippedDate` (set by the end of a run for a
+file left waiting on purpose – skipped, album switched off, unreadable, or anything an automatic run left; cleared or set again by every run that takes it).
+An import the person is not done with (`ImportFolders.Open`: collecting, analysing, review) is reopened instead of a second import of the same folder
+(`OpenReviewAsync`: `BackupService.SortAsync`, `ImportService.StartFromStorageAsync` → `ImportStart.Reopened`), and `WaitingAsync` lists its folder with
+`Review`/`Held` (count 0 when it holds all). Removing a device (Settings → Geräte) disconnects it and sorts, keeps (the folder
 stays the person's, without a device) or trashes its folder.
 
 **Videos in the browser**: the way of a video is decided by its codecs, never by its name (`VideoPlayback.Decide`, in the indexer – the facts of
