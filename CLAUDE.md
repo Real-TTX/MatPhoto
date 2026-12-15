@@ -117,7 +117,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   skipped or its album switched off or unreadable stays in the device folder, `waiting` (backup/waiting, import/waiting), with `SkippedDate` – the automatic
   sorting leaves it, a person's sort takes it –, an unreadable file of an automatic import once; `move`/`merge` (dates, place and reason anew, names kept, a
   new album after the album of the first file, empty albums gone, positions, own fates kept, the refusals on `items`/`group`/`into`, 404, 409), the preview,
-  `reopened` (backup/sort, POST import) and `review`/`held`; the fixes – a cancel during the analysis wins, *Alle verwerfen* leaves a file kept in the same
+  `reopened` (backup/sort, POST import) and `review`/`held`; the fixes – a cancel during the analysis wins, *Alle verwerfen* leaves a file kept or skipped in the same
   request, a run failing halfway settles what it moved, an album of another library on the backup item and in `FileAsync`, a refused decision saves nothing,
   the album chosen offered, duplicates alone finished, no skip into the data volume. The host of these tests runs no background service (they scan,
   analyse and import when they mean to).
@@ -135,7 +135,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   `InboxRulesTests` (unit): the JSON of the rules both ways and its refusals on their fields, the first enabled rule that fits, every condition and the
   lists, the shapes by the ratio, the kinds of Explore, the default, the reason, the fates the rules give. `AppApiTests` also: the rules of a library (the
   default, a Viewer reads and gets 403, 404 for somebody else, the refusals on their fields, saved in order), a backup sorted with them (reasons and fates in the
-  review, *Aufräumen?*, the refusals of a fate, a file rejected by the person and one taken back out, the run: discarded into the trash and its backup item
+  review, *Aussortieren*, the refusals of a fate, a file rejected by the person and one taken back out, the run: discarded into the trash and its backup item
   `discarded`, rejected in the sidecar and the record after the scan), the automatic sorting (a rule that discards acts, one that suggests not), back to the default.
   `MarksTests`: the sidecar format (names of FORMAT.md, `thixphoto:RejectedAt` written, read, kept and removed, Lightroom's −1 without it, the face regions as Lightroom writes them read and as ThixPhoto writes them written – the centre,
   `stDim`, `thixphoto:NotNames`, a pet region kept, a star leaving them –, foreign properties kept, −1 = rejected, no DTD, the new tools with Adobe's and ThixPhoto's names, unsigned
@@ -189,7 +189,10 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   The local compose mounts `./sample-data` as `/storage/sample` (Administration → Storages → New → Local folder `/storage/sample`). `sample-data/` is not committed.
 - **Test account (always):** `admin@example.com` / `Start12345` – the first account of a fresh stack (it becomes the administrator).
 - **Real tests are end to end in a browser** (Playwright's own headless shell via `__launchTarget()`): scan, grid, viewer (keys, swipe), favourites, lists, import
-  (upload and storage folder), duplicates, a phone (390 px), dark mode.
+  (`tests/e2e/walk.js`: the samples' `Inbox` moved into `Imports/Kamera` before the first scan, *Einsortieren* from *Wartet auf dich*, the review – an album
+  skipped, the viewer's X, a photo moved, a new album of a Shift range, a merge, *Weiter prüfen*, the warning before leaving – the run with "… warten weiter"
+  and the folder waiting again; screenshots of the review light/dark, wide and 390 px), duplicates, a phone (390 px), dark mode. `MATPHOTO_URL`,
+  `MATPHOTO_STORAGE` (the sample folder as the server sees it) and `MATPHOTO_SAMPLE` (on this disk) let it run against MatPhoto started natively.
 - **Migrations:** `dotnet ef migrations add <Name> -p src/MatPhoto -o Data/Migrations` (local tool in `dotnet-tools.json`; a design-time factory exists). Applied at start-up.
 - **Updating MatUi:** take the release of MatDesign (`origin/main`): the CSS is the parts of `src/MatUi/wwwroot/css` joined in the order of the first line of `matui.css`;
   `matui.js`, `matui.boot.js`, `matui-icons.svg` as they are. **MatPlatform:** `node tools/matplatform-copy.js ../MatPhoto/src/MatPhoto` in MatDesign.
@@ -281,7 +284,7 @@ src/MatPhoto
   Platform/                  MatPhotoPlatform (tiles, settings, actions scanAll/checkStorages/cleanUp, launcher, widgets, health), MatPhotoIdentityUsers
   Controls/                  ONE code base per control: <md-field>, <md-buttons>, <md-table>, <md-tabs>/<md-tab>
   Pages/                     Photos (timeline), Explore (+View?scope=), People (Index, View/{id} with "who is this?", Edit/{id}), Albums (Index, View/{id}, Edit), Lists (Index, View/{id}, Edit), Shares (Index, Edit: the links of the person), Link (`/s/{token}`, anonymous, `_LayoutShare`), Favorites, Search,
-                             Duplicates, Rejected (the view Abgelehnt: the scope `rejected`, "Alle in den Papierkorb"), Import (Index with "Wartet auf dich" on top and the library of an upload, Review/{token} with the fates and *Aufräumen?*, History, Rules/{id}: the rules of the inbox), Account (+ Devices: the
+                             Duplicates, Rejected (the view Abgelehnt: the scope `rejected`, "Alle in den Papierkorb"), Import (Index with "Wartet auf dich" on top – the folders of the import folders with *Einsortieren*, open reviews with *Weiter prüfen* (`ImportService.OpenAsync`) – and the library of an upload, Review/{token}: the review, History, Rules/{id}: the import rules), Account (+ Devices: the
                              phones that back up and the connected apps, Devices/Remove: what becomes of the folder, Apps: the old address, Apps/Link: the code of a
                              device), Admin (Users, Storages: Edit/Access/Import, Devices: every device and the folders nobody owns, Scans, System with tabs,
                              Connections, Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _AlbumCards (the album list, the albums inside an album) and _AlbumCard (one card, also of the search), _GridZoom
@@ -289,7 +292,8 @@ src/MatPhoto
                              is made –, the fallback to a rendition, its own bar and keys; the range held, the turn by CSS, the sound removed, the pictures of the
                              timeline over the seek bar; `VideoEditor`, the edit mode; `downloadRendered`, the edited MP4), photos.js (grid: buckets, justified rows, virtualisation, selection, the filter by marks, viewer with preload/swipe/zoom/slideshow and the marks;
                              where the year bar and a closed viewer scroll to is measured on the screen against the scroller and its sticky bar – never `offsetTop`, which
-                             counts from the grid and leaves out what lies above it), import.js (uploads, the viewer of the review page,
+                             counts from the grid and leaves out what lies above it), import.js (uploads, the review page – the actions of the files
+                             (`ItemFates`), the selection and its bar, the headings following the fields, the warning before leaving –, its viewer,
                              folders, progress), scans.js, util.js, offline.js, pwa.js, album-folders.js (the folder field of an album: the suggestions of the
                              storage chosen, the hint "Der Ordner heißt 2023.11.09 Hochzeit und liegt in NAS / 2023" following the date and the title – in the pattern
                              of the installation, its own name while they stay, as `AlbumNames.NameFor` – and the storage and the folder typed; the form says whether the folder sent is
@@ -370,15 +374,25 @@ grid it is shown in goes out of it (the viewer goes on with the next one).
 rules in `Storage.InboxRules` (null = the default, screenshots suggested; `InboxRules`: parse with the field of the first error, write, `Match` – the first enabled
 rule that fits, every condition named, a list by one entry –, `Reason`; `InboxRuleService`: a person who sees the library reads them, its Editor or an
 administrator changes them – page `/Import/Rules/{id}`, API `GET/PUT libraries/{lib}/inbox-rules`). The analysis applies the rules of the target library
-(`ImportService.ApplyRules`, a copy in `ImportSession.InboxRules`): a file a rule fits has `ImportItem.RuleIndex` (it is in *Aufräumen?* unless
+(`ImportService.ApplyRules`, a copy in `ImportSession.InboxRules`): a file a rule fits has `ImportItem.RuleIndex` (it is in *Aussortieren* unless
 `RuleDismissed`), a rule that rejects or discards gives it `ImportItem.Fate`. A group has `ImportGroup.Fate` (import, reject, discard; `Include` false = off),
 a file a fate of its own (null: as its group, `ImportService.FateOf`). The run (`ImportWorker`) discards first – a file it would move into the trash of its
 storage (`ImportFolders.TrashFileAsync`), its backup item `Discarded`; copied or in the data volume just left out; `ImportItemState.Discarded`, also of a
 switched-off group – and writes the flag reject with the moment of the run into the sidecar of a file imported with the fate reject
 (`MarkService.RejectFileAsync`; the scan reads it). `RejectedCount`/`DiscardedCount` of the session. The automatic sorting decides with the fates the rules
-gave. The review page: a select "Was passiert?" per group, the viewer's buttons and keys X / Delete / U per file (`ItemFates`, JSON, import.js), the
-folded *Aufräumen?* by reason with *Alle verwerfen / ablehnen / behalten* (`ImportDecision.Cleanup`, applied after the fates posted with it, saved, not
-started).
+gave. The review page (`Pages/Import/Review`, 15.12.2026): the summary "{n} Dateien · {m} Alben" under the title; *Ziel* (Bibliothek – named, not
+chosen, when there is one –, Neue Alben in); a card per album – its name as the heading (the album chosen instead, when there is one), dates · place · count,
+the strip of every file (a box selects, Shift a range, Ctrl/Cmd on the picture one more), *Albumname* (hidden for an album chosen), *Album* (Neues Album =
+`new`, the albums within a week of its photos – `AlbumLabels` with the path where names repeat), *Aktion* (Importieren, Importieren und ablehnen,
+Verwerfen, Überspringen = `Include` false; "Nicht importieren" where `CanSkip` is false), a menu *Zusammenführen mit …*; the bar of the selection at the
+bottom ("{n} ausgewählt", *Verschieben nach …* with *Neues Album aus Auswahl*, Überspringen, Ablehnen, Verwerfen, Importieren, Auswahl aufheben); *Verschieben*
+and *Zusammenführen* post the whole form (`OnPostMove`/`OnPostMerge`: decide with start false, then `MoveItemsAsync`/`MergeGroupsAsync`, back to the
+album's anchor, errors on the page). The viewer steps through the files of the albums only (a duplicate through the duplicates) with Importieren (U), Ablehnen
+(X), Verwerfen (Delete), Überspringen (S) and *Verschieben nach …*; a file's own action is pressed, its album's marked. Leaving with changes asks first
+(`beforeunload`, not when the form is sent). The folded *Aussortieren · {n}* by reason with *Alle verwerfen / ablehnen / behalten*
+(`ImportDecision.Cleanup`: after the fates of the same request, leaving every file whose fate or dismissal that request changed; saved, not started), the
+folded "{n} schon vorhanden". Done: "{n} importiert · {n} warten weiter" (link to Import) and the other counts. Cancel while it runs says so (no 404); the
+analysis can be cancelled from its progress.
 **Sorting in the review** (15.12.2026): `ImportFate.Skip` is a file's own fate (a group is skipped with `Include` false): the run neither imports
 nor discards it (`ImportService.Imports`/`Discards` decide for the worker and the checks), it stays where it is; not where it would be lost
 (`ImportService.CanSkip`: an upload into the data volume, `Item<id>` error). A group that imports nothing needs no name; start with nothing to import or
@@ -393,11 +407,11 @@ base patch16-224 (picture model fp16, text model q4f16 – loaded only for words
 Microsoft.ML.Tokenizers' `LlamaTokenizer`, 768 numbers; the picture squashed to 224 × 224, a word lower-cased and padded to 64 tokens), ONNX Runtime on the
 CPU, loaded at its first use, available only with its three files beside the face models (`scripts/models.js`, the Dockerfile: pinned commits, SHA-256); `ImageEmbeddings`
 (the switch of a library `Storage.ImageModel`, its state, `ContextAsync`: the examples – rejected photos, discarded import files – and the counter-examples –
-files taken out of *Aufräumen?*); `ImageEmbeddingWorker` (hosted: `Media.ImageEmbedding` from the preview of the cache, `EmbeddingState`, a changed file
+files taken out of *Aussortieren*); `ImageEmbeddingWorker` (hosted: `Media.ImageEmbedding` from the preview of the cache, `EmbeddingState`, a changed file
 again – `MediaIndexer`; `Media.EmbeddingModel` = `ImageModel.Name`: the worker makes an embedding of another model again once per start, the examples are
 only of the model of now). The analysis embeds the files of an import of such a library (`ImportItem.ImageEmbedding`) and gives the rules an
 `InboxContext`: `when.similar` (loose 0.78, normal 0.82, strict 0.86, nearer than every counter-example) and `when.contents` (SigLIP's own sigmoid,
-`ImageModel.Probability`, ≥ 0.1). The page Regeln des Eingangs has the switch with the progress and the two fields; the API `imageModel`.
+`ImageModel.Probability`, ≥ 0.1). The page Importregeln has the switch with the progress and the two fields; the API `imageModel`.
 **Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API is the only delete
 for good, of recorded items only. Where an item goes back follows a move of its album meanwhile (`MovePathsAsync` rewrites `OriginalPath` below the folder that
 moved, and the paths of the records of the albums trashed in it): it comes back into its album where that is now, not into a new album at the old place. Only

@@ -59,10 +59,11 @@
 
 ## Sorting into albums = the smart import of the web
 
-- The page **Import** of the web shows above *Upload* and *Folder of a storage* what waits in the import folders of the person: *Backup Matthias iPhone –
-  128 neu*, *2026.12.07 Matthias Web – 40*. Choosing one starts the import of exactly the files waiting there (not those in a running import).
+- The page **Import** of the web shows above *Upload* and *Folder of a storage* what waits for the person (*Wartet auf dich*): the folders of the import
+  folders (*Backup Matthias iPhone – 128*, *2026.12.07 Matthias Web – 40*; **Einsortieren** starts the import of exactly the files waiting there, not
+  those in a running import) and the reviews left open (**Weiter prüfen**: a folder whose files an open review holds, or another import in review).
 - The **analysis and the review page are those of the web import**. Folders below *Imports* name no album (as `DCIM` or `WhatsApp Images` today): the files
-  are grouped by **time and place**; duplicates are folded away; the person changes names, switches groups off or puts a group into an album there is.
+  are grouped by **time and place**; duplicates are folded away; the person changes names, skips albums or puts one into an album there is.
   Importing **moves** the files from *Imports* into the album folders of the same storage.
 - A web upload goes the same way: the files go into `Imports/<date> <person> Web` of the library chosen as the target (the default of the installation,
   changeable before the upload), then the analysis and the review start as today.

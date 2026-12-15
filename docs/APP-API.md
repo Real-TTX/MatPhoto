@@ -524,10 +524,10 @@ Step 3 of `docs/INBOX-RULES.md` (the format of the rules is there, "Step 3 – w
 - **`GET import/{token}`**: every Item also has **`fate`** (`import`, `reject`, `discard`, `skip` or `null`: as its group) and **`rule`** (`null`, or
   `{ "reason": "Bildschirmfotos", "then": "suggest|reject|discard", "dismissed": false }` – the rule of the inbox that fits it; a rule that rejects or discards
   gave it that fate at the analysis); every group **`fate`** (`import`, `reject`, `discard`; `include` false is "switched off"); the import
-  **`cleanup`** (the ids of the files of *Aufräumen?*: a rule fits them and they were not taken back out), **`rejected`** and **`discarded`** (the files
+  **`cleanup`** (the ids of the files of *Aussortieren*: a rule fits them and they were not taken back out), **`rejected`** and **`discarded`** (the files
   the run rejected and discarded). An item's `state` may be **`discarded`**.
 - **`POST import/{token}/decide`**: a group also takes **`fate`**; the body takes **`items`** `[{ "id": "12", "fate": "reject" | "discard" | "import" |
-  "skip" | null, "dismissed": true }]` – only the files named change, `fate` null = as its group, `dismissed` true takes a file out of *Aufräumen?* (false
+  "skip" | null, "dismissed": true }]` – only the files named change, `fate` null = as its group, `dismissed` true takes a file out of *Aussortieren* (false
   puts it back, left out leaves it). **`skip`** (since 15.12.2026; an older MatPhoto answers 400 `item:<id>`): the file is neither imported nor discarded –
   it stays where it is, in an import folder it waits again (a group is skipped with `include: false`; a group's `fate` stays import, reject or discard). A
   group whose files are all skipped or discarded needs no name. **400** `items` for a file that is no file of a group of this import, `item:<id>` for a fate
