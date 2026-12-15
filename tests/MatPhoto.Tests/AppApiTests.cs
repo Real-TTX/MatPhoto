@@ -154,7 +154,7 @@ public sealed class AppApiTests : IAsyncLifetime
 
     private sealed record FolderDto(string Name, string Path);
 
-    private sealed record ImportTokenDto(string Token);
+    private sealed record ImportTokenDto(string Token, bool Reopened = false);
 
     private sealed record ImportFromDto(string? Storage, string? Name, string? Path, bool Move);
 
@@ -163,7 +163,7 @@ public sealed class AppApiTests : IAsyncLifetime
     private sealed record AlbumRefDto(string Id, string Library, string Path);
 
     private sealed record ImportItemDto(string Id, string FileName, string Kind, DateTime? TakenDate, string? City, bool Duplicate, string State, string? Error, string? Fate = null,
-        ImportRuleDto? Rule = null);
+        ImportRuleDto? Rule = null, bool HasThumb = false);
 
     private sealed record ImportRuleDto(string Reason, string Then, bool Dismissed);
 
@@ -183,7 +183,7 @@ public sealed class AppApiTests : IAsyncLifetime
 
     private sealed record ImportDto(string Token, string State, ImportFromDto Source, int Total, int Done, int Imported, int Skipped, int Failed, string? Message, ImportIntoDto Target,
         IReadOnlyList<ImportGroupDto> Groups, IReadOnlyList<AlbumChoiceDto> AlbumChoices, IReadOnlyList<ImportItemDto>? Duplicates = null, IReadOnlyList<string>? Cleanup = null,
-        int Rejected = 0, int Discarded = 0);
+        int Rejected = 0, int Discarded = 0, bool Inbox = false, bool CanSkip = true, int Waiting = 0, IReadOnlyList<ImportItemDto>? Unreadable = null);
 
     private sealed record ImportRowDto(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate,
         bool Automatic = false);
@@ -203,7 +203,7 @@ public sealed class AppApiTests : IAsyncLifetime
     private sealed record BackupPageDto(IReadOnlyList<BackupItemDto> Items, string? Next, int Total);
 
     private sealed record WaitingFolderDto(string Library, string LibraryName, string Path, string Name, string Kind, string? Device, string? DeviceName, int Count, long Bytes,
-        bool Owned);
+        bool Owned, string? Review = null, int Held = 0);
 
     private sealed record ExploreCardDto(string Scope, string Title, string? Subtitle, int Count, string Icon, MediaRefDto? Cover);
 
@@ -2925,9 +2925,15 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync("backup/sort", new { items = new[] { "999999" } }, Json), HttpStatusCode.BadRequest)).Field);
         Assert.Equal("items", (await ErrorAsync(await carl.PostAsJsonAsync("backup/sort", new { items = new[] { item.Id } }, Json), HttpStatusCode.BadRequest)).Field);
         Assert.Equal("items", (await ErrorAsync(await carl.PostAsync("backup/sort", null), HttpStatusCode.Conflict)).Field);
-        var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
-        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync("backup/sort", new { items = new[] { item.Id } }, Json), HttpStatusCode.Conflict)).Field);
-        Assert.Empty(await ReadAsync<List<WaitingFolderDto>>(await api.GetAsync("import/waiting")));
+        var started = await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null));
+        var token = started.Token;
+        Assert.False(started.Reopened);
+
+        // sorted again while its review is open: that review again (never a second import, never a dead end); the folder waits with its review
+        Assert.Equal(new ImportTokenDto(token, true), await ReadAsync<ImportTokenDto>(await api.PostAsJsonAsync("backup/sort", new { items = new[] { item.Id } }, Json)));
+        Assert.Equal(new ImportTokenDto(token, true), await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null)));
+        var held = Assert.Single(await ReadAsync<List<WaitingFolderDto>>(await api.GetAsync("import/waiting")));
+        Assert.Equal(("Imports/Backup Anna iPhone", 0, 1, token), (held.Path, held.Count, held.Held, held.Review));
         Assert.Equal("analyzing", (await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).State);
         var session = await SessionIdAsync(token);
         await worker.RunAsync(session, CancellationToken.None);
@@ -2935,8 +2941,9 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal(("review", 1, "Imports/Backup Anna iPhone", true, Library), (review.State, review.Total, review.Source.Path, review.Source.Move, review.Target.Library));
         var group = Assert.Single(review.Groups);
         Assert.Equal("time", group.Reason);
-        var started = await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new { target = new { library = Library, folder = "" }, start = true }, Json));
-        Assert.Equal("importing", started.State);
+        Assert.Equal((true, true, 0, true), (review.Inbox, review.CanSkip, review.Waiting, Assert.Single(group.Items).HasThumb));
+        var importing = await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new { target = new { library = Library, folder = "" }, start = true }, Json));
+        Assert.Equal("importing", importing.State);
         await worker.RunAsync(session, CancellationToken.None);
         Assert.Equal(("done", 1), ((await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).State, (await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).Imported));
 
@@ -3208,5 +3215,426 @@ public sealed class AppApiTests : IAsyncLifetime
         var third = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
         await worker.RunAsync(await SessionIdAsync(third), CancellationToken.None);
         Assert.All((await ReadAsync<ImportDto>(await api.GetAsync($"import/{third}"))).Groups.SelectMany(g => g.Items), item => Assert.Null(item.Rule));
+    }
+
+    // ---- sorting an import: skip, move, merge, the open review (CONTRACT of 15.12.2026) ---------------------------------------------------------------
+
+    /// <summary>Backs up a photo of a phone taken at <paramref name="taken"/> (UTC: the clock of the photo one hour later, as in Germany in winter).</summary>
+    private static async Task<BackupItemDto> BackUpAsync(HttpClient api, string asset, string colours, DateTime taken, string fileName)
+        => await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files",
+            BackupFile(asset, "photo", Jpeg(colours, taken.AddHours(1)), fileName, taken.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture))));
+
+    /// <summary>A device of Anna that backs up into the library (<paramref name="autoSort"/>: its files are sorted by themselves).</summary>
+    private async Task<HttpClient> DeviceOfAnnaAsync(bool autoSort = false)
+    {
+        var api = Device(await SignInAsync(_anna), "anna-iphone");
+        await ReadAsync<DeviceDto>(await api.PutAsync("backup/device",
+            JsonBody($$"""{"name":"iPhone","app":"matmobile","library":"{{Library}}","autoSort":{{(autoSort ? "true" : "false")}}}""")));
+        return api;
+    }
+
+    private Task<Dictionary<string, BackupItem>> BackupItemsAsync() =>
+        WithDbAsync(db => db.BackupItems.AsNoTracking().ToDictionaryAsync(b => b.FileName));
+
+    /// <summary>The files a storage cannot read while the result is not disposed (the analysis finds them unreadable).</summary>
+    private IDisposable Unreadable(params string[] names) =>
+        Faults(path => names.Any(n => path.EndsWith("/" + n, StringComparison.Ordinal)) ? new StorageException(StorageError.Worded, "Die Datei ist beschädigt.") : null);
+
+    [DbFact]
+    public async Task A_file_skipped_in_the_review_stays_waiting_and_only_a_person_sorts_it_again()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        using var api = await DeviceOfAnnaAsync(autoSort: true);
+        var month = Path.Combine(Photos, "Imports", "Backup Anna iPhone", "2026", "2026.12");
+
+        // two photos of the 1st, one of the 5th, one of the 10th and one the analysis cannot read
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 12, 1, 10, 0, 0), "IMG_0002.JPG");
+        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
+        await BackUpAsync(api, "asset-d", "#e0e040-#40e0e0", new DateTime(2026, 12, 10, 9, 0, 0), "IMG_0004.JPG");
+        await BackUpAsync(api, "asset-x", "#202020-#e0e0e0", new DateTime(2026, 12, 11, 9, 0, 0), "IMG_0005.JPG");
+        string token;
+        using (Unreadable("IMG_0005.JPG"))
+        {
+            token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+            await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
+        }
+
+        var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Equal(("review", true, true, 0), (review.State, review.Inbox, review.CanSkip, review.Waiting));
+        Assert.Equal("IMG_0005.JPG", Assert.Single(review.Unreadable!).FileName);
+        Assert.Equal([2, 1, 1], review.Groups.Select(g => g.Items.Count));
+        var (first, fifth, tenth) = (review.Groups[0], review.Groups[1], review.Groups[2]);
+        var skipped = first.Items.Single(i => i.FileName == "IMG_0002.JPG");
+        var lone = Assert.Single(fifth.Items);
+
+        // a group is skipped by include false (its fate stays import, reject or discard); a fate not known is refused; nothing is saved
+        var decide = $"import/{token}/decide";
+        Assert.Equal("group:" + fifth.Id, (await ErrorAsync(await api.PostAsJsonAsync(decide, new { groups = new[] { new { id = fifth.Id, fate = "skip" } } }, Json),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("item:" + skipped.Id, (await ErrorAsync(await api.PostAsJsonAsync(decide, new { items = new[] { new { id = skipped.Id, fate = "later" } } }, Json),
+            HttpStatusCode.BadRequest)).Field);
+
+        // the second photo of the 1st skipped, the photo of the 5th skipped (its album needs no name then), the 10th switched off
+        var decided = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(decide, new
+        {
+            target = new { library = Library, folder = "" },
+            groups = new object[] { new { id = fifth.Id, name = " ", include = true }, new { id = tenth.Id, include = false } },
+            items = new[] { new { id = skipped.Id, fate = "skip" }, new { id = lone.Id, fate = "skip" } },
+        }, Json));
+        Assert.Equal(("skip", "skip", fifth.Name), (decided.Groups[0].Items.Single(i => i.Id == skipped.Id).Fate, decided.Groups[1].Items[0].Fate, decided.Groups[1].Name));
+        await ReadAsync<ImportDto>(await api.PostAsJsonAsync(decide, new { start = true }, Json));
+        await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
+
+        // imported one, four wait: in the folder of the device, as waiting files of the device and under "Wartet auf dich"; no folder made for the 5th
+        var done = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Equal(("done", 1, 4), (done.State, done.Imported, done.Waiting));
+        Assert.Equal("skip", done.Groups[0].Items.Single(i => i.Id == skipped.Id).Fate);
+        Assert.Equal(["IMG_0002.JPG", "IMG_0003.JPG", "IMG_0004.JPG", "IMG_0005.JPG"], Directory.GetFiles(month).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.True(File.Exists(Path.Combine(Photos, first.Name, "IMG_0001.JPG")));
+        Assert.False(Directory.Exists(Path.Combine(Photos, fifth.Name)));
+        Assert.Equal(4, (await ReadAsync<BackupPageDto>(await api.GetAsync("backup/waiting"))).Total);
+        var waiting = Assert.Single(await ReadAsync<List<WaitingFolderDto>>(await api.GetAsync("import/waiting")));
+        Assert.Equal((4, 0, (string?)null), (waiting.Count, waiting.Held, waiting.Review));
+        var items = await BackupItemsAsync();
+        Assert.Equal((BackupState.Imported, (DateTime?)null), (items["IMG_0001.JPG"].State, items["IMG_0001.JPG"].SkippedDate));
+        Assert.All(new[] { "IMG_0002.JPG", "IMG_0003.JPG", "IMG_0004.JPG", "IMG_0005.JPG" }, name =>
+            Assert.Equal((BackupState.Waiting, true), (items[name].State, items[name].SkippedDate is not null)));
+
+        // the automatic sorting leaves what a person skipped, switched off or could not read
+        Assert.Equal(0, await worker.AutoSortAsync(DateTime.UtcNow.AddMinutes(31), CancellationToken.None));
+
+        // a person sorts them: all four, imported this time
+        var again = await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null));
+        Assert.False(again.Reopened);
+        await worker.RunAsync(await SessionIdAsync(again.Token), CancellationToken.None);
+        Assert.Equal(4, (await ReadAsync<ImportDto>(await api.GetAsync($"import/{again.Token}"))).Groups.Sum(g => g.Items.Count));
+        await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{again.Token}/decide", new { target = new { library = Library, folder = "" }, start = true }, Json));
+        await worker.RunAsync(await SessionIdAsync(again.Token), CancellationToken.None);
+        Assert.Equal(("done", 4, 0), ((await ReadAsync<ImportDto>(await api.GetAsync($"import/{again.Token}"))).State,
+            (await ReadAsync<ImportDto>(await api.GetAsync($"import/{again.Token}"))).Imported, (await ReadAsync<ImportDto>(await api.GetAsync($"import/{again.Token}"))).Waiting));
+        Assert.All((await BackupItemsAsync()).Values, b => Assert.Equal((BackupState.Imported, (DateTime?)null), (b.State, b.SkippedDate)));
+
+        // an automatic import leaves a file it cannot read waiting once: no new import of it every hour
+        await BackUpAsync(api, "asset-y", "#a0a0a0-#202020", new DateTime(2026, 12, 12, 9, 0, 0), "IMG_0006.JPG");
+        using (Unreadable("IMG_0006.JPG"))
+        {
+            Assert.Equal(1, await worker.AutoSortAsync(DateTime.UtcNow.AddMinutes(31), CancellationToken.None));
+            var automatic = await WithDbAsync(db => db.ImportSessions.Where(s => s.Automatic).Select(s => s.Id).SingleAsync());
+            await worker.RunAsync(automatic, CancellationToken.None);
+            await worker.RunAsync(automatic, CancellationToken.None);
+            Assert.Equal(ImportState.Done, await WithDbAsync(db => db.ImportSessions.Where(s => s.Id == automatic).Select(s => s.State).SingleAsync()));
+        }
+
+        Assert.NotNull((await BackupItemsAsync())["IMG_0006.JPG"].SkippedDate);
+        Assert.Equal(0, await worker.AutoSortAsync(DateTime.UtcNow.AddHours(3), CancellationToken.None));
+    }
+
+    [DbFact]
+    public async Task Photos_move_into_another_album_or_a_new_one_and_albums_merge_in_the_review()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        using var api = await DeviceOfAnnaAsync();
+        using var carl = Client(await SignInAsync(_carl));
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_A.JPG");
+        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 12, 1, 10, 0, 0), "IMG_B.JPG");
+        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_C.JPG");
+        await BackUpAsync(api, "asset-d", "#e0e040-#40e0e0", new DateTime(2026, 12, 5, 10, 0, 0), "IMG_D.JPG");
+        await BackUpAsync(api, "asset-e", "#40e0e0-#e040e0", new DateTime(2026, 12, 10, 9, 0, 0), "IMG_E.JPG");
+        await BackUpAsync(api, "asset-x", "#202020-#e0e0e0", new DateTime(2026, 12, 11, 9, 0, 0), "IMG_X.JPG");
+        string token;
+        using (Unreadable("IMG_X.JPG"))
+        {
+            token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+            await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
+        }
+
+        // the town of D (the analysis read none: the photos have no position); D rejected of its own
+        await WithDbAsync(db => db.ImportItems.Where(i => i.FileName == "IMG_D.JPG").ExecuteUpdateAsync(u => u.SetProperty(i => i.City, "Hamburg")));
+        var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        var file = review.Groups.SelectMany(g => g.Items).ToDictionary(i => i.FileName, i => i.Id);
+        var unreadable = Assert.Single(review.Unreadable!).Id;
+        Assert.Equal(3, review.Groups.Count);
+        var (first, fifth, tenth) = (review.Groups[0], review.Groups[1], review.Groups[2]);
+
+        // a review a week old stays alive while it is edited (the housekeeping cancels a review a week after its last change)
+        var session = await SessionIdAsync(token);
+        var weekAgo = DateTime.UtcNow.AddDays(-8);
+        Task<DateTime> ChangedAsync() => WithDbAsync(db => db.ImportSessions.Where(s => s.Id == session).Select(s => s.UpdateDate).SingleAsync());
+        await WithDbAsync(db => db.ImportSessions.Where(s => s.Id == session).ExecuteUpdateAsync(u => u.SetProperty(s => s.UpdateDate, weekAgo)));
+        await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new { items = new[] { new { id = file["IMG_D.JPG"], fate = "reject" } } }, Json));
+        Assert.True(await ChangedAsync() > DateTime.UtcNow.AddMinutes(-5));
+
+        // the refusals on their fields; another account's import is not found
+        var move = $"import/{token}/move";
+        var merge = $"import/{token}/merge";
+        await ErrorAsync(await carl.PostAsJsonAsync(move, new { items = new[] { file["IMG_B.JPG"] }, group = fifth.Id }, Json), HttpStatusCode.NotFound);
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync(move, new { items = Array.Empty<string>(), group = fifth.Id }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync(move, new { items = new[] { "999999" }, group = fifth.Id }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsJsonAsync(move, new { items = new[] { unreadable }, group = fifth.Id }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("group", (await ErrorAsync(await api.PostAsJsonAsync(move, new { items = new[] { file["IMG_B.JPG"] }, group = "abc" }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("group", (await ErrorAsync(await api.PostAsJsonAsync(move, new { items = new[] { file["IMG_B.JPG"] }, group = "999999" }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("group", (await ErrorAsync(await api.PostAsJsonAsync(merge, new { group = fifth.Id, into = fifth.Id }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("group", (await ErrorAsync(await api.PostAsJsonAsync(merge, new { group = "999999", into = fifth.Id }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("into", (await ErrorAsync(await api.PostAsJsonAsync(merge, new { group = fifth.Id, into = "999999" }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("into", (await ErrorAsync(await api.PostAsJsonAsync(merge, new { group = fifth.Id }, Json), HttpStatusCode.BadRequest)).Field);
+        await ErrorAsync(await carl.PostAsJsonAsync(merge, new { group = fifth.Id, into = first.Id }, Json), HttpStatusCode.NotFound);
+
+        // B into the album of the 5th: both albums get their dates and place anew, their names stay; the review stays alive
+        await WithDbAsync(db => db.ImportSessions.Where(s => s.Id == session).ExecuteUpdateAsync(u => u.SetProperty(s => s.UpdateDate, weekAgo)));
+        var moved = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(move, new { items = new[] { file["IMG_B.JPG"] }, group = fifth.Id }, Json));
+        Assert.Equal([(first.Id, 1, first.Name), (fifth.Id, 2, fifth.Name), (tenth.Id, 3, tenth.Name)], moved.Groups.Select(g => (g.Id, g.Position, g.Name)));
+        Assert.Equal((new DateTime(2026, 12, 1, 10, 0, 0), new DateTime(2026, 12, 1, 10, 0, 0), (string?)null, "time"),
+            (moved.Groups[0].StartDate!.Value, moved.Groups[0].EndDate!.Value, moved.Groups[0].Place, moved.Groups[0].Reason));
+        Assert.Equal((new DateTime(2026, 12, 1, 11, 0, 0), new DateTime(2026, 12, 5, 11, 0, 0), "Hamburg", "place", 3),
+            (moved.Groups[1].StartDate!.Value, moved.Groups[1].EndDate!.Value, moved.Groups[1].Place, moved.Groups[1].Reason, moved.Groups[1].ItemCount));
+        Assert.True(await ChangedAsync() > DateTime.UtcNow.AddMinutes(-5));
+
+        // C and D into a new album "Oma 80", right after the album of C; D keeps its fate
+        var created = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(move, new { items = new[] { file["IMG_C.JPG"], file["IMG_D.JPG"] }, group = (string?)null, name = "Oma 80" }, Json));
+        Assert.Equal([first.Name, fifth.Name, "Oma 80", tenth.Name], created.Groups.Select(g => g.Name));
+        Assert.Equal([1, 2, 3, 4], created.Groups.Select(g => g.Position));
+        var oma = created.Groups[2];
+        Assert.Equal(("place", "Hamburg", new DateTime(2026, 12, 5, 10, 0, 0), true, "import"), (oma.Reason, oma.Place, oma.StartDate!.Value, oma.Include, oma.Fate));
+        Assert.Equal(new (string, string?)[] { ("IMG_C.JPG", null), ("IMG_D.JPG", "reject") }, oma.Items.Select(i => (i.FileName, i.Fate)).OrderBy(x => x.FileName));
+        Assert.Equal(["IMG_B.JPG"], created.Groups[1].Items.Select(i => i.FileName));
+
+        // A into a new album without a name: named as the analysis would; its album is left empty and goes
+        var named = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(move, new { items = new[] { file["IMG_A.JPG"] } }, Json));
+        Assert.Equal(["2026.12.01", fifth.Name, "Oma 80", tenth.Name], named.Groups.Select(g => g.Name));
+        Assert.DoesNotContain(named.Groups, g => g.Id == first.Id);
+        Assert.Equal([1, 2, 3, 4], named.Groups.Select(g => g.Position));
+
+        // the album of B merged into the 10th: B goes there, the album is gone
+        var merged = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(merge, new { group = fifth.Id, into = tenth.Id }, Json));
+        Assert.Equal(["2026.12.01", "Oma 80", tenth.Name], merged.Groups.Select(g => g.Name));
+        Assert.Equal([1, 2, 3], merged.Groups.Select(g => g.Position));
+        Assert.Equal((new DateTime(2026, 12, 1, 11, 0, 0), new DateTime(2026, 12, 10, 10, 0, 0), 2), (merged.Groups[2].StartDate!.Value, merged.Groups[2].EndDate!.Value,
+            merged.Groups[2].ItemCount));
+
+        // the picture of a file large (the viewer of the apps); none of a file that could not be read, nothing for another account
+        var preview = await api.GetAsync($"import/{token}/items/{file["IMG_A.JPG"]}/preview");
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        Assert.Equal("image/jpeg", preview.Content.Headers.ContentType?.MediaType);
+        using (var picture = new MagickImage(await preview.Content.ReadAsByteArrayAsync()))
+        {
+            Assert.True(picture.Width > 200);
+        }
+
+        await ErrorAsync(await api.GetAsync($"import/{token}/items/{unreadable}/preview"), HttpStatusCode.NotFound);
+        await ErrorAsync(await api.GetAsync($"import/{token}/items/999999/preview"), HttpStatusCode.NotFound);
+        await ErrorAsync(await carl.GetAsync($"import/{token}/items/{file["IMG_A.JPG"]}/preview"), HttpStatusCode.NotFound);
+
+        // the folder of the device waits with this review: started again (the web's Einsortieren, the desktop's POST import), this review again
+        var row = Assert.Single(await ReadAsync<List<WaitingFolderDto>>(await api.GetAsync("import/waiting")));
+        Assert.Equal((0, 6, token), (row.Count, row.Held, row.Review));
+        Assert.Equal(new ImportTokenDto(token, true), await ReadAsync<ImportTokenDto>(await api.PostAsJsonAsync("import",
+            new { storage = Library, path = "Imports/Backup Anna iPhone", move = true }, Json)));
+
+        // imported as the albums are now
+        await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new { target = new { library = Library, folder = "" }, start = true }, Json));
+        await ErrorAsync(await api.PostAsJsonAsync(move, new { items = new[] { file["IMG_A.JPG"] }, group = tenth.Id }, Json), HttpStatusCode.Conflict);
+        await ErrorAsync(await api.PostAsJsonAsync(merge, new { group = tenth.Id, into = oma.Id }, Json), HttpStatusCode.Conflict);
+        await worker.RunAsync(session, CancellationToken.None);
+        Assert.Equal(("done", 5), ((await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).State, (await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).Imported));
+        Assert.Equal(["IMG_C.JPG", "IMG_D.JPG"], Directory.GetFiles(Path.Combine(Photos, "Oma 80"), "*.JPG").Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.True(File.Exists(Path.Combine(Photos, "2026.12.01", "IMG_A.JPG")));
+        Assert.Equal(["IMG_B.JPG", "IMG_E.JPG"], Directory.GetFiles(Path.Combine(Photos, tenth.Name), "*.JPG").Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(PhotoFlag.Reject, XmpSidecar.Read(await File.ReadAllTextAsync(Path.Combine(Photos, "Oma 80", "IMG_D.JPG.xmp")))!.Marks.Flag);
+    }
+
+    [DbFact]
+    public async Task A_cancel_during_the_analysis_wins_and_a_kept_file_stays_out_of_alle_verwerfen()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        using var api = await DeviceOfAnnaAsync();
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
+
+        // cancelled while the analysis reads the file: it stays cancelled, its file is free again
+        var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+        var session = await SessionIdAsync(token);
+        using (Faults(path =>
+        {
+            if (path.EndsWith("/IMG_0001.JPG", StringComparison.Ordinal))
+            {
+                using var scope = _factory.Services.CreateScope();
+                scope.ServiceProvider.GetRequiredService<AppDbContext>().ImportSessions.Where(s => s.Id == session && s.State == ImportState.Analyzing)
+                    .ExecuteUpdate(u => u.SetProperty(s => s.State, ImportState.Cancelled));
+            }
+
+            return null;
+        }))
+        {
+            await worker.RunAsync(session, CancellationToken.None);
+        }
+
+        Assert.Equal("cancelled", (await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).State);
+        var waiting = Assert.Single(await ReadAsync<List<WaitingFolderDto>>(await api.GetAsync("import/waiting")));
+        Assert.Equal((1, 0, (string?)null), (waiting.Count, waiting.Held, waiting.Review));
+
+        // "Aufräumen?" (the default rule suggests screenshots): one kept in the viewer, then "Alle verwerfen" – the kept one stays kept
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-s1", "photo",
+            Jpeg("#ffffff-#e0e0e0", new DateTime(2026, 12, 1, 9, 0, 0)), "Screenshot_20261201-090000.jpg", "2026-12-01T08:00:00Z")));
+        await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-s2", "photo",
+            Jpeg("#f0f0ff-#d0d0d0", new DateTime(2026, 12, 1, 9, 5, 0)), "Screenshot_20261201-090500.jpg", "2026-12-01T08:05:00Z")));
+        var second = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+        await worker.RunAsync(await SessionIdAsync(second), CancellationToken.None);
+        var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{second}"));
+        var files = review.Groups.SelectMany(g => g.Items).ToDictionary(i => i.FileName, i => long.Parse(i.Id, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(2, review.Cleanup!.Count);
+        var kept = files["Screenshot_20261201-090000.jpg"];
+        var other = files["Screenshot_20261201-090500.jpg"];
+        var (found, errors) = await WithDbAsync(async db =>
+        {
+            var view = (await ImportService.GetAsync(db, _anna.Id, Guid.Parse(second)))!;
+            return await ImportService.DecideAsync(db, _anna.Id, Guid.Parse(second), new ImportDecision(_storage.Id, string.Empty,
+                view.Groups.Select(g => new ImportGroupDecision(g.Id, g.Name, g.Include, g.ExistingAlbumId, g.Fate)).ToList(),
+                [new ImportItemDecision(kept, null, Dismissed: true)], ImportCleanup.Discard), start: false);
+        });
+        Assert.True(found);
+        Assert.Empty(errors);
+        var after = (await ReadAsync<ImportDto>(await api.GetAsync($"import/{second}"))).Groups.SelectMany(g => g.Items).ToDictionary(i => i.FileName);
+        Assert.Equal((null, true), (after["Screenshot_20261201-090000.jpg"].Fate, after["Screenshot_20261201-090000.jpg"].Rule!.Dismissed));
+        Assert.Equal(("discard", false), (after["Screenshot_20261201-090500.jpg"].Fate, after["Screenshot_20261201-090500.jpg"].Rule!.Dismissed));
+        Assert.Equal(other.ToString(System.Globalization.CultureInfo.InvariantCulture), Assert.Single((await ReadAsync<ImportDto>(await api.GetAsync($"import/{second}"))).Cleanup!));
+    }
+
+    [DbFact]
+    public async Task A_run_that_fails_halfway_settles_what_it_moved_and_a_file_in_an_album_of_another_library_is_known_there()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+
+        // a second library with an album
+        var archive = Path.Combine(_root, "archive");
+        Picture(Path.Combine(archive, "2026.12.01 Nikolaus", "ALT.JPG"), "#a0a0a0-#2020a0", new DateTime(2026, 12, 1, 8, 0, 0));
+        var other = await WithDbAsync(async db =>
+        {
+            var storage = new Storage { Name = "Archiv", Kind = StorageKind.Local, RootPath = archive, ForEveryone = false, IsLibrary = true };
+            db.Storages.Add(storage);
+            await db.SaveChangesAsync();
+            db.StorageAccess.Add(new StorageAccessEntry { StorageId = storage.Id, UserId = _anna.Id, Role = AccessRole.Editor });
+            await db.SaveChangesAsync();
+            return storage.Id;
+        });
+        Assert.Equal("done", (await _factory.Services.GetRequiredService<LibraryScanner>().ScanAsync(other, CancellationToken.None)).Phase);
+        var nikolaus = await WithDbAsync(db => db.Albums.Where(a => a.StorageId == other && a.Path == "2026.12.01 Nikolaus").Select(a => a.Id).SingleAsync());
+
+        // the photo of the 1st into the album of the archive, the photo of the 5th into a new album – whose library is gone when it runs
+        using var api = await DeviceOfAnnaAsync();
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
+        var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+        var session = await SessionIdAsync(token);
+        await worker.RunAsync(session, CancellationToken.None);
+        var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Contains(review.AlbumChoices, c => c.Id == nikolaus.ToString(System.Globalization.CultureInfo.InvariantCulture) && c.Library == other.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new
+        {
+            target = new { library = Library, folder = "" },
+            groups = new object[]
+            {
+                new { id = review.Groups[0].Id, include = true, existingAlbum = nikolaus.ToString(System.Globalization.CultureInfo.InvariantCulture) },
+                new { id = review.Groups[1].Id, include = true },
+            },
+            start = true,
+        }, Json));
+        await WithDbAsync(db => db.ImportSessions.Where(s => s.Id == session).ExecuteUpdateAsync(u => u.SetProperty(s => s.TargetStorageId, 999999)));
+        await Assert.ThrowsAsync<StorageException>(() => worker.RunAsync(session, CancellationToken.None));
+
+        // the file it moved is imported – in the archive, where it lies now; the other one waits where it was (no skip: the automatic sorting may take it)
+        Assert.True(File.Exists(Path.Combine(archive, "2026.12.01 Nikolaus", "IMG_0001.JPG")));
+        var items = await BackupItemsAsync();
+        Assert.Equal((BackupState.Imported, other, "2026.12.01 Nikolaus/IMG_0001.JPG"), (items["IMG_0001.JPG"].State, items["IMG_0001.JPG"].StorageId, items["IMG_0001.JPG"].Path));
+        Assert.Equal((BackupState.Waiting, (DateTime?)null), (items["IMG_0003.JPG"].State, items["IMG_0003.JPG"].SkippedDate));
+        Assert.True(File.Exists(Path.Combine(Photos, items["IMG_0003.JPG"].Path!)));
+
+        // the viewer of the import shows the imported file from the archive
+        var imported = await WithDbAsync(db => db.ImportItems.Where(i => i.ImportSessionId == session && i.FileName == "IMG_0001.JPG").Select(i => new { i.Id, i.TargetStorageId }).SingleAsync());
+        Assert.Equal(other, imported.TargetStorageId);
+        var original = await WithDbAsync(db => ImportService.FileAsync(db, _anna.Id, Guid.Parse(token), imported.Id, Path.Combine(_root, "data")));
+        Assert.Equal((other, "2026.12.01 Nikolaus/IMG_0001.JPG"), (original!.Storage!.Id, original.Path));
+    }
+
+    [DbFact]
+    public async Task A_refused_decision_saves_nothing_the_album_chosen_is_offered_and_an_import_of_duplicates_can_be_finished()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        var inbox = Path.Combine(_root, "inbox");
+        Picture(Path.Combine(inbox, "Eingang", "IMG_B.JPG"), "#80e020-#e02080", new DateTime(2026, 12, 24, 18, 0, 0));
+        Directory.CreateDirectory(Path.Combine(inbox, "Kopien"));
+        File.Copy(Path.Combine(Photos, Summer, "IMG_2041.JPG"), Path.Combine(inbox, "Kopien", "Kopie.JPG"));
+        var source = new Storage { Name = "NAS Eingang", Kind = StorageKind.Local, RootPath = inbox, ForEveryone = false, IsLibrary = false };
+        await WithDbAsync(async db =>
+        {
+            db.Storages.Add(source);
+            await db.SaveChangesAsync();
+            db.StorageAccess.Add(new StorageAccessEntry { StorageId = source.Id, UserId = _anna.Id, Role = AccessRole.Editor });
+            return await db.SaveChangesAsync();
+        });
+        using var api = Client(await SignInAsync(_anna));
+        var token = (await ReadAsync<ImportTokenDto>(await api.PostAsJsonAsync("import", new { storage = source.Id.ToString(), path = "Eingang" }, Json))).Token;
+        await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
+        var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        var group = Assert.Single(review.Groups);
+        Assert.Equal((false, true), (review.Inbox, review.CanSkip));
+
+        // refused (an album it cannot go into): nothing of the request is saved, neither the name nor the target
+        var decide = $"import/{token}/decide";
+        Assert.Equal("group:" + group.Id, (await ErrorAsync(await api.PostAsJsonAsync(decide, new
+        {
+            target = new { library = Library, folder = "Neu" },
+            groups = new[] { new { id = group.Id, name = "2026.12.24 Weihnachten", include = true, existingAlbum = "999999" } },
+        }, Json), HttpStatusCode.BadRequest)).Field);
+        var unchanged = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Equal((group.Name, (string?)null, review.Target.Folder), (unchanged.Groups[0].Name, unchanged.Target.Library, unchanged.Target.Folder));
+
+        // an album far from the dates of the import, once chosen, stays among the choices
+        var harz = (await ReadAsync<ImportDto>(await api.PostAsJsonAsync(decide, new
+        {
+            target = new { library = Library, folder = "" },
+            groups = new[] { new { id = group.Id, include = true, existingAlbum = (await WithDbAsync(db => db.Albums.Where(a => a.Path == Harz).Select(a => a.Id).SingleAsync())).ToString() } },
+        }, Json))).AlbumChoices;
+        Assert.Contains(harz, c => c.Path == Harz);
+        Assert.Equal(HttpStatusCode.OK, (await api.PostAsync($"import/{token}/cancel", null)).StatusCode);
+
+        // a folder whose every file is in the library already: no album to choose, and the import can be finished all the same
+        var copies = (await ReadAsync<ImportTokenDto>(await api.PostAsJsonAsync("import", new { storage = source.Id.ToString(), path = "Kopien" }, Json))).Token;
+        await worker.RunAsync(await SessionIdAsync(copies), CancellationToken.None);
+        var duplicates = await ReadAsync<ImportDto>(await api.GetAsync($"import/{copies}"));
+        Assert.Equal((0, 1), (duplicates.Groups.Count, duplicates.Duplicates!.Count));
+        Assert.Equal("importing", (await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{copies}/decide", new { start = true }, Json))).State);
+        await worker.RunAsync(await SessionIdAsync(copies), CancellationToken.None);
+        Assert.Equal(("done", 0), ((await ReadAsync<ImportDto>(await api.GetAsync($"import/{copies}"))).State, (await ReadAsync<ImportDto>(await api.GetAsync($"import/{copies}"))).Imported));
+
+        // an upload into the data volume (a library without an import folder): a file not imported would be gone – it cannot be skipped
+        var plain = Path.Combine(_root, "plain");
+        Directory.CreateDirectory(plain);
+        var plainId = await WithDbAsync(async db =>
+        {
+            var storage = new Storage { Name = "Ohne Import", Kind = StorageKind.Local, RootPath = plain, ForEveryone = false, IsLibrary = true, ImportPath = "" };
+            db.Storages.Add(storage);
+            await db.SaveChangesAsync();
+            db.StorageAccess.Add(new StorageAccessEntry { StorageId = storage.Id, UserId = _anna.Id, Role = AccessRole.Editor });
+            await db.SaveChangesAsync();
+            return storage.Id;
+        });
+        var connections = _factory.Services.GetRequiredService<StorageConnections>();
+        var upload = await WithDbAsync(db => ImportService.CreateUploadAsync(db, connections, _anna.Id, plainId));
+        var bytes = Jpeg("#2080e0-#e08020", new DateTime(2026, 12, 2, 12, 0, 0));
+        Assert.Null(await WithDbAsync(db => ImportService.AddUploadAsync(db, _anna.Id, upload, Path.Combine(_root, "data"), "UP.JPG", "UP.JPG", new MemoryStream(bytes), bytes.Length,
+            _factory.Services.GetRequiredService<LibrarySettings>().Current, null, connections)));
+        Assert.True(await WithDbAsync(db => ImportService.StartAnalysisAsync(db, _anna.Id, upload)));
+        await worker.RunAsync(await SessionIdAsync(upload.ToString("n")), CancellationToken.None);
+        var uploaded = await ReadAsync<ImportDto>(await api.GetAsync($"import/{upload:n}"));
+        Assert.Equal((false, false), (uploaded.Inbox, uploaded.CanSkip));
+        var up = Assert.Single(Assert.Single(uploaded.Groups).Items);
+        Assert.Equal("item:" + up.Id, (await ErrorAsync(await api.PostAsJsonAsync($"import/{upload:n}/decide", new { items = new[] { new { id = up.Id, fate = "skip" } } }, Json),
+            HttpStatusCode.BadRequest)).Field);
+        Assert.Null(Assert.Single(Assert.Single((await ReadAsync<ImportDto>(await api.GetAsync($"import/{upload:n}"))).Groups).Items).Fate);
     }
 }

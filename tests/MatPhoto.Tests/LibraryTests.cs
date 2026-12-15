@@ -245,6 +245,40 @@ public sealed class LibraryTests
     }
 
     [Fact]
+    public void An_album_choice_of_the_review_says_where_it_lies_when_another_one_has_its_name()
+    {
+        var labels = ImportService.AlbumLabels([
+            new AlbumChoice(1, "2023.11.09 Hochzeit", 10, null, "2023/2023.11.09 Hochzeit", "NAS"),
+            new AlbumChoice(2, "Urlaub", 10, null, "2022/Urlaub", "NAS"),
+            new AlbumChoice(3, "Urlaub", 10, null, "2023/Urlaub", "NAS"),
+            new AlbumChoice(4, "Sommer", 10, null, "Sommer", "NAS"),
+            new AlbumChoice(5, "Sommer", 11, null, "Sommer", "Familie"),
+        ]);
+        Assert.Equal("2023.11.09 Hochzeit", labels[1]);
+        Assert.Equal(("2022/Urlaub", "2023/Urlaub"), (labels[2], labels[3]));
+        Assert.Equal(("NAS / Sommer", "Familie / Sommer"), (labels[4], labels[5]));
+    }
+
+    [Fact]
+    public void A_file_skipped_is_neither_imported_nor_discarded_and_a_file_discarded_acts_in_a_group_switched_off()
+    {
+        var on = new ImportGroup { Include = true, Fate = ImportFate.Import };
+        var off = new ImportGroup { Include = false, Fate = ImportFate.Import };
+        var discarding = new ImportGroup { Include = true, Fate = ImportFate.Discard };
+        Assert.Equal((true, false), (ImportService.Imports(new ImportItem(), on), ImportService.Discards(new ImportItem(), on)));
+        Assert.Equal((false, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Skip }, on), ImportService.Discards(new ImportItem { Fate = ImportFate.Skip }, on)));
+        Assert.Equal((false, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Skip }, discarding),
+            ImportService.Discards(new ImportItem { Fate = ImportFate.Skip }, discarding)));
+        Assert.Equal((true, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Reject }, discarding),
+            ImportService.Discards(new ImportItem { Fate = ImportFate.Reject }, discarding)));
+        Assert.Equal((false, false), (ImportService.Imports(new ImportItem(), off), ImportService.Discards(new ImportItem(), off)));
+        Assert.Equal((false, true), (ImportService.Imports(new ImportItem { Fate = ImportFate.Discard }, off), ImportService.Discards(new ImportItem { Fate = ImportFate.Discard }, off)));
+        Assert.False(ImportService.CanSkip(new ImportSession { Source = ImportSource.Upload }));
+        Assert.True(ImportService.CanSkip(new ImportSession { Source = ImportSource.Upload, SourceStorageId = 1 }));
+        Assert.True(ImportService.CanSkip(new ImportSession { Source = ImportSource.Storage, SourceStorageId = 1 }));
+    }
+
+    [Fact]
     public void The_import_suggests_albums_by_time_place_and_type()
     {
         var options = new LibraryOptions(null, ".cache", 480, 2048, 82, "yyyy.MM.dd", 8, 50, 6, 0);

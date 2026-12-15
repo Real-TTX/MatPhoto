@@ -3259,8 +3259,9 @@ public sealed class LibraryDbTests : IAsyncLifetime
         db.ChangeTracker.Clear();
         Assert.False(await db.Media.AnyAsync(m => m.FileName == "UP.JPG"));
 
-        // held by its import: nothing waits; a second upload of the day goes into the same folder
-        Assert.Empty(await ImportFolders.WaitingAsync(db, connections, anna.Id));
+        // held by its import: nothing waits, the folder is listed with that import (Weiter prüfen); a second upload of the day goes into the same folder
+        var held = Assert.Single(await ImportFolders.WaitingAsync(db, connections, anna.Id));
+        Assert.Equal((web, 0, 2, (Guid?)token), (held.Path, held.Count, held.Held, held.Review));
         var second = await ImportService.CreateUploadAsync(db, connections, anna.Id, storage.Id);
         Assert.Equal(web, (await db.ImportSessions.SingleAsync(s => s.Token == second)).SourcePath);
         Assert.True(await ImportService.CancelAsync(db, anna.Id, second, data));
