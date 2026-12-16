@@ -108,7 +108,10 @@ else if (v.State is ImportState.Failed or ImportState.Cancelled)
 }
 else
 {
-    <form class="mat-form md-review" method="post" novalidate data-import-review data-can-skip="@(v.CanSkip ? "1" : "0")">
+    @* the address of the page itself (never the handler a refused move, merge or save was rendered at: Importieren would post there again); the first submit
+       button of the form, disabled, is its default: Enter in a field submits nothing (else it would press the first item of a menu: a merge) *@
+    <form class="mat-form md-review" method="post" asp-page="/Import/Review" asp-route-token="@token" novalidate data-import-review data-can-skip="@(v.CanSkip ? "1" : "0")">
+        <button type="submit" class="md-review__default" disabled hidden aria-hidden="true" tabindex="-1"></button>
         <partial name="_FormSummary" model="ViewData.ModelState" />
         <input type="hidden" name="ItemFates" value="@Model.ItemFatesJson()" data-item-fates />
         <input type="hidden" name="MoveItems" value="" data-move-items />

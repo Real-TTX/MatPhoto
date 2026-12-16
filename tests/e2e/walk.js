@@ -151,6 +151,13 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   check(groups.length >= 3 && munich && berlin && screenshots, 'the analysis suggests the day in Munich, the zoo in Berlin and the screenshots');
   check(await page.locator('.md-strip__item:not([data-kind="duplicate"])').first().getAttribute('data-sub').then(s => !/Imports\//.test(s || '')), 'a tile names no internal path');
 
+  // Enter in a field submits nothing (the form's first submit button is a disabled one – never the first item of a menu, a merge)
+  for (const field of [page.locator('[data-group-name]:visible').first(), page.locator('input[name="TargetFolder"]')]) {
+    await field.press('Enter');
+    await page.waitForTimeout(800);
+  }
+  check(page.url().split('#')[0] === reviewUrl && (await groupsOf()).length === groups.length, 'Enter in a field of the review merges nothing and sends nothing');
+
   // skip the album of Berlin (it waits again after the run)
   await pick(`group-fate-${berlin.id}`, 'skip');
   check(await page.locator(`#group-${berlin.id}`).getAttribute('data-action') === 'skip', 'Überspringen marks the album');
@@ -194,6 +201,15 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   await submitted(() => page.locator(`#group-menu-${added.id} button[value="${added.id}:${munich.id}"]`).click());
   groups = await groupsOf();
   check(groups.length === before.length && groups.find(g => g.id === munich.id)?.files === munich.files - 1, 'Zusammenführen mit merges the album back');
+
+  // a move refused (into the import folder) is shown at ?handler=Move: the form still posts to the page itself, so Importieren starts the import
+  await page.fill('input[name="TargetFolder"]', 'Imports/x');
+  await boxes(munich.id).nth(0).check();
+  await page.locator('[data-menu-toggle="review-move-menu"]').click();
+  await submitted(() => page.locator(`#review-move-menu [data-move-to="${screenshots.id}"]`).click());
+  const action = await page.locator('form[data-import-review]').getAttribute('action');
+  check(page.url().includes('handler=Move') && await page.locator('[data-validation-summary]').count() === 1, 'a move into the import folder is refused on the page');
+  check(action === new URL(reviewUrl).pathname, 'after a refusal the form posts to the page itself: ' + action);
 
   // the page Import goes on with the open review (the folder's files are all in it)
   await page.goto(BASE + '/Import');
