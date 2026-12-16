@@ -1,3 +1,4 @@
+using System.Globalization;
 using MatPhoto.Data;
 using MatPhoto.Localization;
 using MatPhoto.Services.Storages;
@@ -60,6 +61,15 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                     {
                         log.LogWarning(ex, "The automatic sorting of the devices failed.");
                     }
+
+                    try
+                    {
+                        await StartAbandonedUploadsAsync(DateTime.UtcNow, stoppingToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        log.LogWarning(ex, "The uploads left unfinished could not be analysed.");
+                    }
                 }
 
                 long? next;
@@ -79,7 +89,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         log.LogWarning(ex, "Import {Id} failed.", id);
-                        await FailAsync(id, StorageErrors.Message(ex), stoppingToken);
+                        await FailAsync(id, ex, stoppingToken);
                     }
 
                     continue;
@@ -114,18 +124,52 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         return started;
     }
 
+    /// <summary>
+    /// Analyses the uploads into an import folder left unfinished (<see cref="ImportService.StartAbandonedUploadsAsync"/>: no file for 30 minutes); the background
+    /// calls it every minute, the tests with the time they mean. Answers how many started.
+    /// </summary>
+    public async Task<int> StartAbandonedUploadsAsync(DateTime now, CancellationToken ct)
+    {
+        int started;
+        using (var scope = scopes.CreateScope())
+        {
+            started = await ImportService.StartAbandonedUploadsAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), now, ct);
+        }
+
+        if (started > 0)
+        {
+            log.LogInformation("{Count} uploads left unfinished are analysed.", started);
+            Wake();
+        }
+
+        return started;
+    }
+
+    /// <summary>
+    /// The analysis or the run of an import, in the language of the person it is for (<see cref="ImportService.LanguageAsync"/>): the names of the albums it
+    /// suggests ("Ohne Datum", "Bildschirmfotos"), the errors of its files – also of the automatic sorting of a device. The server's own language comes back after.
+    /// </summary>
     public async Task RunAsync(long id, CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var session = await db.ImportSessions.FirstAsync(s => s.Id == id, ct);
-        if (session.State == ImportState.Analyzing)
+        var culture = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = Languages.UiCulture(await ImportService.LanguageAsync(db, session, ct));
+        try
         {
-            await AnalyzeAsync(db, session, ct);
+            if (session.State == ImportState.Analyzing)
+            {
+                await AnalyzeAsync(db, session, ct);
+            }
+            else if (session.State == ImportState.Importing)
+            {
+                await ImportAsync(db, session, ct);
+            }
         }
-        else if (session.State == ImportState.Importing)
+        finally
         {
-            await ImportAsync(db, session, ct);
+            CultureInfo.CurrentUICulture = culture;
         }
     }
 
@@ -148,9 +192,18 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
 
         var folder = ImportService.StagingFolder(_data, session.Token);
         var pending = await db.ImportItems.Where(i => i.ImportSessionId == session.Id && i.State == ImportItemState.Pending).ToListAsync(ct);
+        var read = 0;
         foreach (var item in pending)
         {
             ct.ThrowIfCancellationRequested();
+
+            // cancelled meanwhile: the reading stops (the cancel wins)
+            if (++read % CancelLook == 0 && !await StillAnalysingAsync(db, session, ct))
+            {
+                log.LogInformation("Import {Token} was cancelled while it was analysed.", session.Token);
+                return;
+            }
+
             try
             {
                 var facts = source is null
@@ -272,9 +325,20 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         session.TotalCount = items.Count;
         session.SkippedCount = items.Count(i => i.DuplicateOfMediaId != null || i.DuplicateOfItemId != null);
         session.FailedCount = items.Count(i => i.State == ImportItemState.Failed);
-        session.State = ImportState.Review;
         session.Message = null;
         await db.SaveChangesAsync(ct);
+
+        // into the review – unless the person cancelled it meanwhile: the cancel wins (its files are free again, nothing is decided)
+        if (await db.ImportSessions.Where(s => s.Id == session.Id && s.State == ImportState.Analyzing)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.State, ImportState.Review).SetProperty(s => s.UpdateDate, DateTime.UtcNow), ct) == 0)
+        {
+            log.LogInformation("Import {Token} was cancelled while it was analysed.", session.Token);
+            return;
+        }
+
+        var state = db.Entry(session).Property(s => s.State);
+        state.CurrentValue = ImportState.Review;
+        state.OriginalValue = ImportState.Review;
         log.LogInformation("Import {Token}: {Count} files analysed, {Groups} albums suggested, {Rules} fit a rule of the inbox.", session.Token, items.Count, suggestion.Count,
             fitting);
 
@@ -292,6 +356,13 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             }
         }
     }
+
+    /// <summary>How many files the analysis reads before it looks whether the import was cancelled meanwhile.</summary>
+    private const int CancelLook = 20;
+
+    /// <summary>Whether an import is still being analysed (not cancelled meanwhile).</summary>
+    private static async Task<bool> StillAnalysingAsync(AppDbContext db, ImportSession session, CancellationToken ct)
+        => await db.ImportSessions.AsNoTracking().Where(s => s.Id == session.Id).Select(s => s.State).FirstOrDefaultAsync(ct) == ImportState.Analyzing;
 
     /// <summary>
     /// The files of the source folder and its subfolders (the NAS's own folders left out). From a folder of a library, never its import folder (its files are
@@ -391,11 +462,94 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         var adobe = new HashSet<string>(StringComparer.Ordinal);
         var options = settings.Current;
         var stamp = ImportFolders.Stamp();
+        try
+        {
+            await ImportGroupsAsync(db, session, groups, source, sourceStorage, writable, staging, targets, left, listings, adobe, options, stamp, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // a run that fails halfway: the devices learn what became of the files it moved or discarded before (they would wait at their old place for ever)
+            if (session.Inbox && sourceStorage is not null)
+            {
+                try
+                {
+                    var items = await db.ImportItems.Where(i => i.ImportSessionId == session.Id).ToListAsync(CancellationToken.None);
+                    await BackupService.ImportedAsync(db, session, items, groups.ToDictionary(g => g.Id), CancellationToken.None);
+                }
+                catch (Exception settle) when (settle is not OperationCanceledException)
+                {
+                    log.LogWarning(settle, "Import {Token} failed and the files of its devices could not be settled.", session.Token);
+                }
+            }
+
+            // the albums that took files before it failed show them
+            foreach (var storageId in targets)
+            {
+                scanner.Request(storageId);
+            }
+
+            throw;
+        }
+
+        // the files of an import folder: those the library had already go into the trash, the records of the devices learn what became of theirs
+        string? keep = null;
+        if (session.Inbox && source is not null && sourceStorage is not null)
+        {
+            keep = await FinishInboxAsync(db, session, sourceStorage, source, left, groups, ct);
+        }
+
+        // the folders the files left and nothing else is in go into the trash (DCIM/100CANON after sorting a storage; the folder of a web upload, never the
+        // folder of a device)
+        if (source is not null && sourceStorage is not null && left.Count > 0)
+        {
+            await RemoveAdobeSidecarsAsync(source, adobe, ct);
+            var trashed = await TrashEmptyFoldersAsync(source, left, keep ?? session.SourcePath ?? string.Empty, ct);
+            if (trashed.Count > 0)
+            {
+                ActivityLog.Add(db, session.UserId, "import", Text.N("Import.EmptyFolders", trashed.Count), string.Join("; ", trashed.Take(20)), storageId: sourceStorage.Id);
+            }
+
+            if (sourceStorage.IsLibrary)
+            {
+                targets.Add(sourceStorage.Id); // the files left it
+            }
+        }
+
+        if (session.Inbox && source is not null && sourceStorage is not null)
+        {
+            await ImportFolders.ClosedAsync(db, sourceStorage, source, session.SourcePath ?? string.Empty, ct);
+        }
+
+        session.State = ImportState.Done;
+        session.FinishedDate = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        if (session.Source == ImportSource.Upload)
+        {
+            ImportService.DeleteStaging(_data, session.Token);
+        }
+
+        foreach (var storageId in targets)
+        {
+            scanner.Request(storageId);
+        }
+
+        log.LogInformation("Import {Token} done: {Imported} imported, {Failed} failed.", session.Token, session.ImportedCount, session.FailedCount);
+    }
+
+    /// <summary>
+    /// The groups of a run, by position: the files discarded first (whether the group is switched on or not), then the files it imports into its album (a file
+    /// skipped stays where it is, and so does every file of a group switched off but one the person chose to import).
+    /// </summary>
+    private async Task ImportGroupsAsync(AppDbContext db, ImportSession session, List<ImportGroup> groups, IStorageProvider? source, Storage? sourceStorage, long[] writable,
+        string staging, HashSet<long> targets, HashSet<string> left, Dictionary<string, IReadOnlyList<StorageEntry>> listings, HashSet<string> adobe, LibraryOptions options,
+        string stamp, CancellationToken ct)
+    {
+        var rules = ImportService.RulesOf(session);
         foreach (var group in groups)
         {
             // the files discarded first (docs/INBOX-RULES.md): a file discarded acts whether its group is switched on or not, and needs no album
             var ready = await db.ImportItems.Where(i => i.ImportGroupId == group.Id && i.State == ImportItemState.Ready).OrderBy(i => i.TakenDate).ToListAsync(ct);
-            foreach (var item in ready.Where(i => group.Include ? ImportService.FateOf(i, group) == ImportFate.Discard : i.Fate == ImportFate.Discard))
+            foreach (var item in ready.Where(i => ImportService.Discards(i, group)))
             {
                 ct.ThrowIfCancellationRequested();
                 try
@@ -413,7 +567,9 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                 await db.SaveChangesAsync(ct);
             }
 
-            if (!group.Include || !ready.Any(i => i.State == ImportItemState.Ready))
+            // what goes into the album: no file skipped, nothing of a group switched off but a file the person chose to import (the others stay where they are)
+            var items = ready.Where(i => i.State == ImportItemState.Ready && ImportService.Imports(i, group, rules)).ToList();
+            if (items.Count == 0)
             {
                 continue;
             }
@@ -450,12 +606,13 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
 
             // into the storage the files come from: they are sorted there (moved, a copy would put every photo twice into the library)
             var sameStorage = sourceStorage is not null && sourceStorage.Id == storage.Id;
-            var items = ready.Where(i => i.State == ImportItemState.Ready).ToList();
             foreach (var item in items)
             {
                 ct.ThrowIfCancellationRequested();
                 try
                 {
+                    // the library it goes to: the target, or the library of the album the group goes into
+                    item.TargetStorageId = storage.Id;
                     if (sameStorage && string.Equals(AlbumNames.ParentOf(item.SourcePath), folder, StringComparison.Ordinal))
                     {
                         // in its album already: it stays as it is (not "IMG_1 (2).jpg" beside itself)
@@ -524,6 +681,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                 {
                     item.State = ImportItemState.Failed;
                     item.Error = Short(StorageErrors.Message(ex));
+                    item.TargetStorageId = null;
                     session.FailedCount++;
                 }
 
@@ -533,50 +691,6 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
 
             ActivityLog.Add(db, session.UserId, "import", group.Name, $"{items.Count(i => i.State == ImportItemState.Imported)} files", storageId: storage.Id);
         }
-
-        // the files of an import folder: those the library had already go into the trash, the records of the devices learn what became of theirs
-        string? keep = null;
-        if (session.Inbox && source is not null && sourceStorage is not null)
-        {
-            keep = await FinishInboxAsync(db, session, sourceStorage, source, left, ct);
-        }
-
-        // the folders the files left and nothing else is in go into the trash (DCIM/100CANON after sorting a storage; the folder of a web upload, never the
-        // folder of a device)
-        if (source is not null && sourceStorage is not null && left.Count > 0)
-        {
-            await RemoveAdobeSidecarsAsync(source, adobe, ct);
-            var trashed = await TrashEmptyFoldersAsync(source, left, keep ?? session.SourcePath ?? string.Empty, ct);
-            if (trashed.Count > 0)
-            {
-                ActivityLog.Add(db, session.UserId, "import", Text.T("Import.EmptyFolders", trashed.Count), string.Join("; ", trashed.Take(20)), storageId: sourceStorage.Id);
-            }
-
-            if (sourceStorage.IsLibrary)
-            {
-                targets.Add(sourceStorage.Id); // the files left it
-            }
-        }
-
-        if (session.Inbox && source is not null && sourceStorage is not null)
-        {
-            await ImportFolders.ClosedAsync(db, sourceStorage, source, session.SourcePath ?? string.Empty, ct);
-        }
-
-        session.State = ImportState.Done;
-        session.FinishedDate = DateTime.UtcNow;
-        await db.SaveChangesAsync(ct);
-        if (session.Source == ImportSource.Upload)
-        {
-            ImportService.DeleteStaging(_data, session.Token);
-        }
-
-        foreach (var storageId in targets)
-        {
-            scanner.Request(storageId);
-        }
-
-        log.LogInformation("Import {Token} done: {Imported} imported, {Failed} failed.", session.Token, session.ImportedCount, session.FailedCount);
     }
 
     /// <summary>
@@ -602,7 +716,8 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
     /// (<see cref="BackupService.ImportedAsync"/>). Answers where the folders left empty stop going: at the folder of a device (it stays), else at the import
     /// folder (the folder of a web upload goes once it is empty).
     /// </summary>
-    private async Task<string> FinishInboxAsync(AppDbContext db, ImportSession session, Storage storage, IStorageProvider source, HashSet<string> left, CancellationToken ct)
+    private async Task<string> FinishInboxAsync(AppDbContext db, ImportSession session, Storage storage, IStorageProvider source, HashSet<string> left, List<ImportGroup> groups,
+        CancellationToken ct)
     {
         var items = await db.ImportItems.Where(i => i.ImportSessionId == session.Id).ToListAsync(ct);
         var imported = items.Where(i => i.State == ImportItemState.Imported).Select(i => i.Id).ToHashSet();
@@ -622,7 +737,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         }
 
         await db.SaveChangesAsync(ct);
-        await BackupService.ImportedAsync(db, storage.Id, session.TargetStorageId, items, ct);
+        await BackupService.ImportedAsync(db, session, items, groups.ToDictionary(g => g.Id), ct);
         var top = ImportFolders.TopOf(storage, session.SourcePath ?? string.Empty);
         var lower = top?.ToLowerInvariant();
         return top is not null && await db.ImportFolders.AnyAsync(f => f.StorageId == storage.Id && f.Path.ToLower() == lower && f.DeviceId != null, ct)
@@ -809,7 +924,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         throw new StorageException(StorageError.Conflict);
     }
 
-    private async Task FailAsync(long id, string message, CancellationToken ct)
+    private async Task FailAsync(long id, Exception error, CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -819,7 +934,8 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             return;
         }
 
-        // an analysis that failed can be looked at (what was read is there); a run that failed stops
+        // an analysis that failed can be looked at (what was read is there); a run that failed stops – why, in the words of the person it is for
+        var message = Languages.In(await ImportService.LanguageAsync(db, session, ct), () => StorageErrors.Message(error));
         session.State = ImportState.Failed;
         session.Message = Short(message);
         session.FinishedDate = DateTime.UtcNow;

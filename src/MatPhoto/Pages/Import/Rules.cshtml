@@ -10,7 +10,7 @@
     var readOnly = !set.CanChange;
 }
 
-<div class="mat-alert mat-alert--info md-mb" role="note">@Ui.Icon("wand")<div class="mat-alert__body">@L["Inbox.Intro"]@if (!set.Custom) { @(" ")<strong>@L["Inbox.Default"]</strong> }</div></div>
+<div class="mat-alert mat-alert--info md-mb" role="note">@Ui.Icon("info")<div class="mat-alert__body">@L["Inbox.Intro"]@if (!set.Custom) { @(" ")<strong>@L["Inbox.Default"]</strong> }</div></div>
 @if (readOnly)
 {
     <div class="mat-alert mat-alert--info md-mb" role="status">@Ui.Icon("lock")<div class="mat-alert__body">@L["Inbox.ReadOnly"]</div></div>
@@ -19,7 +19,7 @@
 @if (Model.Model is { } image)
 {
     <form class="mat-card md-mb" method="post" asp-page="/Import/Rules" asp-route-id="@set.StorageId" asp-page-handler="Model">
-        <div class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("wand")@L["Inbox.Model"]</h2></div>
+        <div class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("image")@L["Inbox.Model"]</h2></div>
         <div class="mat-card__body mat-form">
             @if (!image.Available)
             {
@@ -52,7 +52,7 @@
             var p = $"Rules[{n}]";
             <section class="mat-card md-rule" aria-labelledby="rule-@n">
                 <div class="mat-card__head">
-                    <h2 class="mat-card__title" id="rule-@n">@Ui.Icon("wand")<span>@L["Inbox.Rule", n + 1]</span></h2>
+                    <h2 class="mat-card__title" id="rule-@n">@Ui.Icon("filter")<span>@L["Inbox.Rule", n + 1]</span></h2>
                     <div class="md-rule__tools">
                         @if (n > 0)
                         {

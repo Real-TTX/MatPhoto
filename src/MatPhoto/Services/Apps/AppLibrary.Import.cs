@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using MatPhoto.Data;
 using MatPhoto.Localization;
 using MatPhoto.Services.Library;
@@ -19,7 +20,8 @@ public sealed record ApiImportTarget(string Id, string Name);
 /// <summary>A folder of a storage (the source folder to pick): its name and its path relative to the storage.</summary>
 public sealed record ApiFolder(string Name, string Path);
 
-public sealed record ApiImportStarted(string Token);
+/// <summary>An import started, or – <c>reopened</c> – the open review of the same files the account goes on with.</summary>
+public sealed record ApiImportStarted(string Token, bool Reopened = false);
 
 /// <summary>Where an import reads: a folder of a storage (<c>kind</c> <c>storage</c>) or the files uploaded in the web (<c>upload</c>, without storage and path).</summary>
 public sealed record ApiImportFrom(string Kind, string? Storage, string? Name, string? Path, bool Move);
@@ -32,10 +34,11 @@ public sealed record ApiAlbumRef(string Id, string Library, string Path);
 
 /// <summary>
 /// A file of an import: <c>duplicate</c> = it is in the library already or came twice in this import (it stays out). <c>fate</c>: its own (<c>import</c>,
-/// <c>reject</c>, <c>discard</c>) or null (as its group); <c>rule</c>: the rule of the inbox that fits it (the file is in "Aufräumen?" unless dismissed).
+/// <c>reject</c>, <c>discard</c>, <c>skip</c>) or null (as its group); <c>rule</c>: the rule of the inbox that fits it (the file is in "Aufräumen?" unless
+/// dismissed); <c>hasThumb</c>: its thumbnail and preview are there.
 /// </summary>
 public sealed record ApiImportItem(string Id, string FileName, string Kind, DateTime? TakenDate, string? City, bool Duplicate, string State, string? Error, string? Fate = null,
-    ApiImportRule? Rule = null);
+    ApiImportRule? Rule = null, bool HasThumb = false);
 
 /// <summary>Why a file is in "Aufräumen?": the words of the rule, what it does (<c>suggest</c>, <c>reject</c>, <c>discard</c>), whether the person took it back out.</summary>
 public sealed record ApiImportRule(string Reason, string Then, bool Dismissed);
@@ -49,18 +52,21 @@ public sealed record ApiAlbumChoice(string Id, string Library, string Path, stri
 
 /// <summary>
 /// An import as the review page shows it. Besides the contract: <c>duplicates</c> (the files left out because they are there already), <c>unreadable</c> (the
-/// files that could not be read) and <c>inPlace</c> (a library sorted in place: the files are moved within it, the albums go to its top).
+/// files that could not be read) and <c>inPlace</c> (a library sorted in place: the files are moved within it, the albums go to its top). <c>inbox</c>: the files
+/// lie in an import folder; <c>canSkip</c>: a file not imported stays where it is (false only for an upload into the data volume); <c>waiting</c>: the files of
+/// a done import that still wait in the import folder.
 /// </summary>
 public sealed record ApiImport(string Token, string State, ApiImportFrom Source, int Total, int Done, int Imported, int Skipped, int Failed, string? Message, ApiImportInto Target,
     IReadOnlyList<ApiImportGroup> Groups, IReadOnlyList<ApiAlbumChoice> AlbumChoices, IReadOnlyList<ApiImportItem> Duplicates, IReadOnlyList<ApiImportItem> Unreadable, bool InPlace,
-    IReadOnlyList<string>? Cleanup = null, int Rejected = 0, int Discarded = 0);
+    IReadOnlyList<string>? Cleanup = null, int Rejected = 0, int Discarded = 0, bool Inbox = false, bool CanSkip = true, int Waiting = 0);
 
 /// <summary>
 /// An import of the history: <c>source</c> is the name of the storage (or the words for an upload of the web); <c>automatic</c>: started by the automatic sorting
-/// of a device (its suggestions unchanged).
+/// of a device (its suggestions unchanged); <c>path</c>: the folder imported, relative to its storage (null for an upload into the data volume); <c>library</c>:
+/// the library the files go into (null while none is chosen).
 /// </summary>
 public sealed record ApiImportRow(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate,
-    bool Automatic = false);
+    bool Automatic = false, string? Path = null, string? Library = null);
 
 /// <summary>What an app sends to start an import of a folder of a storage.</summary>
 public sealed record ApiImportInput(string? Storage, string? Path, bool? Move);
@@ -75,7 +81,7 @@ public sealed record ApiImportTargetInput(string? Library, string? Folder);
 
 public sealed record ApiImportGroupInput(string? Id, string? Name, bool? Include, string? ExistingAlbum, string? Fate = null);
 
-/// <summary>The fate of one file: <c>import</c>, <c>reject</c>, <c>discard</c> or null (as its group); <c>dismissed</c> true takes it out of "Aufräumen?".</summary>
+/// <summary>The fate of one file: <c>import</c>, <c>reject</c>, <c>discard</c>, <c>skip</c> or null (as its group); <c>dismissed</c> true takes it out of "Aufräumen?".</summary>
 public sealed record ApiImportItemInput(string? Id, string? Fate, bool? Dismissed = null);
 
 public static partial class AppLibrary
@@ -128,11 +134,14 @@ public static partial class AppLibrary
             return LibraryChange<ApiImportStarted>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.Source"), "storage");
         }
 
-        var outcome = await ImportService.CreateFromStorageAsync(db, userId, storageId, input.Path, input.Move == true, ct);
+        var outcome = await ImportService.StartFromStorageAsync(db, userId, storageId, input.Path, input.Move == true, ct);
         return outcome.Ok
-            ? LibraryChange<ApiImportStarted>.Success(new ApiImportStarted(outcome.Value.ToString("n")))
+            ? LibraryChange<ApiImportStarted>.Success(ToApi(outcome.Value!))
             : LibraryChange<ApiImportStarted>.Fail(ChangeStatus.Invalid, outcome.Error, outcome.Field);
     }
+
+    /// <summary>An import started (or the open review reopened) on the wire.</summary>
+    public static ApiImportStarted ToApi(ImportStart start) => new(start.Token.ToString("n"), start.Reopened);
 
     /// <summary>An import of the account as the review page shows it; null for an import of somebody else or none (404).</summary>
     public static async Task<ApiImport?> ImportAsync(AppDbContext db, long userId, string? token, CancellationToken ct = default)
@@ -154,20 +163,28 @@ public static partial class AppLibrary
                 g.ExistingAlbumId is { } album ? albums.GetValueOrDefault(album) : null, g.Items.Count, g.Items.Select(ToApi).ToList(), FateText(g.Fate))).ToList(),
             choices.Select(c => new ApiAlbumChoice(IdText(c.Id), IdText(c.StorageId), c.Path, c.Name, c.StartDate)).ToList(),
             view.Duplicates.Select(ToApi).ToList(), view.Unreadable.Select(ToApi).ToList(), view.InPlace,
-            (view.Cleanup ?? []).Select(i => IdText(i.Id)).ToList(), view.RejectedCount, view.DiscardedCount);
+            (view.Cleanup ?? []).Select(i => IdText(i.Id)).ToList(), view.RejectedCount, view.DiscardedCount, view.Inbox, view.CanSkip, view.Waiting);
     }
 
     /// <summary>The thumbnail of a file of an import of the account (the review page shows it), or null when it has none (yet).</summary>
-    public static async Task<byte[]?> ImportThumbAsync(AppDbContext db, ThumbnailCache cache, long userId, string? token, string? item, CancellationToken ct = default)
+    public static Task<byte[]?> ImportThumbAsync(AppDbContext db, ThumbnailCache cache, long userId, string? token, string? item, CancellationToken ct = default)
+        => ImportPictureAsync(db, cache, userId, token, item, ThumbKind.Thumb, ct);
+
+    /// <summary>The preview of a file of an import of the account (the viewer of the review shows it large), or null when it has none.</summary>
+    public static Task<byte[]?> ImportPreviewAsync(AppDbContext db, ThumbnailCache cache, long userId, string? token, string? item, CancellationToken ct = default)
+        => ImportPictureAsync(db, cache, userId, token, item, ThumbKind.Preview, ct);
+
+    private static async Task<byte[]?> ImportPictureAsync(AppDbContext db, ThumbnailCache cache, long userId, string? token, string? item, ThumbKind kind, CancellationToken ct)
         => Guid.TryParse(token, out var key) && Id(item) is { } itemId && await ImportService.ItemHashAsync(db, userId, key, itemId, ct) is { } hash
-            ? await cache.ReadAsync(hash, ThumbKind.Thumb, ct)
+            ? await cache.ReadAsync(hash, kind, ct)
             : null;
 
     /// <summary>
     /// The decisions of the review page (<see cref="ImportService.DecideAsync"/>) and, with <c>start</c>, the run (the caller wakes the worker); answers the import.
-    /// Not found for an import of somebody else, a conflict for one that waits for no decision (any more). The first refusal of the page on its field:
-    /// <c>target.library</c>, <c>target.folder</c>, <c>groups</c> (nothing switched on, a group without a number) or <c>group:&lt;id&gt;</c> (a group without a
-    /// name, an album it cannot go into).
+    /// Not found for an import of somebody else, a conflict for one that waits for no decision (any more). The first refusal of the page on its field, nothing
+    /// saved: <c>target.library</c>, <c>target.folder</c>, <c>groups</c> (nothing chosen, a group without a number), <c>group:&lt;id&gt;</c> (a group without a
+    /// name, an album it cannot go into, a fate not known), <c>items</c> (no file of a group of this import) or <c>item:&lt;id&gt;</c> (a fate not known,
+    /// <c>skip</c> where a file not imported would be gone).
     /// </summary>
     public static async Task<LibraryChange<ApiImport>> DecideImportAsync(AppDbContext db, long userId, string? token, ApiImportDecision input, CancellationToken ct = default)
     {
@@ -217,7 +234,8 @@ public static partial class AppLibrary
             ImportFate fate = current?.Fate ?? ImportFate.Import;
             if (group.Fate is { } text)
             {
-                if (FateOf(text) is not { } chosen)
+                // a group is skipped with include false: its fate is import, reject or discard
+                if (FateOf(text) is not { } chosen || chosen == ImportFate.Skip)
                 {
                     return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.ImportFate"), GroupField(groupId));
                 }
@@ -264,11 +282,120 @@ public static partial class AppLibrary
                 "TargetFolder" => "target.folder",
                 "Groups" => "groups",
                 var field when field.StartsWith("Group", StringComparison.Ordinal) => "group:" + field["Group".Length..],
+                var field when field.StartsWith("Item", StringComparison.Ordinal) => "item:" + field["Item".Length..],
                 var field => field,
             });
         }
 
         return await ImportAsync(db, userId, token, ct) is { } answer ? LibraryChange<ApiImport>.Success(answer) : LibraryChange<ApiImport>.Fail(ChangeStatus.NotFound);
+    }
+
+    /// <summary>
+    /// <c>POST import/{token}/move</c> <c>{ "items": ["12"], "group": "5" | null, "name": "Oma 80" | null }</c>: the files into group 5, or (group null or left
+    /// out) into a new group of them right after the group of the first one (<see cref="ImportService.MoveItemsAsync"/>); answers the import. Not found for an
+    /// import of somebody else, a conflict when it is not in review; invalid on <c>items</c> (none, not a list, a file that is no file of a group of this import)
+    /// or <c>group</c> (no group of this import), <c>name</c> (no text).
+    /// </summary>
+    public static async Task<LibraryChange<ApiImport>> MoveImportAsync(AppDbContext db, long userId, string? token, JsonElement body, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(token, out var key) || await ImportService.GetAsync(db, userId, key, ct) is not { } view)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.NotFound);
+        }
+
+        if (view.State != ImportState.Review)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.ImportNotReview"));
+        }
+
+        if (IdsOf(body, "items", optional: false) is not { } items)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.MoveItems"), "items");
+        }
+
+        long? group = null;
+        if (Property(body, "group") is { ValueKind: not JsonValueKind.Null } value)
+        {
+            if (IdOf(value) is not { } id)
+            {
+                return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.MoveGroup"), "group");
+            }
+
+            group = id;
+        }
+
+        string? name = null;
+        if (Property(body, "name") is { ValueKind: not JsonValueKind.Null } text)
+        {
+            if (text.ValueKind != JsonValueKind.String)
+            {
+                return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.Body"), "name");
+            }
+
+            name = text.GetString();
+        }
+
+        return await AnswerAsync(db, userId, token, await ImportService.MoveItemsAsync(db, userId, key, items, group, name, ct), ct);
+    }
+
+    /// <summary>
+    /// <c>POST import/{token}/merge</c> <c>{ "group": "7", "into": "5" }</c>: every file of group 7 into group 5, group 7 gone
+    /// (<see cref="ImportService.MergeGroupsAsync"/>); answers the import. Not found for an import of somebody else, a conflict when it is not in review; invalid
+    /// on <c>group</c> (no group of this import, or the same as <c>into</c>) or <c>into</c>.
+    /// </summary>
+    public static async Task<LibraryChange<ApiImport>> MergeImportAsync(AppDbContext db, long userId, string? token, JsonElement body, CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(token, out var key) || await ImportService.GetAsync(db, userId, key, ct) is not { } view)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.NotFound);
+        }
+
+        if (view.State != ImportState.Review)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.ImportNotReview"));
+        }
+
+        if (Property(body, "group") is not { } from || IdOf(from) is not { } group)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.MoveGroup"), "group");
+        }
+
+        if (Property(body, "into") is not { } to || IdOf(to) is not { } into)
+        {
+            return LibraryChange<ApiImport>.Fail(ChangeStatus.Invalid, Text.T("Import.Error.MoveGroup"), "into");
+        }
+
+        return await AnswerAsync(db, userId, token, await ImportService.MergeGroupsAsync(db, userId, key, group, into, ct), ct);
+    }
+
+    /// <summary>The import after a change of its groups, or the refusal of the change (a conflict answers the words of the API).</summary>
+    private static async Task<LibraryChange<ApiImport>> AnswerAsync(AppDbContext db, long userId, string? token, LibraryChange<long> change, CancellationToken ct)
+    {
+        if (!change.Ok)
+        {
+            return LibraryChange<ApiImport>.Fail(change.Status, change.Status == ChangeStatus.Conflict ? Text.T("Api.Error.ImportNotReview") : change.Message, change.Field);
+        }
+
+        return await ImportAsync(db, userId, token, ct) is { } answer ? LibraryChange<ApiImport>.Success(answer) : LibraryChange<ApiImport>.Fail(ChangeStatus.NotFound);
+    }
+
+    /// <summary>A property of a body by its name in any case (null: not there, or the body is no object; the first when it is named twice).</summary>
+    private static JsonElement? Property(JsonElement body, string name)
+    {
+        if (body.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        foreach (var property in body.EnumerateObject())
+        {
+            if (property.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return property.Value;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Cancels an import of the account that does not run and is not done (its uploads go); not found for somebody else's, a conflict otherwise.</summary>
@@ -288,22 +415,30 @@ public static partial class AppLibrary
     public static async Task<IReadOnlyList<ApiImportRow>> ImportHistoryAsync(AppDbContext db, long userId, CancellationToken ct = default)
         => (await ImportService.HistoryAsync(db, userId, HistoryTaken, ct)).Select(r => new ApiImportRow(r.Token.ToString("n"),
             r.Source == ImportSource.Upload ? Text.T("Import.Source.Upload") : r.SourceName ?? string.Empty, StateName(r.State), r.TotalCount, r.ImportedCount, r.SkippedCount,
-            r.FailedCount, Utc(r.CreateDate), r.FinishedDate is { } finished ? Utc(finished) : null, r.Automatic)).ToList();
+            r.FailedCount, Utc(r.CreateDate), r.FinishedDate is { } finished ? Utc(finished) : null, r.Automatic,
+            r.SourceStorageId is null ? null : r.SourcePath ?? string.Empty, r.TargetStorageId is { } library ? IdText(library) : null)).ToList();
 
     /// <summary>The field of a group of the review in an error: <c>group:&lt;id&gt;</c>.</summary>
     public static string GroupField(long groupId) => "group:" + IdText(groupId);
 
     private static ApiImportItem ToApi(ImportItemView i) => new(IdText(i.Id), i.FileName, i.Type == MediaType.Video ? "video" : "photo", i.TakenDate, i.City,
         i.DuplicateOfMediaId is not null || i.DuplicateOfItemId is not null, i.State.ToString().ToLowerInvariant(), i.Error, i.Fate is { } fate ? FateText(fate) : null,
-        i.Rule is { } reason ? new ApiImportRule(reason, InboxRules.ActionName(i.RuleAction ?? InboxRuleAction.Suggest), i.RuleDismissed) : null);
+        i.Rule is { } reason ? new ApiImportRule(reason, InboxRules.ActionName(i.RuleAction ?? InboxRuleAction.Suggest), i.RuleDismissed) : null, i.HasThumb);
 
-    private static string FateText(ImportFate fate) => fate switch { ImportFate.Reject => "reject", ImportFate.Discard => "discard", _ => "import" };
+    private static string FateText(ImportFate fate) => fate switch
+    {
+        ImportFate.Reject => "reject",
+        ImportFate.Discard => "discard",
+        ImportFate.Skip => "skip",
+        _ => "import",
+    };
 
     private static ImportFate? FateOf(string text) => text.Trim().ToLowerInvariant() switch
     {
         "import" => ImportFate.Import,
         "reject" => ImportFate.Reject,
         "discard" => ImportFate.Discard,
+        "skip" => ImportFate.Skip,
         _ => null,
     };
 

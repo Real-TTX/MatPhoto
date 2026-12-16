@@ -958,6 +958,12 @@ public sealed class ImportSession : Entity
     /// <summary>Started by the automatic sorting of a device: its suggestions are imported unchanged.</summary>
     public bool Automatic { get; set; }
 
+    /// <summary>
+    /// The language the person saw when they started it (<c>en</c>, <c>de</c>; empty: started by nobody – the automatic sorting –, or before 16.12.2026): the
+    /// worker names its albums in it when the person's account follows the browser (<see cref="ImportService.LanguageAsync"/>).
+    /// </summary>
+    public string Language { get; set; } = string.Empty;
+
     /// <summary>The rules of the inbox the analysis applied (their JSON, a copy: the reasons of the review stay what they were when the library's rules change).</summary>
     public string? InboxRules { get; set; }
 
@@ -994,7 +1000,7 @@ public sealed class ImportGroup : Entity
     /// <summary>Why the photos are together (time, place, screenshots, no date): a key of the texts.</summary>
     public string Reason { get; set; } = string.Empty;
 
-    /// <summary>Import this group (false: its files stay out).</summary>
+    /// <summary>Import this group (false: skipped – its files stay where they are, in an import folder they wait again).</summary>
     public bool Include { get; set; } = true;
 
     /// <summary>What becomes of its files (a file may have a fate of its own, <see cref="ImportItem.Fate"/>): imported, imported but rejected, or discarded.</summary>
@@ -1029,6 +1035,12 @@ public enum ImportFate : short
 
     /// <summary>Into the trash, never imported; a device never uploads it again.</summary>
     Discard = 2,
+
+    /// <summary>
+    /// Skipped (a file's own fate only; a group is skipped with <see cref="ImportGroup.Include"/> false): neither imported nor discarded – it stays where it is,
+    /// in the import folder it waits again. Not for an upload into the data volume (<see cref="Library.ImportService.CanSkip"/>).
+    /// </summary>
+    Skip = 3,
 }
 
 public sealed class ImportItem : Entity
@@ -1085,8 +1097,11 @@ public sealed class ImportItem : Entity
 
     public string? Error { get; set; }
 
-    /// <summary>Where it went (relative to the target storage).</summary>
+    /// <summary>Where it went (relative to <see cref="TargetStorageId"/>).</summary>
     public string? TargetPath { get; set; }
+
+    /// <summary>The library it went to: the target of the import, or the library of the album its group went into (null: not imported, or before 15.12.2026).</summary>
+    public long? TargetStorageId { get; set; }
 
     public bool HasThumb { get; set; }
 
@@ -1234,6 +1249,12 @@ public sealed class BackupItem : Entity
 
     /// <summary>The photo of the library it became or was already (looked up by its path or content once a scan recorded it).</summary>
     public long? MediaId { get; set; }
+
+    /// <summary>
+    /// When an import left it waiting on purpose (UTC): a person's review skipped it or switched its group off, it could not be read, or an automatic import did
+    /// not take it. The automatic sorting leaves it out; an import a person starts takes it, and the end of that run sets or clears it again.
+    /// </summary>
+    public DateTime? SkippedDate { get; set; }
 }
 
 /// <summary>What happened: a scan, an import, an album renamed, a photo moved into the trash … (the log of the administration).</summary>

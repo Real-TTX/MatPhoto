@@ -2737,6 +2737,88 @@ public sealed class LibraryDbTests : IAsyncLifetime
         Assert.True(File.Exists(Path.Combine(Photos, XmpSidecar.SidecarOf(uploaded.Path))));
     }
 
+    /// <summary>
+    /// The analysis names the albums in the language of the person who started the import, whatever the server speaks: the language of the account, else
+    /// (an account that follows the browser) the one of the web when the import was started, else (the automatic sorting) the one of the person's last import.
+    /// A new album of files without a date or place is named so too, whatever language the request speaks (the API for apps speaks German).
+    /// </summary>
+    [DbFact]
+    public async Task The_analysis_names_the_albums_in_the_language_of_the_person_who_started_the_import()
+    {
+        var (_, anna, ben) = await SetUpAsync();
+        var db = _database!.Db;
+        var card = Path.Combine(_folder!.Root, "card");
+        Picture(Path.Combine(card, "Screenshot_20260504-091500.jpg"), "#e0e020-#202080", new DateTime(2026, 5, 4, 9, 15, 0));
+        using (var undated = new MagickImage("plasma:#20e0e0-#802020", 640, 480))
+        {
+            undated.Write(Path.Combine(card, "IMG_OHNE.JPG")); // no date of its own: only the time of the file
+        }
+
+        var source = new Storage { Name = "Karte", Kind = StorageKind.Local, RootPath = card, ForEveryone = false };
+        db.Storages.Add(source);
+        await db.SaveChangesAsync();
+        db.StorageAccess.AddRange(new StorageAccessEntry { StorageId = source.Id, UserId = anna.Id, Role = AccessRole.Viewer },
+            new StorageAccessEntry { StorageId = source.Id, UserId = ben.Id, Role = AccessRole.Viewer });
+        await db.SaveChangesAsync();
+        _services!.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        var worker = _services!.GetRequiredService<ImportWorker>();
+        await db.Users.Where(u => u.Id == anna.Id).ExecuteUpdateAsync(u => u.SetProperty(x => x.Language, "de"));
+
+        // started in the web of one language, analysed by a server of another: the titles of the albums it suggests
+        async Task<(Guid Token, List<string> Titles)> AnalysedAsync(long userId, string web, string server, bool automatic = false)
+        {
+            var created = await InAsync(web, () => ImportService.CreateFromStorageAsync(db, userId, source.Id, string.Empty, move: false));
+            Assert.True(created.Ok);
+            if (automatic)
+            {
+                await db.ImportSessions.Where(s => s.Token == created.Value).ExecuteUpdateAsync(u => u.SetProperty(s => s.Language, string.Empty)); // started by nobody
+            }
+
+            var id = await db.ImportSessions.Where(s => s.Token == created.Value).Select(s => s.Id).SingleAsync();
+            await InAsync(server, async () =>
+            {
+                await worker.RunAsync(id, CancellationToken.None);
+                Assert.Equal(server, Languages.Current); // the server's language again
+                return true;
+            });
+            db.ChangeTracker.Clear();
+            var titles = await db.ImportGroups.Where(g => g.ImportSession!.Token == created.Value).OrderBy(g => g.Position).Select(g => g.Name).ToListAsync();
+            return (created.Value, titles.Select(t => AlbumNames.Parse(t).Title).ToList());
+        }
+
+        // a person with German: "Ohne Datum" from a server that speaks English, also when the import was started in an English web
+        Assert.Equal(["Bildschirmfotos", "Ohne Datum"], (await AnalysedAsync(anna.Id, web: "en", server: "en")).Titles);
+
+        // an account that follows the browser: the language the web spoke when the import was started; the automatic sorting the one of the last import
+        Assert.Equal(["Bildschirmfotos", "Ohne Datum"], (await AnalysedAsync(ben.Id, web: "de", server: "en")).Titles);
+        Assert.Equal(["Bildschirmfotos", "Ohne Datum"], (await AnalysedAsync(ben.Id, web: "en", server: "en", automatic: true)).Titles);
+        Assert.Equal(["Screenshots", "Undated"], (await AnalysedAsync(ben.Id, web: "en", server: "de")).Titles);
+
+        // a person with English from a server that speaks German; a new album of the file without a date, asked in German, is named in English too
+        await db.Users.Where(u => u.Id == anna.Id).ExecuteUpdateAsync(u => u.SetProperty(x => x.Language, "en"));
+        var (token, titles) = await AnalysedAsync(anna.Id, web: "de", server: "de");
+        Assert.Equal(["Screenshots", "Undated"], titles);
+        var undatedId = await db.ImportItems.Where(i => i.ImportSession!.Token == token && i.FileName == "IMG_OHNE.JPG").Select(i => i.Id).SingleAsync();
+        var moved = await InAsync("de", () => ImportService.MoveItemsAsync(db, anna.Id, token, [undatedId], null, null));
+        Assert.True(moved.Ok);
+        db.ChangeTracker.Clear();
+        Assert.Equal("Undated", AlbumNames.Parse(await db.ImportGroups.Where(g => g.Id == moved.Value).Select(g => g.Name).SingleAsync()).Title);
+
+        static async Task<T> InAsync<T>(string language, Func<Task<T>> action)
+        {
+            var before = System.Globalization.CultureInfo.CurrentUICulture;
+            System.Globalization.CultureInfo.CurrentUICulture = Languages.UiCulture(language);
+            try
+            {
+                return await action();
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentUICulture = before;
+            }
+        }
+    }
+
     [DbFact]
     public async Task An_import_of_a_library_into_itself_sorts_it_in_place()
     {
@@ -3259,14 +3341,21 @@ public sealed class LibraryDbTests : IAsyncLifetime
         db.ChangeTracker.Clear();
         Assert.False(await db.Media.AnyAsync(m => m.FileName == "UP.JPG"));
 
-        // held by its import: nothing waits; a second upload of the day goes into the same folder
-        Assert.Empty(await ImportFolders.WaitingAsync(db, connections, anna.Id));
+        // held by its import: nothing waits, the folder is listed with that import (Weiter prüfen); a second upload of the day goes into the same folder
+        var held = Assert.Single(await ImportFolders.WaitingAsync(db, connections, anna.Id));
+        Assert.Equal((web, 0, 2, (Guid?)token, (ImportState?)ImportState.Collecting), (held.Path, held.Count, held.Held, held.Review, held.ReviewState));
         var second = await ImportService.CreateUploadAsync(db, connections, anna.Id, storage.Id);
         Assert.Equal(web, (await db.ImportSessions.SingleAsync(s => s.Token == second)).SourcePath);
         Assert.True(await ImportService.CancelAsync(db, anna.Id, second, data));
 
+        // left unfinished (the page closed while it sent, nothing else starts its analysis): not while files still come, half an hour after the last one what
+        // came is analysed – the folder waits with that import being analysed
+        Assert.Equal(0, await ImportService.StartAbandonedUploadsAsync(db, DateTime.UtcNow));
+        Assert.Equal(1, await ImportService.StartAbandonedUploadsAsync(db, DateTime.UtcNow + ImportService.UploadAbandoned + TimeSpan.FromMinutes(1)));
+        Assert.False(await ImportService.StartAnalysisAsync(db, anna.Id, token));
+        Assert.Equal((ImportState?)ImportState.Analyzing, Assert.Single(await ImportFolders.WaitingAsync(db, connections, anna.Id)).ReviewState);
+
         // the review as before (the folder of the upload names its album); the old photo switched off stays and waits
-        Assert.True(await ImportService.StartAnalysisAsync(db, anna.Id, token));
         await worker.RunAsync(session.Id, CancellationToken.None);
         db.ChangeTracker.Clear();
         var view = (await ImportService.GetAsync(db, anna.Id, token))!;

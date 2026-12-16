@@ -115,4 +115,18 @@ public static class Text
     public static IStringLocalizer L { get; } = new CatalogLocalizer();
 
     public static string T(string key, params object[] arguments) => arguments.Length == 0 ? L[key].Value : L[key, arguments].Value;
+
+    /// <summary>A text with a number (<see cref="Counted.N"/>): <c>Text.N("Import.Files", 1)</c> is "1 Datei", <c>Text.N("Import.Files", 1234)</c> "1.234 Dateien".</summary>
+    public static string N(string key, long n) => L.N(key, n);
+}
+
+/// <summary>
+/// Texts with a number: the key <c>&lt;key&gt;.One</c> for one ("1 Datei", "1 wartet weiter"), else <c>&lt;key&gt;</c> with the number as the language of the
+/// page writes it ("1.234 Dateien"); in a view <c>L.N("Import.Files", n)</c>, in a script <c>tn('Import.Files', n)</c>. Every key used so has its <c>.One</c>
+/// (a test checks it).
+/// </summary>
+public static class Counted
+{
+    public static string N(this IStringLocalizer localizer, string key, long n)
+        => n == 1 ? localizer[key + ".One"].Value : localizer[key, n.ToString("N0", CultureInfo.CurrentUICulture)].Value;
 }

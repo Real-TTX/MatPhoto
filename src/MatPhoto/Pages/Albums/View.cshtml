@@ -27,7 +27,7 @@
     else
     {
         sub.Add(L["Explore.Count", (a.MediaCount + children.Sum(c => c.TotalCount)).ToString("N0")].Value);
-        sub.Add(children.Count == 1 ? L["Albums.CountOne"].Value : L["Albums.Count", children.Count.ToString("N0")].Value);
+        sub.Add(L.N("Albums.Count", children.Count));
     }
 
     ViewData["Title"] = title;

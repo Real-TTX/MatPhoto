@@ -39,7 +39,7 @@
             <a class="@Cls(key == "imports")" href="/Import/History" aria-current="@Cur(key == "imports")">@Ui.Icon("clock")<span>@L["Import.History"]</span>
                 @if (m.ImportsWaiting > 0)
                 {
-                    <span class="mat-nav__badge mat-nav__badge--info">@Badge(m.ImportsWaiting)<span class="mat-sr-only"> @L["Import.Waiting"]</span></span>
+                    <span class="mat-nav__badge mat-nav__badge--info">@Badge(m.ImportsWaiting)<span class="mat-sr-only"> @L.N("Import.Waiting", m.ImportsWaiting)</span></span>
                 }
             </a>
         </li>

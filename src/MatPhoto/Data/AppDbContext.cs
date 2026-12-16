@@ -356,6 +356,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
             e.Property(x => x.SourcePath).HasMaxLength(2000);
             e.Property(x => x.TargetFolder).HasMaxLength(2000);
             e.Property(x => x.Message).HasMaxLength(1000);
+            e.Property(x => x.Language).HasMaxLength(5);
         });
 
         b.Entity<ImportGroup>(e =>

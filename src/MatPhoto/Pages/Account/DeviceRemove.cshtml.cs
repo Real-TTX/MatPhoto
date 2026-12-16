@@ -23,7 +23,7 @@ public sealed class DeviceRemoveModel(AppDbContext db, StorageConnections connec
     [
         new(nameof(DeviceFolderChoice.Sort), Text.T("Devices.Folder.Sort"), Text.T("Devices.Folder.SortHint")),
         new(nameof(DeviceFolderChoice.Keep), Text.T("Devices.Folder.Keep"), Text.T("Devices.Folder.KeepHint")),
-        new(nameof(DeviceFolderChoice.Trash), Text.T("Devices.Folder.Trash"), Text.T("Devices.Folder.TrashHint")),
+        new(nameof(DeviceFolderChoice.Trash), Text.T("Devices.Folder.Trash")),
     ];
 
     public async Task<IActionResult> OnGetAsync()

@@ -473,7 +473,7 @@ public static class AppApiEndpoints
                 return Results.Bytes(data, "image/jpeg");
             }));
 
-        // the import of the waiting files (all, or those named): its review is import/{token}, as every import
+        // the import of the waiting files (all, or those named): its review is import/{token}, as every import – or the open review of them (reopened)
         backup.MapPost("sort", (HttpContext http, AppDbContext db, CurrentUser me, ImportWorker worker) => WithDeviceAsync(http, db, me, async device =>
         {
             var (body, error) = await OptionalBodyAsync(http);
@@ -493,7 +493,7 @@ public static class AppApiEndpoints
                 worker.Wake(); // the analysis starts now
             }
 
-            return Result(sorted, token => Results.Json(new ApiImportStarted(token.ToString("n")), Json));
+            return Result(sorted, start => Results.Json(AppLibrary.ToApi(start), Json));
         }));
 
         backup.MapPost("discard", (HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) => WithDeviceAsync(http, db, me, async device =>
@@ -806,14 +806,23 @@ public static class AppApiEndpoints
             await AppLibrary.ImportAsync(db, me.RequiredId, token, ct) is { } view ? Results.Json(view, Json) : NotFound());
 
         import.MapGet("{token}/items/{id}/thumb", async (string token, string id, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache) =>
-        {
-            if (await AppLibrary.ImportThumbAsync(db, cache, me.RequiredId, token, id, http.RequestAborted) is not { } data)
-            {
-                return Error(StatusCodes.Status404NotFound, Text.T("Api.Error.NoPicture"));
-            }
+            Picture(http, await AppLibrary.ImportThumbAsync(db, cache, me.RequiredId, token, id, http.RequestAborted)));
 
-            http.Response.Headers.CacheControl = "private, max-age=3600";
-            return Results.Bytes(data, "image/jpeg");
+        // the picture of a file shown large (the viewer of the review)
+        import.MapGet("{token}/items/{id}/preview", async (string token, string id, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache) =>
+            Picture(http, await AppLibrary.ImportPreviewAsync(db, cache, me.RequiredId, token, id, http.RequestAborted)));
+
+        // files into another group or a new one, a group into another one (only in review)
+        import.MapPost("{token}/move", async (string token, HttpContext http, AppDbContext db, CurrentUser me) =>
+        {
+            var (body, error) = await BodyAsync<JsonElement>(http);
+            return error ?? Result(await AppLibrary.MoveImportAsync(db, me.RequiredId, token, body, http.RequestAborted), view => Results.Json(view, Json));
+        });
+
+        import.MapPost("{token}/merge", async (string token, HttpContext http, AppDbContext db, CurrentUser me) =>
+        {
+            var (body, error) = await BodyAsync<JsonElement>(http);
+            return error ?? Result(await AppLibrary.MergeImportAsync(db, me.RequiredId, token, body, http.RequestAborted), view => Results.Json(view, Json));
         });
 
         import.MapPost("{token}/decide", async (string token, HttpContext http, AppDbContext db, CurrentUser me, ImportWorker worker) =>
@@ -1089,6 +1098,18 @@ public static class AppApiEndpoints
     };
 
     private static IResult NotFound() => Error(StatusCodes.Status404NotFound, Text.T("Api.Error.NotFound"));
+
+    /// <summary>A JPEG of a file of an import (kept an hour by the app), or 404 when there is none (yet).</summary>
+    private static IResult Picture(HttpContext http, byte[]? data)
+    {
+        if (data is null)
+        {
+            return Error(StatusCodes.Status404NotFound, Text.T("Api.Error.NoPicture"));
+        }
+
+        http.Response.Headers.CacheControl = "private, max-age=3600";
+        return Results.Bytes(data, "image/jpeg");
+    }
 
     public static IResult Error(int status, string message, string? field = null) => Results.Json(new ApiError(message, field), Json, statusCode: status);
 

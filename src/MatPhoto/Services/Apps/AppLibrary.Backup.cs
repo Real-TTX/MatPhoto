@@ -30,8 +30,12 @@ public sealed record ApiBackupItem(string Id, string Asset, string Resource, str
 /// <summary>A page of the waiting files of a device, newest first: <c>next</c> is the cursor of the next page (null: none), <c>total</c> all waiting.</summary>
 public sealed record ApiBackupPage(IReadOnlyList<ApiBackupItem> Items, string? Next, int Total);
 
-/// <summary>A folder of an import folder with new files (the top of the page Import): <c>kind</c> <c>web</c>, <c>device</c> or <c>other</c> (nobody's: administrators).</summary>
-public sealed record ApiWaitingFolder(string Library, string LibraryName, string Path, string Name, string Kind, string? Device, string? DeviceName, int Count, long Bytes, bool Owned);
+/// <summary>
+/// A folder of an import folder with new files (the top of the page Import): <c>kind</c> <c>web</c>, <c>device</c> or <c>other</c> (nobody's: administrators);
+/// <c>count</c> the files no import holds, <c>held</c> those an import holds, <c>review</c> the token of the account's open review of it (Weiter prüfen) or null.
+/// </summary>
+public sealed record ApiWaitingFolder(string Library, string LibraryName, string Path, string Name, string Kind, string? Device, string? DeviceName, int Count, long Bytes, bool Owned,
+    string? Review = null, int Held = 0);
 
 /// <summary>What a device asks about its files (<c>backup/known</c>).</summary>
 public sealed record ApiKnownInput(IReadOnlyList<ApiKnownQuestion>? Items);
@@ -312,11 +316,14 @@ public static partial class AppLibrary
         }
     }
 
-    /// <summary>The folders of the import folders with new files for the person (<c>import/waiting</c>; the top of the page Import).</summary>
+    /// <summary>
+    /// The folders of the import folders with new files for the person (<c>import/waiting</c>; the top of the page Import), and those whose files the person's
+    /// open review holds (<c>count</c> 0 with its <c>review</c>).
+    /// </summary>
     public static async Task<IReadOnlyList<ApiWaitingFolder>> WaitingFoldersAsync(AppDbContext db, StorageConnections connections, long userId, CancellationToken ct = default)
         => (await ImportFolders.WaitingAsync(db, connections, userId, ct)).Select(f => new ApiWaitingFolder(IdText(f.StorageId), f.StorageName, f.Path, f.Name,
             f.Kind switch { ImportFolderKind.Web => "web", ImportFolderKind.Device => "device", _ => "other" }, f.DeviceId is { } device ? IdText(device) : null, f.DeviceName,
-            f.Count, f.Bytes, f.Owned)).ToList();
+            f.Count, f.Bytes, f.Owned, f.Review?.ToString("n"), f.Held)).ToList();
 
     /// <summary>
     /// The ids of a body (<c>{ "items": ["12", 13] }</c>, strings or numbers): null when there is no such list or an id is none; an empty list when

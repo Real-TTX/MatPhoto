@@ -319,10 +319,12 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
 - **`GET import/sources/{storage}/folders?path=`** → `[{ "name": "2026", "path": "Eingang/2026" }]` – the folders in `path` (empty: the top), by name, without
   those a scan skips (the web's folder picker). **404** for a storage the account may not read, **400** `{ field: "path" }` for a path outside the storage
   (`..`), **500** `{ message: <the storage's words>, field: "path" }` when the storage fails (also a folder that is not there).
-- **`POST import`** `{ "storage": "3", "path": "Eingang", "move": true }` → `{ "token": "<32 hex digits>" }` (`ImportService.CreateFromStorageAsync`; the
-  analysis starts at once). `move` left out = copy; into the library it comes from, the files are always moved. **403** as `sources`; **400** with
-  `field`: `storage` (no storage the account may read, or no id), `move` (it may read the storage but not move out of it: copy instead), `path` (outside the
-  storage); a body of the wrong kind names the field too (`{ "storage": 3 }`: `storage`).
+- **`POST import`** `{ "storage": "3", "path": "Eingang", "move": true }` → `{ "token": "<32 hex digits>", "reopened": false }`
+  (`ImportService.StartFromStorageAsync`; the analysis starts at once). `move` left out = copy; into the library it comes from, the files are always moved.
+  A folder of an import folder that an import of the account is not done with (collecting, analysing, in review) answers that import with
+  **`reopened: true`** – never a second import of the same files. **403** as `sources`; **400** with `field`: `storage` (no storage the account may read, or
+  no id), `move` (it may read the storage but not move out of it: copy instead), `path` (outside the storage); a body of the wrong kind names the field too
+  (`{ "storage": 3 }`: `storage`).
 - **`GET import/{token}`** → the import as the review page shows it:
   `{ "token", "state": "collecting|analyzing|review|importing|done|failed|cancelled", "source": { "kind": "storage|upload", "storage": "3" | null, "name",
   "path" | null, "move" }, "total", "done", "imported", "skipped", "failed", "message" | null, "target": { "library": "1" | null, "folder" }, "groups": [{ "id",
@@ -334,7 +336,13 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   the libraries the account may change near the dates of the import) only while the state is `review`. An import of the web's upload has `source.kind`
   `upload`, `storage` and `path` null and the name "Dieses Gerät". `inPlace`: a library sorted in place (the files are moved within it, the albums go to its
   top). The app polls while the state is `analyzing` or `importing` (`done` counts the files read or imported).
+  Since 15.12.2026 (an older MatPhoto sends none of them): **`inbox`** (the files lie in an import folder), **`canSkip`** (a file not imported stays where
+  it is; false only for an upload into the data volume – there a file not imported is gone: offer no per-file skip and call the group action "Nicht
+  importieren"), **`waiting`** (the files of a done import that still wait in the import folder: skipped, switched off, not readable) and per Item
+  **`hasThumb`**; an Item's `fate` may be **`skip`**.
 - **`GET import/{token}/items/{id}/thumb`** → the JPEG thumbnail the review page shows (`Cache-Control: private, max-age=3600`); 404 when there is none (yet).
+- **`GET import/{token}/items/{id}/preview`** → the JPEG preview (the viewer of the review shows it large; as the web's `/import/{token}/preview/{item}`);
+  404 when there is none (a file not readable) or for another account's import.
 - **`POST import/{token}/decide`** `{ "target": { "library": "1", "folder": "" }, "groups": [{ "id": "5", "name": "2026.12.24 Weihnachten", "include": true,
   "existingAlbum": null | "77" }], "start": true }` → the import (as `GET`). What is left out stays as it is: `target` or one of its parts, a group (it is
   decided as it is), a group's `name` or `include`; `existingAlbum` null or left out is a new folder. Without `start` (or `false`) the decisions are saved
@@ -344,18 +352,39 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   - `target.folder` – a folder outside the storage;
   - **`group:<id>`** (the id of the group, e.g. `group:5`) – a group switched on without a name (`Bitte das Album benennen.`), or an `existingAlbum` that
     cannot take photos (no album of a library the account may change, the top of a storage, no id: `Dieses Album kann keine Fotos aufnehmen.`);
-  - `groups` – `start` with no group switched on (`Schalte mindestens ein Album ein.`), or a group without a valid id.
-  The decisions of a refused request are saved as far as the page saves them (the names, include, the target); nothing starts.
-- **`POST import/{token}/cancel`** → `{ "ok": true }`; the import is `cancelled` (an upload's files go). **409** while it runs or when it is done, 404 for
-  another account's.
-- **`GET import/history`** → `[{ "token", "source", "state", "total", "imported", "skipped", "failed", "createDate", "finishedDate" | null, "automatic" }]`,
-  newest first (at most 1000, as the page) – `source` is the name of the storage, or "Dieses Gerät" for an upload of the web; `automatic`: started by the
-  automatic sorting of a device (an older MatPhoto sends none).
+  - `groups` – `start` with nothing to import or discard (`Wähle mindestens ein Album oder Foto zum Importieren.`; an import without any group – every file
+    a duplicate or unreadable – starts and cleans up, and so does an import of an import folder, `inbox` true: what it does not import waits there, left to
+    the person), or a group without a valid id.
+  **A refused request saves nothing** (since 15.12.2026; before, the names, include and the target were saved). Every decision keeps the review alive (the
+  housekeeping cancels a review a week after its last change). To move files or merge albums after unsaved edits, send them first (`start: false`). A
+  decision holds the import while it saves (as `move` and `merge` do): a `cancel`, `move` or `merge` meanwhile waits for it, and whichever came first wins –
+  a decision after a cancel is 409, a cancel after a start 409, a decision after a merge is saved on the groups the merge left.
+- **`POST import/{token}/move`** `{ "items": ["12", "13"], "group": "5" }` → the import (as `GET`): the files go into group 5. With **`"group": null`** (or
+  left out) and **`"name": "Oma 80"`** (optional) they become a new group, placed right after the group of the first file and named `name`, else as the
+  analysis names them (the date of the first and the town most were taken in). A file keeps its own `fate` and `rule`; one without follows its new group.
+  Every group touched gets `startDate`, `endDate`, `place` and `reason` (`time`/`place`) anew and keeps its name; a group left empty is gone; the positions
+  are 1..n again – all in one save. **400** `items` (none, not a list, or a file that is no file of a group of this import: duplicates and unreadable files
+  cannot be moved), `group` (no group of this import), `name` (no text); **409** `Api.Error.ImportNotReview` when it is not in `review`; **404** for another
+  account's import.
+- **`POST import/{token}/merge`** `{ "group": "7", "into": "5" }` → the import: every file of group 7 goes into group 5 (as `move`), group 7 is gone; group 5
+  keeps its name, album and `include`. **400** `group` (no group of this import, or the same as `into`), `into` (no group of this import); 409 and 404 as `move`.
+- **`POST import/{token}/cancel`** → `{ "ok": true }`; the import is `cancelled` (an upload's files go) – also during the analysis, which then stops and
+  never puts it into review. **409** while it runs or when it is done, 404 for another account's.
+- **`GET import/history`** → `[{ "token", "source", "state", "total", "imported", "skipped", "failed", "createDate", "finishedDate" | null, "automatic",
+  "path" | null, "library" | null }]`, newest first (at most 1000, as the page) – `source` is the name of the storage, or "Dieses Gerät" for an upload of the
+  web; `automatic`: started by the automatic sorting of a device (an older MatPhoto sends none). Since 16.12.2026 also `path`: the folder imported, relative
+  to its storage (`"Imports/Backup Anna iPhone"`, `""` for its top; an upload of the web into an import folder: its folder there; null for an upload into
+  the data volume), and `library`: the id of the library the files go into (null while none is chosen) – MatPhoto Desktop names a row by the folder and
+  lists only the rows of its library (an older MatPhoto sends neither).
 - **`GET import/waiting`** → `[{ "library": "1", "libraryName": "Familie", "path": "Imports/Backup Anna iPhone", "name": "Backup Anna iPhone", "kind":
   "web|device|other", "device": "7" | null, "deviceName": "iPhone" | null, "count": 128, "bytes": 51234567, "owned": true }]` – what waits for the account in
   the import folders of the libraries it may import into (Editor), the top of the page Import ("Wartet auf dich"): its web uploads (`web`), the backups of its
   devices (`device`; a device removed and its folder kept: `device` with `device` null) and – for an administrator – the folders nobody owns (`other`, `owned`
-  false). `count`/`bytes`: the photos and videos no import that has not ended holds; only folders with some, by library and name. A device's folder is
+  false). `count`/`bytes`: the photos and videos no import that has not ended holds; by library and name. Since 15.12.2026 each row also has
+  **`review`** (the token of the account's import that is not done with the folder – collecting, analysing, in review –, else null: the apps offer "Weiter
+  prüfen") and **`held`** (the files an import holds); a folder whose files are all held by such a review is listed too, with `count` 0 (an older app that
+  filters `count > 0` leaves it out). A web upload left unfinished (its page closed while it sent: `collecting`) is analysed by MatPhoto itself 30 minutes
+  after its last file, so its review never waits on an upload that never ends. A device's folder is
   counted from its records, the others by a look at the storage (a storage known to be unreachable is left out). **Starting one** is `POST import`
   `{ "storage": "<library>", "path": "<path>" }` (always moved, whatever `move` says; a device may use `backup/sort`): a path in the import folder of a library
   is refused on `path` when it is the import folder itself (`Der Importordner selbst ist keine Quelle …`) or a folder of somebody else (`… gehört jemand
@@ -434,22 +463,29 @@ person's device or files (404 / 400 `items`). Ids are strings (an id of a reques
   (by `takenDate`, else when they came; then by id), `limit` 1–1000 (200), `next` the cursor of the next page, `total` all waiting.
 - **`GET backup/waiting/{id}/thumb`** → the JPEG thumbnail (`Cache-Control: private, max-age=3600`; from the cache by the hash, else made once from the file
   as the analysis makes it); **404** for a file that is not waiting at this device or has no picture (a video without ffmpeg).
-- **`POST backup/sort`** `{ "items"?: ["12", 13] }` (an empty body: all) → **`{ "token": "<32 hex>" }`** of an import of exactly those waiting files (all:
-  those of the device's library, else of the library where most wait) that no import that has not ended holds; then `import/{token}` as every import
-  (`source.kind` `storage`, `source.path` the device's folder, `move` true; the target the library, its top – or the default folder of the imports when it is
-  the default library of the installation). **400** `{ field: "items" }`: an id that is no waiting file of the device, files of two libraries, an empty
-  list; **409** `{ field: "items" }`: nothing waits, or an import holds all of them (finish or cancel it); **403** without the role Editor on the library.
+- **`POST backup/sort`** `{ "items"?: ["12", 13] }` (an empty body: all) → **`{ "token": "<32 hex>", "reopened": false }`** of an import of exactly those
+  waiting files (all: those of the device's library, else of the library where most wait) that no import that has not ended holds – files skipped before
+  too; then `import/{token}` as every import (`source.kind` `storage`, `source.path` the device's folder, `move` true; the target the library, its top – or
+  the default folder of the imports when it is the default library of the installation). **When an import of the account is not done with the device's
+  folder** (collecting, analysing, in review) – all files asked, or files given that it holds all – it answers that one with **`reopened: true`** (200;
+  before 15.12.2026: 409). **400** `{ field: "items" }`: an id that is no waiting file of the device, files of two libraries, an empty list; **409**
+  `{ field: "items" }`: nothing waits, or a running import holds all of them; **403** without the role Editor on the library.
 - **`POST backup/discard`** `{ "items": ["12"] }` → `{ "ok": true, "discarded": 2 }` – each file (and a sidecar beside it) goes into `.matphoto-trash/<stamp>/…`
   of its storage and is marked: `known` answers `there`, `files` writes it never again. **400** `{ field: "items" }` for no list or an id that is no waiting
   file of the device, **409** `{ field: "items" }` when an import holds one, **403** without the role Editor; the month and year folders left empty go.
 
-**After an import of an import folder** the device's files it imported are `imported` (their `mediaId` once a scan recorded them), the files the library
-had already (a duplicate of the library, or twice in the import and the other imported) go into the trash of the storage and are `there`, the files
-switched off stay `waiting`; the month and year folders left empty go into the trash, the folder of a device stays (a web upload's folder goes once empty).
+**After an import of an import folder** the device's files it imported are `imported` in the library they went to (an album of another library too; their
+`mediaId` once a scan recorded them), the files the library had already (a duplicate of the library, or twice in the import and the other imported) go into
+the trash of the storage and are `there`, the files skipped, switched off or not readable stay `waiting` in the device's folder; the month and year folders
+left empty go into the trash, the folder of a device stays (a web upload's folder goes once empty). A run that fails halfway settles the files it moved or
+discarded before it failed (`imported`, `discarded`); the others wait – those it did not reach for the next automatic sorting too.
 
 **Automatic sorting** (`autoSort`, off by default): the background worker looks every minute and starts an import of each device whose last `files` is 30
 minutes ago and whose last automatic import is an hour ago or more (one that could not start – its files held – waits for the next hour too); its
-suggestions are imported as they are (`ImportService.DecideAsync`; refused, it waits for the person in its review). The history marks it (`automatic`).
+suggestions are imported as they are (`ImportService.DecideAsync`; refused, it waits for the person in its review). The history marks it (`automatic`). It
+never takes a file an import left waiting on purpose (`BackupItem.SkippedDate`: a review skipped it, switched its album off or discarded it – also when the
+trash refused it, but not as a rule discarded it: the automatic sorting does the same –, or nobody could read it); a sort the person starts takes those too.
+A file a run did not reach (it failed halfway) or could not move waits without it, an automatic run's too: the next automatic sorting tries it again.
 
 **The web** (the same import folders): an upload of the page Import goes into `Imports/<date> <person> Web` of the library chosen (the default library of the
 installation preselected; the files are on the storage at once, with the time of the device and their folder below the web folder, a sidecar beside its
@@ -493,15 +529,19 @@ Step 3 of `docs/INBOX-RULES.md` (the format of the rules is there, "Step 3 – w
   library) and **`contents`** (words of what a picture shows); 400 `rules[2].when.similar` for another value. `GET` and `PUT` answer **`imageModel`**
   `{ "enabled", "available", "done", "total" }` (the image model of the library: switched on, its files on the server, how many photos it has looked at);
   `PUT` takes **`imageModel`** true/false, with or without `rules` (400 `imageModel` for another value, 403 for a Viewer).
-- **`GET import/{token}`**: every Item also has **`fate`** (`import`, `reject`, `discard` or `null`: as its group) and **`rule`** (`null`, or
+- **`GET import/{token}`**: every Item also has **`fate`** (`import`, `reject`, `discard`, `skip` or `null`: as its group) and **`rule`** (`null`, or
   `{ "reason": "Bildschirmfotos", "then": "suggest|reject|discard", "dismissed": false }` – the rule of the inbox that fits it; a rule that rejects or discards
   gave it that fate at the analysis); every group **`fate`** (`import`, `reject`, `discard`; `include` false is "switched off"); the import
-  **`cleanup`** (the ids of the files of *Aufräumen?*: a rule fits them and they were not taken back out), **`rejected`** and **`discarded`** (the files
+  **`cleanup`** (the ids of the files of *Aussortieren*: a rule fits them and they were not taken back out), **`rejected`** and **`discarded`** (the files
   the run rejected and discarded). An item's `state` may be **`discarded`**.
 - **`POST import/{token}/decide`**: a group also takes **`fate`**; the body takes **`items`** `[{ "id": "12", "fate": "reject" | "discard" | "import" |
-  null, "dismissed": true }]` – only the files named change, `fate` null = as its group, `dismissed` true takes a file out of *Aufräumen?* (false puts it
-  back, left out leaves it). **400** `items` for a file that is no file of a group of this import, `item:<id>` or `group:<id>` for a fate not known.
-  `start` with every group switched off is refused unless a file is discarded.
+  "skip" | null, "dismissed": true }]` – only the files named change, `fate` null = as its group, `dismissed` true takes a file out of *Aussortieren* (false
+  puts it back, left out leaves it). **`skip`** (since 15.12.2026; an older MatPhoto answers 400 `item:<id>`): the file is neither imported nor discarded –
+  it stays where it is, in an import folder it waits again (a group is skipped with `include: false`; a group's `fate` stays import, reject or discard). In a
+  group switched off, a file's own `import` or `reject` imports it all the same – into the album of its group, which then needs a name; a fate a rule gave
+  waits with the group. A group whose files are all skipped or discarded needs no name. **400** `items` for a file that is no file of a group of this import, `item:<id>` for a fate
+  not known or `skip` where `canSkip` is false (`Überspringen ist hier nicht möglich …`), `group:<id>` for a fate not known (`skip` too: `Unbekannte
+  Aktion.`). `start` with nothing to import or discard is refused (`groups`).
 - The run: a file *Ablehnen* goes into its album with the flag reject and `rejectedAt` in its sidecar (the scan reads it); a file *Verwerfen* of an import
   folder or a folder moved goes into `.matphoto-trash`, its backup item is `discarded` (`backup/known` answers `there`, an upload again
   `discarded`); copied, it is left out. The automatic sorting of a device takes the fates the rules gave.

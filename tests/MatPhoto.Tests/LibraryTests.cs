@@ -245,6 +245,68 @@ public sealed class LibraryTests
     }
 
     [Fact]
+    public void An_album_choice_of_the_review_says_where_it_lies_when_another_one_has_its_name()
+    {
+        var labels = ImportService.AlbumLabels([
+            new AlbumChoice(1, "2023.11.09 Hochzeit", 10, null, "2023/2023.11.09 Hochzeit", "NAS"),
+            new AlbumChoice(2, "Urlaub", 10, null, "2022/Urlaub", "NAS"),
+            new AlbumChoice(3, "Urlaub", 10, null, "2023/Urlaub", "NAS"),
+            new AlbumChoice(4, "Sommer", 10, null, "Sommer", "NAS"),
+            new AlbumChoice(5, "Sommer", 11, null, "Sommer", "Familie"),
+        ]);
+        Assert.Equal("2023.11.09 Hochzeit", labels[1]);
+        Assert.Equal(("2022/Urlaub", "2023/Urlaub"), (labels[2], labels[3]));
+        Assert.Equal(("NAS / Sommer", "Familie / Sommer"), (labels[4], labels[5]));
+    }
+
+    [Fact]
+    public void A_file_skipped_is_neither_imported_nor_discarded_and_a_file_discarded_or_imported_by_the_person_acts_in_a_group_switched_off()
+    {
+        var on = new ImportGroup { Include = true, Fate = ImportFate.Import };
+        var off = new ImportGroup { Include = false, Fate = ImportFate.Import };
+        var discarding = new ImportGroup { Include = true, Fate = ImportFate.Discard };
+        IReadOnlyList<InboxRule> none = [];
+        Assert.Equal((true, false), (ImportService.Imports(new ImportItem(), on, none), ImportService.Discards(new ImportItem(), on)));
+        Assert.Equal((false, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Skip }, on, none), ImportService.Discards(new ImportItem { Fate = ImportFate.Skip }, on)));
+        Assert.Equal((false, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Skip }, discarding, none),
+            ImportService.Discards(new ImportItem { Fate = ImportFate.Skip }, discarding)));
+        Assert.Equal((true, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Reject }, discarding, none),
+            ImportService.Discards(new ImportItem { Fate = ImportFate.Reject }, discarding)));
+        Assert.Equal((false, false), (ImportService.Imports(new ImportItem(), off, none), ImportService.Discards(new ImportItem(), off)));
+        Assert.Equal((false, true), (ImportService.Imports(new ImportItem { Fate = ImportFate.Discard }, off, none), ImportService.Discards(new ImportItem { Fate = ImportFate.Discard }, off)));
+
+        // an album skipped: a photo the person imports (or rejects) out of it is imported, one a rule rejected waits with the album
+        Assert.True(ImportService.Imports(new ImportItem { Fate = ImportFate.Import }, off, none));
+        Assert.True(ImportService.Imports(new ImportItem { Fate = ImportFate.Reject }, off, none));
+        IReadOnlyList<InboxRule> rules = [new InboxRule { Kinds = ["screenshots"], Then = InboxRuleAction.Reject }, new InboxRule { Kinds = ["videos"], Then = InboxRuleAction.Suggest }];
+        var byRule = new ImportItem { Fate = ImportFate.Reject, RuleIndex = 0 };
+        Assert.Equal((true, false, true), (ImportService.RuleGave(byRule, rules), ImportService.Imports(byRule, off, rules), ImportService.Imports(byRule, on, rules)));
+        var kept = new ImportItem { Fate = ImportFate.Reject, RuleIndex = 0, RuleDismissed = true };
+        var suggested = new ImportItem { Fate = ImportFate.Reject, RuleIndex = 1 };
+        Assert.Equal((false, true, false, true), (ImportService.RuleGave(kept, rules), ImportService.Imports(kept, off, rules), ImportService.RuleGave(suggested, rules),
+            ImportService.Imports(suggested, off, rules)));
+        Assert.False(ImportService.CanSkip(new ImportSession { Source = ImportSource.Upload }));
+        Assert.True(ImportService.CanSkip(new ImportSession { Source = ImportSource.Upload, SourceStorageId = 1 }));
+        Assert.True(ImportService.CanSkip(new ImportSession { Source = ImportSource.Storage, SourceStorageId = 1 }));
+    }
+
+    [Fact]
+    public void The_card_of_a_done_import_names_the_album_its_files_went_into()
+    {
+        ImportItemView File(long id, ImportItemState state, string? target) => new(id, $"IMG_{id}.JPG", $"Imports/Kamera/IMG_{id}.JPG", 1, MediaType.Photo, MediaTraits.None,
+            null, DateSource.None, null, null, null, string.Empty, false, null, null, state, null, target, 0, 0);
+        ImportGroupView Group(params ImportItemView[] items) => new(1, 1, "2026.05.03 Munich", null, null, null, "time", true, null, items);
+
+        // an album chosen in the review: the folder the files went into, not the name the analysis suggested
+        Assert.Equal("2026.05 Urlaub", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Failed, null), File(2, ImportItemState.Imported, "Reisen/2026.05 Urlaub/IMG_2.JPG"))));
+        Assert.Equal("2026.05.03 Ausflug", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Imported, "2026.05.03 Ausflug/IMG_1.JPG"))));
+
+        // nothing imported, or into the top of the library (no folder to name): the name of the review
+        Assert.Equal("2026.05.03 Munich", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Discarded, null))));
+        Assert.Equal("2026.05.03 Munich", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Imported, "IMG_1.JPG"))));
+    }
+
+    [Fact]
     public void The_import_suggests_albums_by_time_place_and_type()
     {
         var options = new LibraryOptions(null, ".cache", 480, 2048, 82, "yyyy.MM.dd", 8, 50, 6, 0);
@@ -273,13 +335,13 @@ public sealed class LibraryTests
         items.Add(new ImportItem { Id = 99, State = ImportItemState.Ready, TakenDate = new DateTime(2023, 11, 9), DuplicateOfMediaId = 7 });
 
         var groups = ImportService.Suggest(items, options, new DateOnly(2026, 1, 1));
-        Assert.Equal(["2023.11.09 Hamburg", "2023.11.09 Munich", "2023.11.01 Screenshots", "2026.01.01 Import without date"],
+        Assert.Equal(["2023.11.09 Hamburg", "2023.11.09 Munich", "2023.11.01 Screenshots", "2026.01.01 Undated"],
             groups.Select(g => Languages(g.Group.Name)));
         Assert.Equal([5, 3, 1, 1], groups.Select(g => g.Items.Count));
         Assert.DoesNotContain(groups.SelectMany(g => g.Items), i => i.Id == 99);
         Assert.Equal("place", groups[0].Group.Reason);
 
-        static string Languages(string name) => name.Replace("Bildschirmfotos", "Screenshots").Replace("Import ohne Datum", "Import without date");
+        static string Languages(string name) => name.Replace("Bildschirmfotos", "Screenshots").Replace("Ohne Datum", "Undated");
     }
 
     [Fact]

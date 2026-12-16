@@ -48,7 +48,7 @@ public sealed class DevicesModel(AppDbContext db, ImportWorker worker) : AppPage
         }
 
         worker.Wake();
-        return LocalRedirect($"/Import/Review/{sorted.Value:n}");
+        return LocalRedirect($"/Import/Review/{sorted.Value!.Token:n}");
     }
 
     public async Task<IActionResult> OnPostAutoAsync(long id, bool on)
