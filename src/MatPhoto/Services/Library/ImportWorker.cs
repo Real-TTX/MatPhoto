@@ -493,13 +493,14 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
     }
 
     /// <summary>
-    /// The groups of a run, by position: the files discarded first (whether the group is switched on or not), then – a group switched on – the files it imports
-    /// into its album (a file skipped, and every file of a group switched off, stays where it is).
+    /// The groups of a run, by position: the files discarded first (whether the group is switched on or not), then the files it imports into its album (a file
+    /// skipped stays where it is, and so does every file of a group switched off but one the person chose to import).
     /// </summary>
     private async Task ImportGroupsAsync(AppDbContext db, ImportSession session, List<ImportGroup> groups, IStorageProvider? source, Storage? sourceStorage, long[] writable,
         string staging, HashSet<long> targets, HashSet<string> left, Dictionary<string, IReadOnlyList<StorageEntry>> listings, HashSet<string> adobe, LibraryOptions options,
         string stamp, CancellationToken ct)
     {
+        var rules = ImportService.RulesOf(session);
         foreach (var group in groups)
         {
             // the files discarded first (docs/INBOX-RULES.md): a file discarded acts whether its group is switched on or not, and needs no album
@@ -522,8 +523,8 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                 await db.SaveChangesAsync(ct);
             }
 
-            // what goes into the album: nothing of a group switched off, no file skipped (they stay where they are)
-            var items = ready.Where(i => i.State == ImportItemState.Ready && ImportService.Imports(i, group)).ToList();
+            // what goes into the album: no file skipped, nothing of a group switched off but a file the person chose to import (the others stay where they are)
+            var items = ready.Where(i => i.State == ImportItemState.Ready && ImportService.Imports(i, group, rules)).ToList();
             if (items.Count == 0)
             {
                 continue;

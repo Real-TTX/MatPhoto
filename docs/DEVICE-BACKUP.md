@@ -73,9 +73,11 @@
   device has not uploaded for 30 minutes, at most once an hour. It is an import of the history like any other (*automatisch*).
 - A file **skipped** in the review (*Überspringen*: per file, or its album switched off) stays where it is and waits again under *Wartet auf dich* (sorted
   later, or **discarded**: moved into `.matphoto-trash` and marked, so the device never uploads it again). Its backup item stays *waiting* and gets
-  `SkippedDate` (migration `ImportSorting`, 15.12.2026) – so does a file the analysis could not read, and whatever an automatic import left: the automatic
-  sorting never takes such a file again (no import of a skipped photo within the hour, no hourly import of an unreadable file); a sort a person starts takes
-  it, and the end of that run sets or clears it again. A run that fails halfway still records what became of the files it moved.
+  `SkippedDate` (migration `ImportSorting`, 15.12.2026) – so does a file the review discarded (also when the trash refused it; not one a rule discarded:
+  the automatic sorting does the same) and a file the analysis could not read: the automatic sorting never takes such a file again (no import of a skipped
+  or discarded photo within the hour, no hourly import of an unreadable file); a sort a person starts takes it, and the end of that run sets or clears it
+  again. A run that fails halfway still records what became of the files it moved; the files it did not reach or could not move wait without
+  `SkippedDate` – the automatic sorting tries them again an hour later. A review whose every album is skipped runs too ("0 importiert · 3 warten weiter").
 - The review can be edited before it runs: photos move into another album or a new one (*Verschieben nach …*, *Neues Album aus Auswahl*), albums merge
   (*Zusammenführen mit …*); the dates and places follow (`ImportService.MoveItemsAsync`, `MergeGroupsAsync`; API `import/{token}/move|merge`).
 - **An open review is never a dead end**: sorting a device (or a folder of *Wartet auf dich*) while the person's import of it is not done answers that

@@ -598,16 +598,22 @@ public static class BackupService
     /// After the run of an import of an import folder (also one that failed halfway): the waiting files of devices it imported are
     /// <see cref="BackupState.Imported"/> where it put them, in the library it put them in (the photo is looked up once a scan recorded it), those it discarded
     /// <see cref="BackupState.Discarded"/>, those the library had already <see cref="BackupState.There"/> (their copy went into the trash). A file it left
-    /// waiting on purpose – an automatic import (whatever kept it), or a person's review that skipped it, switched its group off or could not read it – gets
-    /// <see cref="BackupItem.SkippedDate"/>, so the automatic sorting does not take it again; a file a person's run could not move waits without it.
+    /// waiting on purpose gets <see cref="BackupItem.SkippedDate"/>, so the automatic sorting does not take it again: a file the review decided not to import
+    /// (skipped, its album switched off, discarded – also when the trash refused it –, but not as a rule of the inbox discarded it: the automatic sorting does
+    /// the same), a file nobody could read and a copy of a file left on purpose. A file the run did not reach (it failed halfway) or could not move waits without
+    /// it – an automatic run too: the automatic sorting tries it again an hour later.
     /// </summary>
     internal static async Task ImportedAsync(AppDbContext db, ImportSession session, IReadOnlyList<ImportItem> items, IReadOnlyDictionary<long, ImportGroup> groups,
         CancellationToken ct)
     {
         var storageId = session.SourceStorageId!.Value;
         var now = DateTime.UtcNow;
-        bool Left(ImportItem item) => session.Automatic || item.ImportGroupId is not { } groupId || !groups.TryGetValue(groupId, out var group) || !group.Include
-            || item.Fate == ImportFate.Skip;
+        var rules = ImportService.RulesOf(session);
+        var byId = items.ToDictionary(i => i.Id);
+        bool Decided(ImportItem item) => item.ImportGroupId is { } groupId && groups.TryGetValue(groupId, out var group) && !ImportService.Imports(item, group, rules)
+            && !(ImportService.Discards(item, group) && ImportService.RuleGave(item, rules));
+        bool Left(ImportItem item) => (item.ImportGroupId is null && item.State == ImportItemState.Failed && item.DuplicateOfMediaId is null && item.DuplicateOfItemId is null)
+            || Decided(item) || (item.DuplicateOfItemId is { } twin && byId.TryGetValue(twin, out var original) && Decided(original));
         var byPath = items.GroupBy(i => i.SourcePath, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         foreach (var chunk in byPath.Keys.Chunk(1000))
         {

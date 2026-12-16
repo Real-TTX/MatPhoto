@@ -260,19 +260,31 @@ public sealed class LibraryTests
     }
 
     [Fact]
-    public void A_file_skipped_is_neither_imported_nor_discarded_and_a_file_discarded_acts_in_a_group_switched_off()
+    public void A_file_skipped_is_neither_imported_nor_discarded_and_a_file_discarded_or_imported_by_the_person_acts_in_a_group_switched_off()
     {
         var on = new ImportGroup { Include = true, Fate = ImportFate.Import };
         var off = new ImportGroup { Include = false, Fate = ImportFate.Import };
         var discarding = new ImportGroup { Include = true, Fate = ImportFate.Discard };
-        Assert.Equal((true, false), (ImportService.Imports(new ImportItem(), on), ImportService.Discards(new ImportItem(), on)));
-        Assert.Equal((false, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Skip }, on), ImportService.Discards(new ImportItem { Fate = ImportFate.Skip }, on)));
-        Assert.Equal((false, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Skip }, discarding),
+        IReadOnlyList<InboxRule> none = [];
+        Assert.Equal((true, false), (ImportService.Imports(new ImportItem(), on, none), ImportService.Discards(new ImportItem(), on)));
+        Assert.Equal((false, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Skip }, on, none), ImportService.Discards(new ImportItem { Fate = ImportFate.Skip }, on)));
+        Assert.Equal((false, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Skip }, discarding, none),
             ImportService.Discards(new ImportItem { Fate = ImportFate.Skip }, discarding)));
-        Assert.Equal((true, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Reject }, discarding),
+        Assert.Equal((true, false), (ImportService.Imports(new ImportItem { Fate = ImportFate.Reject }, discarding, none),
             ImportService.Discards(new ImportItem { Fate = ImportFate.Reject }, discarding)));
-        Assert.Equal((false, false), (ImportService.Imports(new ImportItem(), off), ImportService.Discards(new ImportItem(), off)));
-        Assert.Equal((false, true), (ImportService.Imports(new ImportItem { Fate = ImportFate.Discard }, off), ImportService.Discards(new ImportItem { Fate = ImportFate.Discard }, off)));
+        Assert.Equal((false, false), (ImportService.Imports(new ImportItem(), off, none), ImportService.Discards(new ImportItem(), off)));
+        Assert.Equal((false, true), (ImportService.Imports(new ImportItem { Fate = ImportFate.Discard }, off, none), ImportService.Discards(new ImportItem { Fate = ImportFate.Discard }, off)));
+
+        // an album skipped: a photo the person imports (or rejects) out of it is imported, one a rule rejected waits with the album
+        Assert.True(ImportService.Imports(new ImportItem { Fate = ImportFate.Import }, off, none));
+        Assert.True(ImportService.Imports(new ImportItem { Fate = ImportFate.Reject }, off, none));
+        IReadOnlyList<InboxRule> rules = [new InboxRule { Kinds = ["screenshots"], Then = InboxRuleAction.Reject }, new InboxRule { Kinds = ["videos"], Then = InboxRuleAction.Suggest }];
+        var byRule = new ImportItem { Fate = ImportFate.Reject, RuleIndex = 0 };
+        Assert.Equal((true, false, true), (ImportService.RuleGave(byRule, rules), ImportService.Imports(byRule, off, rules), ImportService.Imports(byRule, on, rules)));
+        var kept = new ImportItem { Fate = ImportFate.Reject, RuleIndex = 0, RuleDismissed = true };
+        var suggested = new ImportItem { Fate = ImportFate.Reject, RuleIndex = 1 };
+        Assert.Equal((false, true, false, true), (ImportService.RuleGave(kept, rules), ImportService.Imports(kept, off, rules), ImportService.RuleGave(suggested, rules),
+            ImportService.Imports(suggested, off, rules)));
         Assert.False(ImportService.CanSkip(new ImportSession { Source = ImportSource.Upload }));
         Assert.True(ImportService.CanSkip(new ImportSession { Source = ImportSource.Upload, SourceStorageId = 1 }));
         Assert.True(ImportService.CanSkip(new ImportSession { Source = ImportSource.Storage, SourceStorageId = 1 }));

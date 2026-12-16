@@ -636,20 +636,31 @@ public static class ImportService
 
     /// <summary>
     /// Saves the decisions of the review page; with <paramref name="start"/> the import runs (in the background). Answers the errors in words; a refused request
-    /// saves nothing. Every save keeps the review alive (the housekeeping cancels a review only a week after its last change).
+    /// saves nothing. Every save keeps the review alive (the housekeeping cancels a review only a week after its last change). The import is held in review
+    /// while the decision is saved, as a move or a merge holds it (<see cref="ChangeGroupsAsync"/>): a cancel, a move or a merge meanwhile waits for it, and one
+    /// that came first wins (not found: the import waits for no decision any more).
     /// </summary>
     public static async Task<(bool Found, List<FieldError> Errors)> DecideAsync(AppDbContext db, long userId, Guid token, ImportDecision decision, bool start, CancellationToken ct = default)
     {
-        var session = await db.ImportSessions.FirstOrDefaultAsync(s => s.Token == token && s.UserId == userId && s.State == ImportState.Review, ct);
-        if (session is null)
+        var id = await db.ImportSessions.Where(s => s.Token == token && s.UserId == userId).Select(s => (long?)s.Id).FirstOrDefaultAsync(ct);
+        if (id is null)
         {
             return (false, []);
         }
 
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (await db.ImportSessions.Where(s => s.Id == id && s.State == ImportState.Review)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.UpdateDate, DateTime.UtcNow).SetProperty(s => s.UpdateUserId, userId), ct) == 0)
+        {
+            return (false, []);
+        }
+
+        var session = await db.ImportSessions.FirstAsync(s => s.Id == id, ct);
         var errors = new List<FieldError>();
         var writable = await StorageAccess.WritableIdsAsync(db, userId, ct);
         var groups = await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).ToListAsync(ct);
         var files = await db.ImportItems.Where(i => i.ImportSessionId == session.Id && i.ImportGroupId != null).ToListAsync(ct);
+        var rules = RulesOf(session);
         var canSkip = CanSkip(session);
         var decided = new HashSet<long>();
         foreach (var input in decision.Items ?? [])
@@ -683,8 +694,7 @@ public static class ImportService
         // a button of "Aufräumen?": every file still there after the decisions above (a file the person just kept or gave a fate of its own is not)
         if (decision.Cleanup is { } cleanup)
         {
-            var rules = session.InboxRules is { } json ? InboxRules.Parse(json).Rules?.Count ?? 0 : 0;
-            foreach (var file in files.Where(f => f.RuleIndex is { } index && index < rules && !f.RuleDismissed && !decided.Contains(f.Id)))
+            foreach (var file in files.Where(f => f.RuleIndex is { } index && index < rules.Count && !f.RuleDismissed && !decided.Contains(f.Id)))
             {
                 (file.Fate, file.RuleDismissed) = cleanup switch
                 {
@@ -732,7 +742,7 @@ public static class ImportService
 
             // a name and a target only for a group that puts a file into a new album (not one whose files are all discarded or skipped)
             var name = AlbumNames.Clean(input.Name ?? string.Empty);
-            if (group.ExistingAlbumId is null && files.Any(f => f.ImportGroupId == group.Id && Imports(f, group)))
+            if (group.ExistingAlbumId is null && files.Any(f => f.ImportGroupId == group.Id && Imports(f, group, rules)))
             {
                 needsTarget = true;
                 if (name.Length == 0)
@@ -758,12 +768,12 @@ public static class ImportService
 
         if (errors.Count == 0 && start)
         {
-            // nothing chosen is refused – unless there is no group at all (every file a duplicate or unreadable: the run cleans up) or the duplicates of an import
-            // folder go into the trash; a file discarded acts whether its group is switched on or not, a file skipped does nothing
+            // nothing chosen is refused – unless there is no group at all (every file a duplicate or unreadable: the run cleans up) or the files lie in an import
+            // folder: what is not imported waits there again – a run that imports nothing leaves the files skipped to the person (the automatic sorting of a device
+            // leaves them too) and puts the duplicates into the trash; a file discarded acts whether its group is switched on or not
             var byId = groups.ToDictionary(g => g.Id);
-            var acts = files.Any(f => byId.TryGetValue(f.ImportGroupId!.Value, out var g) && (Imports(f, g) || Discards(f, g)));
-            if (!acts && groups.Count > 0 && !(session.Inbox && await db.ImportItems.AnyAsync(i => i.ImportSessionId == session.Id && i.ImportGroupId == null
-                    && (i.DuplicateOfMediaId != null || i.DuplicateOfItemId != null), ct)))
+            var acts = files.Any(f => byId.TryGetValue(f.ImportGroupId!.Value, out var g) && (Imports(f, g, rules) || Discards(f, g)));
+            if (!acts && groups.Count > 0 && !session.Inbox)
             {
                 errors.Add(new FieldError("Groups", Text.T("Import.Error.Nothing")));
             }
@@ -785,17 +795,34 @@ public static class ImportService
 
         Touch(db, session);
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
         return (true, errors);
     }
 
     /// <summary>The field of a file of the review in an error: <c>Item&lt;id&gt;</c> (the API answers <c>item:&lt;id&gt;</c>).</summary>
     public static string ItemField(long itemId) => "Item" + itemId.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-    /// <summary>Whether the run puts a file into an album: its group is switched on and its fate (its own, else the group's) imports it, rejected or not.</summary>
-    public static bool Imports(ImportItem item, ImportGroup group) => group.Include && FateOf(item, group) is ImportFate.Import or ImportFate.Reject;
+    /// <summary>
+    /// Whether the run puts a file into an album, rejected or not: by its fate (its own, else the group's) while the group is switched on; in a group switched off
+    /// (Überspringen) only by a fate the person gave the file itself – a photo imported out of an album skipped –, never by the one a rule gave it
+    /// (<paramref name="rules"/>: those of the import, <see cref="RulesOf"/>).
+    /// </summary>
+    public static bool Imports(ImportItem item, ImportGroup group, IReadOnlyList<InboxRule> rules)
+        => (group.Include ? FateOf(item, group) : RuleGave(item, rules) ? null : item.Fate) is ImportFate.Import or ImportFate.Reject;
 
     /// <summary>Whether the run discards a file: by its group's fate while the group is switched on, by its own fate whether the group is on or not.</summary>
     public static bool Discards(ImportItem item, ImportGroup group) => group.Include ? FateOf(item, group) == ImportFate.Discard : item.Fate == ImportFate.Discard;
+
+    /// <summary>
+    /// Whether a file has the fate its rule gave it (a rule that rejects or discards, the file not taken out of *Aussortieren*): the automatic sorting gives it the
+    /// same, and in an album switched off it waits with the album.
+    /// </summary>
+    public static bool RuleGave(ImportItem item, IReadOnlyList<InboxRule> rules)
+        => item.Fate is { } fate && !item.RuleDismissed && item.RuleIndex is { } index && index >= 0 && index < rules.Count
+            && (rules[index].Then, fate) is (InboxRuleAction.Reject, ImportFate.Reject) or (InboxRuleAction.Discard, ImportFate.Discard);
+
+    /// <summary>The rules of the inbox an import was analysed with (the copy it keeps), or none.</summary>
+    public static IReadOnlyList<InboxRule> RulesOf(ImportSession session) => session.InboxRules is { } json ? InboxRules.Parse(json).Rules ?? [] : [];
 
     /// <summary>A change of the review keeps it alive: its <see cref="Entity.UpdateDate"/> becomes now (the housekeeping cancels a review a week after it).</summary>
     private static void Touch(AppDbContext db, ImportSession session) => db.Entry(session).Property(s => s.UpdateDate).IsModified = true;
@@ -811,18 +838,20 @@ public static class ImportService
         }
     }
 
-    /// <summary>Stops an import that is not running and removes its uploads (an import that is done stays in the history).</summary>
+    /// <summary>
+    /// Stops an import that is not running and removes its uploads (an import that is done stays in the history). A decision that starts it meanwhile
+    /// (<see cref="DecideAsync"/> holds it while it saves) wins: then the cancel is refused.
+    /// </summary>
     public static async Task<bool> CancelAsync(AppDbContext db, long userId, Guid token, string dataDirectory, CancellationToken ct = default)
     {
-        var session = await db.ImportSessions.FirstOrDefaultAsync(s => s.Token == token && s.UserId == userId, ct);
-        if (session is null || session.State is ImportState.Importing or ImportState.Done)
+        var now = DateTime.UtcNow;
+        if (await db.ImportSessions.Where(s => s.Token == token && s.UserId == userId && s.State != ImportState.Importing && s.State != ImportState.Done)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.State, ImportState.Cancelled).SetProperty(s => s.FinishedDate, now)
+                    .SetProperty(s => s.UpdateDate, now).SetProperty(s => s.UpdateUserId, userId), ct) == 0)
         {
             return false;
         }
 
-        session.State = ImportState.Cancelled;
-        session.FinishedDate = DateTime.UtcNow;
-        await db.SaveChangesAsync(ct);
         DeleteStaging(dataDirectory, token);
         return true;
     }

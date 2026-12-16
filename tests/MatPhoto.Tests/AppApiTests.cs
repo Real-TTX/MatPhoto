@@ -476,9 +476,9 @@ public sealed class AppApiTests : IAsyncLifetime
 
     /// <summary>
     /// A storage where listing a folder or opening a file fails as <paramref name="fault"/> says (it gets the path and answers the error, or null: as the storage
-    /// does it). Everything else as the storage does it.
+    /// does it), and moving a file as <paramref name="move"/> says (it gets the path moved). Everything else as the storage does it.
     /// </summary>
-    private sealed class Faulty(IStorageProvider inner, Func<string, Exception?> fault) : IStorageProvider
+    private sealed class Faulty(IStorageProvider inner, Func<string, Exception?> fault, Func<string, Exception?>? move = null) : IStorageProvider
     {
         public StorageKind Kind => inner.Kind;
 
@@ -496,12 +496,16 @@ public sealed class AppApiTests : IAsyncLifetime
 
         public Task CreateFolderAsync(string path, CancellationToken ct) => inner.CreateFolderAsync(path, ct);
 
-        public Task MoveAsync(string from, string to, bool overwrite, CancellationToken ct) => inner.MoveAsync(from, to, overwrite, ct);
+        public Task MoveAsync(string from, string to, bool overwrite, CancellationToken ct) => move?.Invoke(from) is { } error ? throw error : inner.MoveAsync(from, to, overwrite, ct);
 
         public Task DeleteAsync(string path, CancellationToken ct) => inner.DeleteAsync(path, ct);
 
         public Task<StorageSpace?> SpaceAsync(CancellationToken ct) => inner.SpaceAsync(ct);
     }
+
+    /// <summary>Every provider of the app moves no file of these names until the result is disposed (a lock of the share: the trash or a move refused).</summary>
+    private IDisposable Unmovable(params string[] names) => Wrap(inner => new Faulty(inner, _ => null,
+        path => names.Any(n => path.EndsWith("/" + n, StringComparison.Ordinal)) ? new StorageException(StorageError.Locked) : null));
 
     /// <summary>Every provider of the app (scan, API) reads the sidecars through <paramref name="read"/> until the result is disposed.</summary>
     private IDisposable SidecarsRead(Func<string, byte[], Task<byte[]>> read) => Wrap(inner => new SidecarReads(inner, read));
@@ -3566,6 +3570,191 @@ public sealed class AppApiTests : IAsyncLifetime
     }
 
     [DbFact]
+    public async Task An_automatic_run_that_fails_halfway_leaves_its_files_to_the_next_automatic_sorting()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        using var api = await DeviceOfAnnaAsync(autoSort: true);
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
+        await BackUpAsync(api, "asset-x", "#202020-#e0e0e0", new DateTime(2026, 12, 11, 9, 0, 0), "IMG_0005.JPG");
+
+        // the automatic sorting decides as suggested – and the library cannot take the first album when it runs (the NAS away, read-only for a moment)
+        var now = DateTime.UtcNow.AddMinutes(31);
+        Assert.Equal(1, await worker.AutoSortAsync(now, CancellationToken.None));
+        var automatic = await WithDbAsync(db => db.ImportSessions.Where(s => s.Automatic).Select(s => s.Id).SingleAsync());
+        using (Unreadable("IMG_0005.JPG"))
+        {
+            await worker.RunAsync(automatic, CancellationToken.None);
+        }
+
+        Assert.Equal(ImportState.Importing, await WithDbAsync(db => db.ImportSessions.Where(s => s.Id == automatic).Select(s => s.State).SingleAsync()));
+        await WithDbAsync(db => db.ImportSessions.Where(s => s.Id == automatic).ExecuteUpdateAsync(u => u.SetProperty(s => s.TargetStorageId, 999999)));
+        await Assert.ThrowsAsync<StorageException>(() => worker.RunAsync(automatic, CancellationToken.None));
+        await WithDbAsync(db => db.ImportSessions.Where(s => s.Id == automatic).ExecuteUpdateAsync(u => u.SetProperty(s => s.State, ImportState.Failed))); // as the worker marks it
+
+        // the photos it did not reach wait for the next automatic sorting; only the file nobody can read is left to the person
+        var items = await BackupItemsAsync();
+        Assert.All(new[] { "IMG_0001.JPG", "IMG_0003.JPG" }, name => Assert.Equal((BackupState.Waiting, (DateTime?)null), (items[name].State, items[name].SkippedDate)));
+        Assert.Equal((BackupState.Waiting, true), (items["IMG_0005.JPG"].State, items["IMG_0005.JPG"].SkippedDate is not null));
+        Assert.Equal(1, await worker.AutoSortAsync(now.AddMinutes(61), CancellationToken.None));
+        var again = await WithDbAsync(db => db.ImportSessions.Where(s => s.Automatic && s.Id != automatic).Select(s => s.Id).SingleAsync());
+        Assert.Equal(["IMG_0001.JPG", "IMG_0003.JPG"],
+            await WithDbAsync(db => db.ImportItems.Where(i => i.ImportSessionId == again).Select(i => i.FileName).OrderBy(n => n).ToListAsync()));
+    }
+
+    [DbFact]
+    public async Task A_photo_the_person_discarded_that_the_trash_refuses_waits_for_the_person()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        using var api = await DeviceOfAnnaAsync(autoSort: true);
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 12, 1, 10, 0, 0), "IMG_0002.JPG");
+        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
+        var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+        await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
+        var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Equal([2, 1], review.Groups.Select(g => g.Items.Count));
+
+        // the first photo discarded, the album of the 5th Verwerfen – the share is locked, the trash refuses both
+        await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new
+        {
+            target = new { library = Library, folder = "" },
+            groups = new object[] { new { id = review.Groups[1].Id, include = true, fate = "discard" } },
+            items = new[] { new { id = review.Groups[0].Items.Single(i => i.FileName == "IMG_0001.JPG").Id, fate = "discard" } },
+            start = true,
+        }, Json));
+        using (Unmovable("IMG_0001.JPG", "IMG_0003.JPG"))
+        {
+            await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
+        }
+
+        // they wait – for the person, never imported by the automatic sorting
+        var done = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Equal(("done", 1, 2, 2), (done.State, done.Imported, done.Failed, done.Waiting));
+        var items = await BackupItemsAsync();
+        Assert.Equal(BackupState.Imported, items["IMG_0002.JPG"].State);
+        Assert.All(new[] { "IMG_0001.JPG", "IMG_0003.JPG" }, name => Assert.Equal((BackupState.Waiting, true), (items[name].State, items[name].SkippedDate is not null)));
+        Assert.Equal(0, await worker.AutoSortAsync(DateTime.UtcNow.AddMinutes(31), CancellationToken.None));
+    }
+
+    [DbFact]
+    public async Task A_review_that_skips_every_album_runs_and_a_photo_imported_out_of_an_album_skipped_is_imported()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        using var api = await DeviceOfAnnaAsync(autoSort: true);
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 12, 1, 10, 0, 0), "IMG_0002.JPG");
+        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
+        var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+        await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
+        var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+
+        // every album skipped: the import runs, imports nothing and leaves every file to the person – the automatic sorting takes none of them
+        Assert.Equal("importing", (await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new
+        {
+            target = new { library = Library, folder = "" },
+            groups = review.Groups.Select(g => new { id = g.Id, include = false }).ToArray(),
+            start = true,
+        }, Json))).State);
+        await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
+        var done = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
+        Assert.Equal(("done", 0, 3), (done.State, done.Imported, done.Waiting));
+        Assert.All((await BackupItemsAsync()).Values, b => Assert.Equal((BackupState.Waiting, true), (b.State, b.SkippedDate is not null)));
+        Assert.Equal(0, await worker.AutoSortAsync(DateTime.UtcNow.AddMinutes(31), CancellationToken.None));
+
+        // sorted again: the album of the 1st skipped, but its first photo imported – out of the album skipped, into an album that needs a name then
+        var again = await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null));
+        Assert.False(again.Reopened);
+        await worker.RunAsync(await SessionIdAsync(again.Token), CancellationToken.None);
+        review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{again.Token}"));
+        var (first, fifth) = (review.Groups[0], review.Groups[1]);
+        var photo = first.Items.Single(i => i.FileName == "IMG_0001.JPG");
+        var decide = $"import/{again.Token}/decide";
+        Assert.Equal("group:" + first.Id, (await ErrorAsync(await api.PostAsJsonAsync(decide, new
+        {
+            target = new { library = Library, folder = "" },
+            groups = new object[] { new { id = first.Id, name = " ", include = false }, new { id = fifth.Id, include = false } },
+            items = new[] { new { id = photo.Id, fate = "import" } },
+            start = true,
+        }, Json), HttpStatusCode.BadRequest)).Field);
+        await ReadAsync<ImportDto>(await api.PostAsJsonAsync(decide, new
+        {
+            target = new { library = Library, folder = "" },
+            groups = new object[] { new { id = first.Id, name = "2026.12.01 Nikolaus", include = false }, new { id = fifth.Id, include = false } },
+            items = new[] { new { id = photo.Id, fate = "import" } },
+            start = true,
+        }, Json));
+        await worker.RunAsync(await SessionIdAsync(again.Token), CancellationToken.None);
+        done = await ReadAsync<ImportDto>(await api.GetAsync($"import/{again.Token}"));
+        Assert.Equal(("done", 1, 2), (done.State, done.Imported, done.Waiting));
+        Assert.True(File.Exists(Path.Combine(Photos, "2026.12.01 Nikolaus", "IMG_0001.JPG")));
+        var items = await BackupItemsAsync();
+        Assert.Equal(BackupState.Imported, items["IMG_0001.JPG"].State);
+        Assert.All(new[] { "IMG_0002.JPG", "IMG_0003.JPG" }, name => Assert.Equal((BackupState.Waiting, true), (items[name].State, items[name].SkippedDate is not null)));
+    }
+
+    [DbFact]
+    public async Task A_decision_waits_for_a_cancel_or_a_merge_and_a_cancel_for_a_start_none_overwrites_the_other()
+    {
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        using var api = await DeviceOfAnnaAsync();
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
+        async Task<(string Token, long Session, ImportDto Review)> ReviewAsync()
+        {
+            var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
+            var session = await SessionIdAsync(token);
+            await worker.RunAsync(session, CancellationToken.None);
+            return (token, session, await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}")));
+        }
+
+        // another request holds the import (a cancel, a merge, a decision that starts it) and commits while the request of the test waits for it
+        async Task<HttpResponseMessage> WhileHeldAsync(Func<AppDbContext, Task> change, Func<Task<HttpResponseMessage>> request)
+        {
+            using var scope = _factory.Services.CreateScope();
+            var other = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await using var held = await other.Database.BeginTransactionAsync();
+            await change(other);
+            var waiting = request();
+            await Task.Delay(800);
+            Assert.False(waiting.IsCompleted, "the request waits for the import");
+            await held.CommitAsync();
+            return await waiting;
+        }
+
+        var start = new { target = new { library = Library, folder = "" }, start = true };
+        Task<ImportState> StateOf(long id) => WithDbAsync(db => db.ImportSessions.Where(s => s.Id == id).Select(s => s.State).SingleAsync());
+
+        // a cancel first: the decision that starts the import is refused, the import stays cancelled
+        var (token, session, _) = await ReviewAsync();
+        await ErrorAsync(await WhileHeldAsync(db => db.ImportSessions.Where(s => s.Id == session).ExecuteUpdateAsync(u => u.SetProperty(s => s.State, ImportState.Cancelled)),
+            () => api.PostAsJsonAsync($"import/{token}/decide", start, Json)), HttpStatusCode.Conflict);
+        Assert.Equal(ImportState.Cancelled, await StateOf(session));
+
+        // a merge first (the 5th into the 1st): the decision naming the album merged away is saved after it, no 500
+        (token, session, var review) = await ReviewAsync();
+        var (into, from) = (long.Parse(review.Groups[0].Id, System.Globalization.CultureInfo.InvariantCulture), long.Parse(review.Groups[1].Id, System.Globalization.CultureInfo.InvariantCulture));
+        var decided = await ReadAsync<ImportDto>(await WhileHeldAsync(async db =>
+            {
+                await db.ImportSessions.Where(s => s.Id == session).ExecuteUpdateAsync(u => u.SetProperty(s => s.UpdateDate, DateTime.UtcNow));
+                await db.ImportItems.Where(i => i.ImportGroupId == from).ExecuteUpdateAsync(u => u.SetProperty(i => i.ImportGroupId, into));
+                await db.ImportGroups.Where(g => g.Id == from).ExecuteDeleteAsync();
+            },
+            () => api.PostAsJsonAsync($"import/{token}/decide", new { groups = new[] { new { id = from.ToString(System.Globalization.CultureInfo.InvariantCulture), name = "2026.12.05 Ausflug", include = true } } }, Json)));
+        Assert.Equal(2, Assert.Single(decided.Groups).Items.Count);
+
+        // a start first: the cancel is refused, the import runs
+        var held = await WhileHeldAsync(db => db.ImportSessions.Where(s => s.Id == session).ExecuteUpdateAsync(u => u.SetProperty(s => s.State, ImportState.Importing)),
+            () => api.PostAsync($"import/{token}/cancel", null));
+        Assert.Equal(HttpStatusCode.Conflict, held.StatusCode);
+        Assert.Equal(ImportState.Importing, await StateOf(session));
+    }
+
+    [DbFact]
     public async Task A_refused_decision_saves_nothing_the_album_chosen_is_offered_and_an_import_of_duplicates_can_be_finished()
     {
         var worker = _factory!.Services.GetRequiredService<ImportWorker>();
@@ -3606,6 +3795,14 @@ public sealed class AppApiTests : IAsyncLifetime
             groups = new[] { new { id = group.Id, include = true, existingAlbum = (await WithDbAsync(db => db.Albums.Where(a => a.Path == Harz).Select(a => a.Id).SingleAsync())).ToString() } },
         }, Json))).AlbumChoices;
         Assert.Contains(harz, c => c.Path == Harz);
+
+        // a folder that is no import folder: an import of nothing is refused (what it does not import would wait nowhere)
+        Assert.Equal("groups", (await ErrorAsync(await api.PostAsJsonAsync(decide, new
+        {
+            target = new { library = Library, folder = "" },
+            groups = new[] { new { id = group.Id, include = false } },
+            start = true,
+        }, Json), HttpStatusCode.BadRequest)).Field);
         Assert.Equal(HttpStatusCode.OK, (await api.PostAsync($"import/{token}/cancel", null)).StatusCode);
 
         // a folder whose every file is in the library already: no album to choose, and the import can be finished all the same

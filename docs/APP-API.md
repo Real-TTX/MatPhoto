@@ -353,9 +353,12 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   - **`group:<id>`** (the id of the group, e.g. `group:5`) – a group switched on without a name (`Bitte das Album benennen.`), or an `existingAlbum` that
     cannot take photos (no album of a library the account may change, the top of a storage, no id: `Dieses Album kann keine Fotos aufnehmen.`);
   - `groups` – `start` with nothing to import or discard (`Wähle mindestens ein Album oder Foto zum Importieren.`; an import without any group – every file
-    a duplicate or unreadable – starts and cleans up), or a group without a valid id.
+    a duplicate or unreadable – starts and cleans up, and so does an import of an import folder, `inbox` true: what it does not import waits there, left to
+    the person), or a group without a valid id.
   **A refused request saves nothing** (since 15.12.2026; before, the names, include and the target were saved). Every decision keeps the review alive (the
-  housekeeping cancels a review a week after its last change). To move files or merge albums after unsaved edits, send them first (`start: false`).
+  housekeeping cancels a review a week after its last change). To move files or merge albums after unsaved edits, send them first (`start: false`). A
+  decision holds the import while it saves (as `move` and `merge` do): a `cancel`, `move` or `merge` meanwhile waits for it, and whichever came first wins –
+  a decision after a cancel is 409, a cancel after a start 409, a decision after a merge is saved on the groups the merge left.
 - **`POST import/{token}/move`** `{ "items": ["12", "13"], "group": "5" }` → the import (as `GET`): the files go into group 5. With **`"group": null`** (or
   left out) and **`"name": "Oma 80"`** (optional) they become a new group, placed right after the group of the first file and named `name`, else as the
   analysis names them (the date of the first and the town most were taken in). A file keeps its own `fate` and `rule`; one without follows its new group.
@@ -471,13 +474,14 @@ person's device or files (404 / 400 `items`). Ids are strings (an id of a reques
 `mediaId` once a scan recorded them), the files the library had already (a duplicate of the library, or twice in the import and the other imported) go into
 the trash of the storage and are `there`, the files skipped, switched off or not readable stay `waiting` in the device's folder; the month and year folders
 left empty go into the trash, the folder of a device stays (a web upload's folder goes once empty). A run that fails halfway settles the files it moved or
-discarded before it failed (`imported`, `discarded`); the others wait.
+discarded before it failed (`imported`, `discarded`); the others wait – those it did not reach for the next automatic sorting too.
 
 **Automatic sorting** (`autoSort`, off by default): the background worker looks every minute and starts an import of each device whose last `files` is 30
 minutes ago and whose last automatic import is an hour ago or more (one that could not start – its files held – waits for the next hour too); its
 suggestions are imported as they are (`ImportService.DecideAsync`; refused, it waits for the person in its review). The history marks it (`automatic`). It
-never takes a file an import left waiting on purpose (`BackupItem.SkippedDate`: a person's review skipped it, switched its album off or could not read it,
-or an automatic import kept it); a sort the person starts takes those too.
+never takes a file an import left waiting on purpose (`BackupItem.SkippedDate`: a review skipped it, switched its album off or discarded it – also when the
+trash refused it, but not as a rule discarded it: the automatic sorting does the same –, or nobody could read it); a sort the person starts takes those too.
+A file a run did not reach (it failed halfway) or could not move waits without it, an automatic run's too: the next automatic sorting tries it again.
 
 **The web** (the same import folders): an upload of the page Import goes into `Imports/<date> <person> Web` of the library chosen (the default library of the
 installation preselected; the files are on the storage at once, with the time of the device and their folder below the web folder, a sidecar beside its
@@ -529,8 +533,9 @@ Step 3 of `docs/INBOX-RULES.md` (the format of the rules is there, "Step 3 – w
 - **`POST import/{token}/decide`**: a group also takes **`fate`**; the body takes **`items`** `[{ "id": "12", "fate": "reject" | "discard" | "import" |
   "skip" | null, "dismissed": true }]` – only the files named change, `fate` null = as its group, `dismissed` true takes a file out of *Aussortieren* (false
   puts it back, left out leaves it). **`skip`** (since 15.12.2026; an older MatPhoto answers 400 `item:<id>`): the file is neither imported nor discarded –
-  it stays where it is, in an import folder it waits again (a group is skipped with `include: false`; a group's `fate` stays import, reject or discard). A
-  group whose files are all skipped or discarded needs no name. **400** `items` for a file that is no file of a group of this import, `item:<id>` for a fate
+  it stays where it is, in an import folder it waits again (a group is skipped with `include: false`; a group's `fate` stays import, reject or discard). In a
+  group switched off, a file's own `import` or `reject` imports it all the same – into the album of its group, which then needs a name; a fate a rule gave
+  waits with the group. A group whose files are all skipped or discarded needs no name. **400** `items` for a file that is no file of a group of this import, `item:<id>` for a fate
   not known or `skip` where `canSkip` is false (`Überspringen ist hier nicht möglich …`), `group:<id>` for a fate not known (`skip` too: `Unbekannte
   Aktion.`). `start` with nothing to import or discard is refused (`groups`).
 - The run: a file *Ablehnen* goes into its album with the flag reject and `rejectedAt` in its sidecar (the scan reads it); a file *Verwerfen* of an import

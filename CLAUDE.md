@@ -119,7 +119,11 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   new album after the album of the first file, empty albums gone, positions, own fates kept, the refusals on `items`/`group`/`into`, 404, 409), the preview,
   `reopened` (backup/sort, POST import) and `review`/`held`; the fixes – a cancel during the analysis wins, *Alle verwerfen* leaves a file kept or skipped in the same
   request, a run failing halfway settles what it moved, an album of another library on the backup item and in `FileAsync`, a refused decision saves nothing,
-  the album chosen offered, duplicates alone finished, no skip into the data volume. The host of these tests runs no background service (they scan,
+  the album chosen offered, duplicates alone finished, no skip into the data volume; an automatic run failing halfway leaves what it did not reach to the
+  next automatic sorting (only the unreadable file to the person), a discard the trash refuses (a locked share) waits for the person, a review skipping
+  every album of an import folder runs ("0 importiert"; nothing chosen of another folder still refused) and a photo imported out of an album skipped is
+  imported (its album named), a decision waits for a cancel or a merge holding the import and a cancel for a start – none overwrites the other, no 500.
+  The host of these tests runs no background service (they scan,
   analyse and import when they mean to).
   `StorageProviderTests`: the local folder as a location, an empty folder removed alone (one with a hidden file stays), the pool, the words of every error, a lock (SMB, WebDAV) is `Locked`, an FTP 550 is AccessDenied
   only when it says so – and always to RETR of a file SIZE found (a small FTP server on the loopback, vsftpd's "Failed to open file.").
@@ -394,10 +398,13 @@ album's anchor, errors on the page). The viewer steps through the files of the a
 folded "{n} schon vorhanden". Done: "{n} importiert · {n} warten weiter" (link to Import) and the other counts. Cancel while it runs says so (no 404); the
 analysis can be cancelled from its progress.
 **Sorting in the review** (15.12.2026): `ImportFate.Skip` is a file's own fate (a group is skipped with `Include` false): the run neither imports
-nor discards it (`ImportService.Imports`/`Discards` decide for the worker and the checks), it stays where it is; not where it would be lost
-(`ImportService.CanSkip`: an upload into the data volume, `Item<id>` error). A group that imports nothing needs no name; start with nothing to import or
-discard is refused unless there is no group at all (duplicates alone: the run cleans up). **A refused decision saves nothing** (`DecideAsync` reverts what
-it changed); every decision, move and merge touches the session (the housekeeping cancels a review a week after its last change). `MoveItemsAsync` /
+nor discards it (`ImportService.Imports`/`Discards` decide for the worker and the checks; in a group switched off a file's own Importieren or Ablehnen
+imports it all the same – never a fate its rule gave, `RuleGave`), it stays where it is; not where it would be lost (`ImportService.CanSkip`: an upload
+into the data volume, `Item<id>` error). A group that imports nothing needs no name; start with nothing to import or discard is refused unless there is no
+group at all (duplicates alone: the run cleans up) or the files lie in an import folder (`Inbox`: what is not imported waits there, the run settles it).
+**A refused decision saves nothing** (`DecideAsync` reverts what it changed); every decision, move and merge touches the session (the housekeeping cancels a
+review a week after its last change); a decision holds the session in review in a transaction as a move or a merge does (a conditional update first), and
+`CancelAsync` is a conditional update too: a cancel, move, merge or start meanwhile waits, the first wins, none overwrites the other. `MoveItemsAsync` /
 `MergeGroupsAsync` change the groups in one transaction holding the session in review (a conditional update of it): files move by `ImportGroupId`, the
 groups touched get dates, place and reason anew (`Recount`; names stay, a new group is named by `Describe`), empty groups go, positions 1..n. The analysis
 moves into review only while the session is still analysing (a cancel wins); a run that fails halfway settles the backup items it moved
@@ -567,7 +574,9 @@ zone, the photo and video of a Live Photo under one base name; the same asset + 
 into `.matphoto-trash/<stamp>/…` (`ImportFolders.TrashTargetAsync`: `<stamp>-2` when something of that path went there in the same second) and marks it; the
 automatic sorting (`ImportWorker.AutoSortAsync` every minute, `BackupService.AutoSortAsync`) starts an import of a device 30 minutes after its last upload, at most
 hourly, `Automatic`, and the worker decides it as suggested after the analysis; it never takes a backup item with `SkippedDate` (set by the end of a run for a
-file left waiting on purpose – skipped, album switched off, unreadable, or anything an automatic run left; cleared or set again by every run that takes it).
+file left waiting on purpose – skipped, album switched off, discarded by the review also when the trash refused it but not as a rule discarded it,
+unreadable, a copy of such a file; never one the run did not reach or could not move, an automatic run's neither: the automatic sorting tries it again an
+hour later; cleared or set again by every run that takes it).
 An import the person is not done with (`ImportFolders.Open`: collecting, analysing, review) is reopened instead of a second import of the same folder
 (`OpenReviewAsync`: `BackupService.SortAsync`, `ImportService.StartFromStorageAsync` → `ImportStart.Reopened`), and `WaitingAsync` lists its folder with
 `Review`/`Held` (count 0 when it holds all). Removing a device (Settings → Geräte) disconnects it and sorts, keeps (the folder
