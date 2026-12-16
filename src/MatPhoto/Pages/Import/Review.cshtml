@@ -21,10 +21,13 @@
     {
         var sub = string.Join(" · ", new[] { i.TakenDate?.ToString("g", culture), i.CameraModel, i.City ?? i.Country }.Where(s => !string.IsNullOrEmpty(s)));
         var fate = kind == "duplicate" ? null : Model.FateOf(i);
+        var ruled = kind != "duplicate" && i.Rule is not null && !i.RuleDismissed;
+        // the name says the file's own action too (the marks of the tile are only seen)
+        var label = fate is "reject" or "discard" or "skip" ? $"{i.FileName} · {L["Import.Marked." + fate]}" : i.FileName;
         <div class="md-strip__item" id="@(kind == "group" ? "Item" + i.Id : null)" data-import-item="@i.Id" data-kind="@kind" data-name="@i.FileName" data-sub="@sub"
              data-video="@(i.Type == MediaType.Video ? "1" : "0")" data-thumb="@(i.HasThumb ? "1" : "0")" data-fate="@fate"
-             data-rule="@(kind != "duplicate" && i.Rule is not null && !i.RuleDismissed ? i.Rule : null)" hidden="@later">
-            <button type="button" class="md-strip__open" title="@i.FileName" aria-label="@i.FileName">
+             data-rule="@(ruled ? i.Rule : null)" data-rule-action="@(ruled && i.RuleAction is { } action ? InboxRules.ActionName(action) : null)" hidden="@later">
+            <button type="button" class="md-strip__open" title="@i.FileName" aria-label="@label">
                 @if (i.HasThumb)
                 {
                     <img src="/import/@token/thumb/@i.Id" alt="" loading="lazy" decoding="async" draggable="false" />
@@ -34,7 +37,7 @@
                     @Ui.Icon(i.Type == MediaType.Video ? "video" : "image")
                 }
                 @if (i.Type == MediaType.Video) { <span class="md-strip__badge">@Ui.Icon("play")</span> }
-                @if (kind != "duplicate") { <span class="md-strip__fate" aria-hidden="true">@Ui.Icon("x")@Ui.Icon("trash")@Ui.Icon("clock")</span> }
+                @if (kind != "duplicate") { <span class="md-strip__fate" aria-hidden="true">@Ui.Icon("x-circle")@Ui.Icon("trash")@Ui.Icon("clock")</span> }
             </button>
             @if (kind == "group")
             {
@@ -154,8 +157,8 @@ else
                 var idName = $"Groups[{n}]";
                 var shown = Model.Shown(g);
                 var title = shown.Title;
-                var meta = new[] { AlbumText.Dates(null, g.StartDate, g.EndDate), AlbumText.Places(g.Items.Select(i => (i.City, i.Country))), L["Import.Files", g.Items.Count].Value }
-                    .Where(s => !string.IsNullOrEmpty(s));
+                var meta = new[] { (Text: AlbumText.Dates(null, g.StartDate, g.EndDate), Place: false), (Text: AlbumText.Places(g.Items.Select(i => (i.City, i.Country))), Place: true),
+                    (Text: L.N("Import.Files", g.Items.Count), Place: false) }.Where(p => !string.IsNullOrEmpty(p.Text)).ToList();
                 ViewData.ModelState.TryGetValue($"Group{g.Id}", out var entry);
                 var error = entry is { Errors.Count: > 0 } ? entry.Errors[0].ErrorMessage : null;
                 <section class="mat-card md-group@(error is null ? "" : " is-invalid")" id="group-@g.Id" data-group="@g.Id" data-action="@shown.Action" aria-labelledby="group-title-@g.Id">
@@ -163,7 +166,8 @@ else
                     <div class="mat-card__head md-group__head">
                         <div class="md-group__heading">
                             <h2 class="mat-card__title md-group__title" id="group-title-@g.Id" data-group-title>@title</h2>
-                            <p class="md-group__meta">@string.Join(" · ", meta)</p>
+                            @* the dates and the count each kept on a line (a phone breaks between the parts, never between a number and its noun); a long place may break *@
+                            <p class="md-group__meta">@for (var m = 0; m < meta.Count; m++) { @(m > 0 ? " · " : "")<span class="@(meta[m].Place ? "md-group__place" : null)">@meta[m].Text</span> }</p>
                         </div>
                         @if (v.Groups.Count > 1)
                         {
@@ -201,7 +205,7 @@ else
                 <div class="md-selbar mat-bulk md-review__selbar" data-review-selbar role="toolbar" aria-label="@L["Import.Selection"]" hidden>
                     <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon" data-sel-clear aria-label="@L["Import.ClearSelection"]" data-tip="@L["Import.ClearSelection"]">@Ui.Icon("x")</button>
                     <span class="mat-bulk__count" data-sel-count aria-live="polite"></span>
-                    <button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-menu-toggle="review-move-menu" aria-haspopup="menu" aria-expanded="false">@Ui.Icon("arrow-right")<span>@L["Import.MoveTo"]</span></button>
+                    <button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-menu-toggle="review-move-menu" aria-haspopup="menu" aria-expanded="false" aria-label="@L["Import.MoveTo"]" data-tip="@L["Import.MoveTo"]">@Ui.Icon("arrow-right")<span>@L["Import.MoveTo"]</span></button>
                     <div class="mat-menu md-review__menu" id="review-move-menu" role="menu" aria-label="@L["Import.MoveTo"]" hidden>
                         @foreach (var g in v.Groups)
                         {
@@ -215,9 +219,10 @@ else
                         {
                             <button type="button" class="mat-btn mat-btn--ghost mat-btn--sm" data-sel-fate="skip" aria-label="@L["Import.FateSkip"]" data-tip="@L["Import.FateSkip"]">@Ui.Icon("clock")<span>@L["Import.FateSkip"]</span></button>
                         }
-                        <button type="button" class="mat-btn mat-btn--ghost mat-btn--sm" data-sel-fate="reject" aria-label="@L["Import.FateReject"]" data-tip="@L["Import.FateReject"]">@Ui.Icon("x")<span>@L["Import.FateReject"]</span></button>
+                        <button type="button" class="mat-btn mat-btn--ghost mat-btn--sm" data-sel-fate="reject" aria-label="@L["Import.FateReject"]" data-tip="@L["Import.FateReject"]">@Ui.Icon("x-circle")<span>@L["Import.FateReject"]</span></button>
                         <button type="button" class="mat-btn mat-btn--ghost mat-btn--sm" data-sel-fate="discard" aria-label="@L["Import.FateDiscard"]" data-tip="@L["Import.FateDiscard"]">@Ui.Icon("trash")<span>@L["Import.FateDiscard"]</span></button>
                         <button type="button" class="mat-btn mat-btn--ghost mat-btn--sm" data-sel-fate="import" aria-label="@L["Import.FateImport"]" data-tip="@L["Import.FateImport"]">@Ui.Icon("check")<span>@L["Import.FateImport"]</span></button>
+                        <button type="button" class="mat-btn mat-btn--ghost mat-btn--sm" data-sel-fate="" aria-label="@L["Import.FateAsAlbum"]" data-tip="@L["Import.FateAsAlbum"]">@Ui.Icon("restore")<span>@L["Import.FateAsAlbum"]</span></button>
                     </span>
                 </div>
             }
@@ -236,7 +241,7 @@ else
                     }
                     <div class="mat-actions md-cleanup__actions">
                         <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Save" name="CleanupAll" value="discard">@Ui.Icon("trash")<span>@L["Import.Cleanup.DiscardAll"]</span></button>
-                        <button type="submit" class="mat-btn mat-btn--secondary" asp-page-handler="Save" name="CleanupAll" value="reject">@Ui.Icon("x")<span>@L["Import.Cleanup.RejectAll"]</span></button>
+                        <button type="submit" class="mat-btn mat-btn--secondary" asp-page-handler="Save" name="CleanupAll" value="reject">@Ui.Icon("x-circle")<span>@L["Import.Cleanup.RejectAll"]</span></button>
                         <button type="submit" class="mat-btn mat-btn--ghost" asp-page-handler="Save" name="CleanupAll" value="keep">@Ui.Icon("check")<span>@L["Import.Cleanup.KeepAll"]</span></button>
                         @if (v.TargetStorageId is { } library)
                         {

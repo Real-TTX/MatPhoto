@@ -203,8 +203,8 @@ if (storageForm) {
 
 // ---- the review --------------------------------------------------------------------------------------------------------------------
 // The albums the analysis suggests, each a card: its name (the heading follows the field), the album it goes into, its action. A file may have an action of
-// its own (Importieren, Ablehnen, Verwerfen, Überspringen; none: as its album) – the hidden field ItemFates carries them to the server, every tile of the
-// file (in its album and under Aussortieren) shows it. Files are selected by their box (Shift: a range, Ctrl or Cmd on the picture: one more); the bar of the
+// its own (Importieren, Ablehnen, Verwerfen, Überspringen; none: as its album – "Wie das Album") – the hidden field ItemFates carries them to the server,
+// every tile of the file (in its album and under Aussortieren) shows it, and its name says it. Files are selected by their box (Shift: a range, Ctrl or Cmd on the picture: one more); the bar of the
 // selection gives them an action or moves them (the form is posted: the server saves it, then moves). Nothing is saved before the form is sent: leaving the
 // page with changes asks first.
 
@@ -222,15 +222,23 @@ function setFate(id, fate) {
   if ((fates[id] || '') === fate) return;
   if (fate) fates[id] = fate; else fates[id] = '';
   if (fateField) fateField.value = JSON.stringify(fates);
-  for (const tile of tilesOf(id)) tile.dataset.fate = fate;
+  for (const tile of tilesOf(id)) {
+    tile.dataset.fate = fate;
+    const open = tile.querySelector('.md-strip__open');
+    if (open) open.setAttribute('aria-label', ['reject', 'discard', 'skip'].includes(fate) ? `${tile.dataset.name} · ${t('Import.Marked.' + fate)}` : tile.dataset.name);
+  }
   dirty = true;
 }
+
+/** "Wie das Album": the file follows its album again; one a rule had given an action leaves Aussortieren (keep), one a rule only suggests stays there. */
+const asAlbum = tile => ['reject', 'discard'].includes(tile.dataset.ruleAction) ? 'keep' : '';
 
 /** The action given to a file: Importieren takes a file a rule names out of Aussortieren (keep); in the viewer the same action again is "as the album". */
 function nextFate(tile, fate, toggle) {
   const current = tile.dataset.fate || '';
+  if (fate === '') return asAlbum(tile);
   if (fate === 'import' && tile.dataset.rule) return 'keep';
-  return toggle && current === fate ? '' : fate;
+  return toggle && current === fate ? asAlbum(tile) : fate;
 }
 
 /** The album a tile of an album is in: its card, its heading and its action. */
@@ -286,6 +294,7 @@ if (review) {
   const selected = new Set();
   let anchor = null;
   const visible = () => [...review.querySelectorAll('[data-kind="group"]')].filter(tile => !tile.hidden);
+  const coarse = matchMedia('(pointer: coarse)');
 
   const mark = (tile, on) => {
     const id = tile.dataset.importItem;
@@ -325,7 +334,8 @@ if (review) {
     }
     const open = e.target.closest('.md-strip__open');
     const tile = open?.closest('[data-kind="group"]');
-    if (tile && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+    // a finger: once photos are selected, a tap on a picture selects it or takes it out (as the photo apps do) instead of showing it large
+    if (tile && (e.shiftKey || e.ctrlKey || e.metaKey || (selected.size > 0 && coarse.matches))) {
       e.preventDefault();
       e.stopImmediatePropagation();
       if (e.shiftKey && anchor) range(anchor, tile); else mark(tile, !selected.has(tile.dataset.importItem));
@@ -336,7 +346,7 @@ if (review) {
   bar?.addEventListener('click', e => {
     if (e.target.closest('[data-sel-clear]')) { clear(); return; }
     const action = e.target.closest('[data-sel-fate]')?.dataset.selFate;
-    if (!action) return;
+    if (action === undefined) return;
     for (const id of selected) {
       const tile = review.querySelector(`[data-kind="group"][data-import-item="${id}"]`);
       if (tile) setFate(id, nextFate(tile, action, false));
@@ -386,7 +396,7 @@ class ImportViewer {
     this.index = -1;
     this.cache = new Map();
     const button = (name, label, ico) => el('button', { type: 'button', class: 'md-viewer__btn', 'aria-label': label, title: label, dataset: { v: name } }, icon(ico));
-    const fateButton = (fate, label, ico, key) => el('button', { type: 'button', class: 'md-viewer__fate', 'aria-pressed': 'false', title: `${label} (${key})`, dataset: { fate } }, icon(ico), el('span', { text: label }));
+    const fateButton = (fate, label, ico, key) => el('button', { type: 'button', class: 'md-viewer__fate', 'aria-pressed': 'false', title: key ? `${label} (${key})` : label, dataset: { fate } }, icon(ico), el('span', { text: label }));
     this.name = el('strong');
     this.sub = el('small');
     this.stage = el('div', { class: 'md-viewer__stage' });
@@ -403,8 +413,9 @@ class ImportViewer {
       el('div', { class: 'md-viewer__body' }, this.stage, this.prev, this.next),
       this.tools = el('div', { class: 'md-viewer__tools', role: 'group', 'aria-label': t('Import.FateLabel') },
         this.fateBar = el('div', { class: 'md-viewer__fates' },
-          fateButton('import', t('Import.FateImport'), 'check', 'U'), fateButton('reject', t('Import.FateReject'), 'x', 'X'),
-          fateButton('discard', t('Import.FateDiscard'), 'trash', t('Import.KeyDelete')), canSkip ? fateButton('skip', t('Import.FateSkip'), 'clock', 'S') : null),
+          fateButton('import', t('Import.FateImport'), 'check', 'U'), fateButton('reject', t('Import.FateReject'), 'x-circle', 'X'),
+          fateButton('discard', t('Import.FateDiscard'), 'trash', t('Import.KeyDelete')), canSkip ? fateButton('skip', t('Import.FateSkip'), 'clock', 'S') : null,
+          fateButton('', t('Import.FateAsAlbum'), 'restore')),
         this.move, this.menu));
     document.body.append(this.node);
     this.node.addEventListener('click', e => {
@@ -486,14 +497,14 @@ class ImportViewer {
     this.showFate();
   }
 
-  /** The action of the file shown: its own pressed; without one, the action of its album marked. The other albums to move it to. */
+  /** The action of the file shown: its own pressed (none: Wie das Album); without one, the action of its album marked. The other albums to move it to. */
   showFate() {
     const tile = this.tile;
     this.tools.hidden = !this.decidable;
     if (!this.decidable) return;
     const group = groupOf(tile);
     const own = tile.dataset.fate === 'keep' ? '' : tile.dataset.fate || '';
-    const inherited = own ? '' : group?.dataset.action || 'import';
+    const inherited = own ? null : group?.dataset.action || 'import';
     for (const b of this.fateBar.querySelectorAll('[data-fate]')) {
       b.setAttribute('aria-pressed', String(b.dataset.fate === own));
       b.classList.toggle('is-inherited', b.dataset.fate === inherited);

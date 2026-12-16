@@ -1,6 +1,6 @@
 // End-to-end walk through MatPhoto with Playwright's headless shell (playwright-core): register, storage, scan, grid, viewer, favourite, list, albums, explore, search,
 // duplicates, the import of a folder waiting in the import folder (its review: an album skipped, a photo moved, a new album of a selection, a merge, the viewer,
-// the warning before leaving; the run and what still waits), a phone in dark mode. Run against a fresh local stack with fresh sample photos:
+// the warning before leaving, Enter in a field, Wie das Album, a refused move; the run and what still waits), a phone in dark mode. Run against a fresh local stack with fresh sample photos:
 //   npm i playwright-core; node tests/e2e/walk.js [folder for the screenshots]
 // MATPHOTO_URL (default http://localhost:4830), MATPHOTO_STORAGE (the sample folder as the server sees it, default /storage/sample) and MATPHOTO_SAMPLE (the same
 // folder on this disk, default ./sample-data): its Inbox is moved into the import folder (Imports/Kamera) before the first scan – it waits there for the import.
@@ -173,6 +173,16 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   await shot('web-review-viewer');
   await page.keyboard.press('Escape');
 
+  // Ablehnen of a selection – the tile and its name say so –, then "Wie das Album": the photo follows its album again
+  const third = page.locator(`#group-${munich.id} [data-kind="group"]`).nth(2);
+  await third.locator('[data-select]').check();
+  await page.locator('[data-review-selbar] [data-sel-fate="reject"]').click();
+  check(await third.getAttribute('data-fate') === 'reject' && (await third.locator('.md-strip__open').getAttribute('aria-label')).endsWith('· Abgelehnt'),
+    'Ablehnen marks the photo and its name says so');
+  await third.locator('[data-select]').check();
+  await page.locator('[data-review-selbar] [data-sel-fate=""]').click();
+  check(await third.getAttribute('data-fate') === '' && !(await third.locator('.md-strip__open').getAttribute('aria-label')).includes('·'), 'Wie das Album lets it follow its album again');
+
   // one photo into the album of the screenshots: the selection and its bar; the form (the skip, the reject) is saved first
   const boxes = sel => page.locator(`#group-${sel} [data-select]`);
   await boxes(munich.id).nth(1).check();
@@ -246,6 +256,12 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
       await p3.locator('.md-group [data-select]').nth(1).tap();
       await p3.waitForTimeout(400);
       await p3.screenshot({ path: path.join(OUT, 'web-review-phone-selection.png') });
+      // a finger: the box is a 44 px corner, and once a photo is selected a tap on a picture selects it too (no viewer)
+      const box = await p3.locator('.md-group [data-select]').nth(2).boundingBox();
+      await p3.locator('.md-group [data-kind="group"] .md-strip__open').nth(2).tap({ position: { x: 52, y: 52 } });
+      await p3.waitForTimeout(300);
+      check(box.width >= 44 && box.height >= 44, 'the box to select is 44 px on a touch screen');
+      check(await p3.locator('[data-sel-count]').textContent() === '2 ausgewählt' && !(await p3.locator('.md-viewer:not([hidden])').count()), 'a tap selects while photos are selected');
     }
     await small.close();
   }
