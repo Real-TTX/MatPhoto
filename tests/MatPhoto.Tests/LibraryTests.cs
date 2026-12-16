@@ -217,6 +217,84 @@ public sealed class LibraryTests
         Assert.Null(GeoPlaces.Nearest(0, 0));
     }
 
+    [Fact]
+    public void A_place_keeps_the_names_of_GeoNames_and_knows_its_German_ones()
+    {
+        // what is stored: the names of GeoNames; beside them the German ones
+        var munich = GeoPlaces.Nearest(48.1374, 11.5755);
+        Assert.NotNull(munich);
+        Assert.Equal(("Munich", "Bavaria", "DE", "Germany"), (munich.City, munich.Region, munich.CountryCode, munich.Country));
+        Assert.Equal(("München", "Bayern", "Deutschland"), (munich.GermanCity, munich.GermanRegion, munich.GermanCountry));
+
+        // a town GeoNames knows no German name of keeps its own (Bussolengo near Verona), in a region and country that have one
+        var bussolengo = GeoPlaces.Nearest(45.4690, 10.8537);
+        Assert.NotNull(bussolengo);
+        Assert.Equal(("Bussolengo", null, "Venetien", "Italien"), (bussolengo.City, bussolengo.GermanCity, bussolengo.GermanRegion, bussolengo.GermanCountry));
+        Assert.Null(GeoPlaces.Nearest(52.5244, 13.4105)!.GermanCity); // Berlin is Berlin
+    }
+
+    [Fact]
+    public void The_name_of_a_place_follows_the_language_of_the_interface()
+    {
+        // German: the German names of GeoNames, looked up by the stored code and name
+        Localization.Languages.In("de", () =>
+        {
+            Assert.Equal("München", GeoPlaces.CityName("DE", "Munich"));
+            Assert.Equal("Mailand", GeoPlaces.CityName("IT", "Milan"));
+            Assert.Equal("Bussolengo", GeoPlaces.CityName("IT", "Bussolengo"));
+            Assert.Equal("Rome", GeoPlaces.CityName("US", "Rome")); // Rome, Georgia is no "Rom"
+            Assert.Equal("Springfield", GeoPlaces.CityName("US", "Springfield")); // a stored name of two towns with two German names: as stored
+            Assert.Equal("Atlantis", GeoPlaces.CityName("DE", "Atlantis")); // what GeoNames does not know (an older dump): as stored
+            Assert.Null(GeoPlaces.CityName("DE", null));
+            Assert.Equal("Munich", GeoPlaces.CityName(null, "Munich"));
+            Assert.Equal("Bayern", GeoPlaces.RegionName("DE", "Bavaria"));
+            Assert.Equal("Deutschland", GeoPlaces.CountryName("DE", "Germany"));
+            Assert.Equal("Vereinigte Staaten", GeoPlaces.CountryName("us"));
+            Assert.Equal("Andorra", GeoPlaces.CountryName("AD")); // the same in German
+            Assert.Equal("Absurdistan", GeoPlaces.CountryName("XX", "Absurdistan"));
+            Assert.Equal("XX", GeoPlaces.CountryName("XX"));
+            Assert.Equal(("München", "Deutschland"), GeoPlaces.Shown("Munich", "Germany"));
+            Assert.Equal(((string?)null, "Italien"), GeoPlaces.Shown(null, "Italy"));
+            Assert.Equal(("Munich", (string?)null), GeoPlaces.Shown("Munich", null)); // no country, no code to look the town up by
+            Assert.Equal("München", LibraryService.TitleOf(MediaScope.Parse("place:DE/Munich")));
+            Assert.Equal("Deutschland", LibraryService.TitleOf(MediaScope.Parse("place:DE")));
+            return true;
+        });
+
+        // English (and any other language): the names as stored – no more "Germany" of the culture data of the system
+        Localization.Languages.In("en", () =>
+        {
+            Assert.Equal("Munich", GeoPlaces.CityName("DE", "Munich"));
+            Assert.Equal("Bavaria", GeoPlaces.RegionName("DE", "Bavaria"));
+            Assert.Equal("Germany", GeoPlaces.CountryName("DE", "Deutschland"));
+            Assert.Equal(("Munich", "Germany"), GeoPlaces.Shown("Munich", "Germany"));
+            Assert.Equal("Munich", LibraryService.TitleOf(MediaScope.Parse("place:DE/Munich")));
+            Assert.Equal("Germany", LibraryService.TitleOf(MediaScope.Parse("place:DE")));
+            return true;
+        });
+        Assert.Equal("DE", GeoPlaces.CodeOf(" germany "));
+        Assert.Null(GeoPlaces.CodeOf("Deutschland"));
+    }
+
+    [Fact]
+    public void A_German_name_finds_the_stored_place()
+    {
+        var munich = GeoPlaces.Matching("münchen");
+        Assert.Contains("DE/Munich", munich.Cities);
+        Assert.Equal(munich.Cities, GeoPlaces.Matching(" MÜNCHEN ").Cities); // any case
+        Assert.Contains("DE/Munich", GeoPlaces.Matching("münch").Cities); // a part
+        Assert.Contains("IT/Milan", GeoPlaces.Matching("Mailand").Cities);
+        Assert.Contains("DE/Bavaria", GeoPlaces.Matching("bayern").Regions);
+        Assert.Contains("DE", GeoPlaces.Matching("Deutschland").Countries);
+        Assert.Contains("AT", GeoPlaces.Matching("österreich").Countries);
+
+        // only German names other than the stored one, words of two letters or more
+        Assert.DoesNotContain("DE/Berlin", GeoPlaces.Matching("Berlin").Cities);
+        Assert.Same(PlaceMatches.None, GeoPlaces.Matching("m"));
+        Assert.Same(PlaceMatches.None, GeoPlaces.Matching("Bussolengo"));
+        Assert.Same(PlaceMatches.None, GeoPlaces.Matching(null));
+    }
+
     [Theory]
     [InlineData("album:12", "album", 12L, null)]
     [InlineData("list:4", "list", 4L, null)]
@@ -345,6 +423,39 @@ public sealed class LibraryTests
     }
 
     [Fact]
+    public void The_import_names_its_albums_by_the_town_in_the_language_it_works_in()
+    {
+        var options = new LibraryOptions(null, ".cache", 480, 2048, 82, "yyyy.MM.dd", 8, 50, 6, 0);
+        var items = new List<ImportItem>();
+        void Add(DateTime taken, (double, double) where, string? city, string country)
+            => items.Add(new ImportItem
+            {
+                Id = items.Count + 1, State = ImportItemState.Ready, TakenDate = taken, DateSource = DateSource.Exif, Latitude = where.Item1, Longitude = where.Item2,
+                City = city, Country = country,
+            });
+        for (var i = 0; i < 3; i++)
+        {
+            Add(new DateTime(2026, 5, 3, 10, 0, 0).AddMinutes(i * 20), (48.1374, 11.5755), "Munich", "Germany");
+        }
+
+        Add(new DateTime(2026, 5, 20, 10, 0, 0), (45.4690, 10.8537), "Bussolengo", "Italy");
+        Add(new DateTime(2026, 6, 9, 10, 0, 0), (43.0, 12.0), null, "Italy"); // no town near: the country names it
+
+        // German: "2026.05.03 München"; what is stored stays the name of GeoNames – the place of the group as its files'
+        var german = Localization.Languages.In("de", () => ImportService.Suggest(items, options, new DateOnly(2026, 12, 16)));
+        Assert.Equal(["2026.05.03 München", "2026.05.20 Bussolengo", "2026.06.09 Italien"], german.Select(g => g.Group.Name));
+        Assert.Equal(["Munich", "Bussolengo", "Italy"], german.Select(g => g.Group.Place));
+        Assert.All(items, i => Assert.True(i.City is null or "Munich" or "Bussolengo"));
+        Assert.Equal("München", Localization.Languages.In("de", () => ImportService.PlaceName("Munich", items.Select(i => (i.City, i.Country)))));
+        Assert.Equal("Italien", Localization.Languages.In("de", () => ImportService.PlaceName("Italy", items.Select(i => (i.City, i.Country)))));
+
+        // English: as stored
+        var english = Localization.Languages.In("en", () => ImportService.Suggest(items, options, new DateOnly(2026, 12, 16)));
+        Assert.Equal(["2026.05.03 Munich", "2026.05.20 Bussolengo", "2026.06.09 Italy"], english.Select(g => g.Group.Name));
+        Assert.Null(ImportService.PlaceName(null, []));
+    }
+
+    [Fact]
     public void The_name_of_a_source_folder_names_its_album()
     {
         var options = new LibraryOptions(null, ".cache", 480, 2048, 82, "yyyy.MM.dd", 8, 50, 6, 0);
@@ -400,11 +511,25 @@ public sealed class LibraryTests
     public void The_places_of_a_group_read_as_towns_and_their_country()
     {
         (string?, string?) P(string? city, string? country) => (city, country);
-        Assert.Null(AlbumText.Places([P(null, null), P(null, null)]));
-        Assert.Equal("Berlin, Potsdam · Germany", AlbumText.Places([P("Potsdam", "Germany"), P("Berlin", "Germany"), P("Berlin", "Germany"), P(null, null)]));
-        Assert.Equal("Munich, Salzburg", AlbumText.Places([P("Munich", "Germany"), P("Munich", "Germany"), P("Salzburg", "Austria")]));
-        Assert.Equal("A, B, C +1 · Italy", AlbumText.Places([P("A", "Italy"), P("B", "Italy"), P("C", "Italy"), P("D", "Italy")]));
-        Assert.Equal("Germany", AlbumText.Places([P(null, "Germany")]));
+        Localization.Languages.In("en", () =>
+        {
+            Assert.Null(AlbumText.Places([P(null, null), P(null, null)]));
+            Assert.Equal("Berlin, Potsdam · Germany", AlbumText.Places([P("Potsdam", "Germany"), P("Berlin", "Germany"), P("Berlin", "Germany"), P(null, null)]));
+            Assert.Equal("Munich, Salzburg", AlbumText.Places([P("Munich", "Germany"), P("Munich", "Germany"), P("Salzburg", "Austria")]));
+            Assert.Equal("A, B, C +1 · Italy", AlbumText.Places([P("A", "Italy"), P("B", "Italy"), P("C", "Italy"), P("D", "Italy")]));
+            Assert.Equal("Germany", AlbumText.Places([P(null, "Germany")]));
+            return true;
+        });
+
+        // in German the names GeoNames has in German (stored are the others)
+        Localization.Languages.In("de", () =>
+        {
+            Assert.Equal("Berlin, Potsdam · Deutschland", AlbumText.Places([P("Potsdam", "Germany"), P("Berlin", "Germany"), P("Berlin", "Germany")]));
+            Assert.Equal("München, Salzburg", AlbumText.Places([P("Munich", "Germany"), P("Munich", "Germany"), P("Salzburg", "Austria")]));
+            Assert.Equal("Mailand, Bussolengo · Italien", AlbumText.Places([P("Milan", "Italy"), P("Milan", "Italy"), P("Bussolengo", "Italy")]));
+            Assert.Equal("Deutschland", AlbumText.Places([P(null, "Germany")]));
+            return true;
+        });
     }
 
     [Theory]

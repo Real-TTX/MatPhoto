@@ -36,7 +36,9 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
 - **Build:** `dotnet build MatPhoto.slnx` (SDK 10, `global.json`). Expected: 0 warnings, 0 errors.
 - **Tests:** `dotnet test`. Database tests run when `MATPHOTO_TEST_DB` is set (an administrator connection string, e.g.
   `Host=localhost;Port=4832;Username=matphoto;Password=matphoto;Database=postgres` while the local stack runs); each test creates, migrates and drops a database of its own.
-  `LibraryDbTests`: scan, visibility, moves, album rename and trash, albums inside albums (a move into another album with its photos and albums, name and place
+  `LibraryDbTests`: the places in the language of the person (Explore's cards and their scopes, the viewer's line and its link, German and English; the search
+  by "München", "münch", "Bayern", "Deutschland", "Venetien" in either language; a country spelt otherwise by another dump still one card; nothing stored
+  changed), scan, visibility, moves, album rename and trash, albums inside albums (a move into another album with its photos and albums, name and place
   in one save, the refusals and their fields – a folder of that name in another folder named with the folder and the name, the apps' text unchanged –, the top of a storage stays, the apps' rename is the same move, an emptied year folder goes and a folder with
   anything in it stays and so does one where another storage begins, the list at the top and a search of all, the page of an album with its crumbs and the
   albums inside, the folder suggestions, the year filter – a photo of that year, a print of 1962 in an album of 2023 offers 1962 and none of the years between –
@@ -75,7 +77,9 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   duplicates, lists, shared links (what a link shows, expiry, withdrawal), an import with the sidecars – own, Lightroom's in another case – and the times of
   the files (copied; moved: the sidecars leave the source; an upload with a sidecar of its folder and the time of the device), people (grouping – a person of two people and a person twice grouped anew once, the larger part keeping its number, a named one as it is –, naming, joining, "not this person", forgetting; names through the
   sidecars both ways: regions ThixPhoto wrote read by the scan, a face the grouping puts to a named person named in its sidecar, a name given in MatPhoto in
-  every sidecar of the person with the regions of others kept, a star of the web keeping them, a name another app took away leaving the face without it). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: the edit page moves an album only when "Liegt in" was changed, a save keeps the name of the folder while its date and title stay, a path of the apps of any length a dated title makes and no part too long for a file system (more than 255 characters, or more than 120 and 255 bytes in UTF-8: 400, not the storage's 500), the line of an album in the suggestions of the search ("in Urlaube"), the card of an album says the number before the dates, a scan keeps the places changes touched while it runs however long it reads (`LibraryChanges`; a folder whose album record a change made covers only that record), names, dates, places, scopes, the import suggestion, dHash,
+  every sidecar of the person with the regions of others kept, a star of the web keeping them, a name another app took away leaving the face without it). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: the places with their German names (`GeoPlaces`: München/Munich, Bayern, Deutschland, a town without one – Bussolengo –, a stored name
+  two towns share with two German names as stored, English unchanged, a name GeoNames does not know as stored, the German names to search) and the import
+  naming its albums in German ("2026.05.03 München", the country when no town is near; the place stored as GeoNames names it), the edit page moves an album only when "Liegt in" was changed, a save keeps the name of the folder while its date and title stay, a path of the apps of any length a dated title makes and no part too long for a file system (more than 255 characters, or more than 120 and 255 bytes in UTF-8: 400, not the storage's 500), the line of an album in the suggestions of the search ("in Urlaube"), the card of an album says the number before the dates, a scan keeps the places changes touched while it runs however long it reads (`LibraryChanges`; a folder whose album record a change made covers only that record), names, dates, places, scopes, the import suggestion, dHash,
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German,
   and that every text with a number (`Text.N`, `L.N`, `tn`) has its singular `.One` ("1 Datei"; the number written as the language writes it).
   `StorageRemoteTests` run against real SFTP/SMB/FTP/WebDAV servers when `MATPHOTO_TEST_STORAGES` is set (see the class).
@@ -102,7 +106,8 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   storage with real files: sources and targets – 403 without a library to import into –, the folders, the refusals of the start on their fields, the analysis
   to the review with its groups, duplicates and album choices, the thumbnail, the refusals of the decision on `target.library`, `target.folder`, `group:<id>`
   and `groups`, saved, then started into an album there and a new one, the run to done with the files moved, 409 for a decision or a cancel while it runs, a
-  cancelled import, the history newest first with the folder and the library of each import, another account's 404) and Explore (the cards with their covers – the 48 towns and 24 cameras with the most photos, every one with `?all=true` –, the people while the recognition is on, the
+  cancelled import, the history newest first with the folder and the library of each import, another account's 404) and Explore (the cards with their covers – the 48 towns and 24 cameras with the most photos, every one with `?all=true` –, the words of a place in German
+  – "München", "Deutschland" – with the scope as stored, `place:DE/Munich`, which finds its photos –, the people while the recognition is on, the
   photos of a year, a camera, a type, the favourites and a person newest first, 400 on `scope` for albums, lists, searches and what cannot be read), the rejected
   photos (`marks.rejectedAt` set by the server through `PUT …/marks` – one the body sends, also of another type, ignored, no 400 –, in the sidecar, the version
   and the change feed, gone with the flag; `rejectedTrashDays` of a library; Explore and its photos without them, `media` with them, `explore/media?scope=rejected`
@@ -116,8 +121,8 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   `sort` → review → moved into its album within the storage, the device folder kept and its month folders gone, `imported` with its photo after a scan, the
   400/409s; the automatic sorting – not before 30 minutes, once, decided as suggested, `automatic` in the history); sorting in the review (15.12.2026): a file
   skipped or its album switched off or unreadable stays in the device folder, `waiting` (backup/waiting, import/waiting), with `SkippedDate` – the automatic
-  sorting leaves it, a person's sort takes it –, an unreadable file of an automatic import once; `move`/`merge` (dates, place and reason anew, names kept, a
-  new album after the album of the first file, empty albums gone, positions, own fates kept, the refusals on `items`/`group`/`into`, 404, 409), the preview,
+  sorting leaves it, a person's sort takes it –, an unreadable file of an automatic import once; `move`/`merge` (dates, place and reason anew – the place and a file's `city` in German, "München", stored "Munich" –, names kept, a
+  new album after the album of the first file – named in German without a name: "2026.12.01 München" –, empty albums gone, positions, own fates kept, the refusals on `items`/`group`/`into`, 404, 409), the preview,
   `reopened` (backup/sort, POST import) and `review`/`held` (`LibraryDbTests`: an upload left unfinished is listed with its state and analysed by itself half
   an hour after its last file, not before); the fixes – a cancel during the analysis wins, *Alle verwerfen* leaves a file kept or skipped in the same
   request, a run failing halfway settles what it moved, an album of another library on the backup item and in `FileAsync`, a refused decision saves nothing,
@@ -210,7 +215,12 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
 - **Models of the face recognition:** `node scripts/models.js` downloads YuNet and SFace into `src/MatPhoto/models` (git-ignored; copied beside the app, the
   tests use them). The Dockerfile downloads them itself (`ADD --checksum`, readable for the app user). `FaceTests.Probe` with `MATPHOTO_FACE_PROBE=<folder of JPEGs>`
   draws the faces it finds into `out/` and prints how alike they are.
-- **Places:** `node scripts/geonames.js <folder with the GeoNames dumps>` writes `Resources/Geo` (towns of 15,000+, without the parts of a town).
+- **Places:** the dumps of GeoNames (`cities15000.txt`, `admin1CodesASCII.txt`, `countryInfo.txt`, `alternateNamesV2.txt`) in one folder outside the repository;
+  `node scripts/geonames-de.js <folder> <German names>` picks the German names out of `alternateNamesV2.txt` (800 MB, read line by line: language `de`, no
+  colloquial, historic or ended name, the preferred one, a preferred short one first – "Deutschland" –, a short one not preferred last – "USA"), then
+  `node scripts/geonames.js <folder> <German names>` writes `Resources/Geo` (towns of 15,000+, without the parts of a town and the records GeoNames marks as
+  duplicates; the German names of town, region and country beside those of GeoNames, empty where they are the same or only add a word in brackets –
+  "Naples (Florida)"). Without the second argument the German columns stay empty.
 - **Logo:** the ONE mark of the photo family (ThixPhoto, MatPhoto, the MatPhoto iOS app): the iris of a lens on a tile from evening orange to orchid – `scripts/logo.js` is a port of ThixPhoto's `tools/logo.js` (change both together). `node scripts/logo.js` writes the SVGs (mark, favicon, maskable, mono, logo, logo-dark), `cd scripts && npm install` once, then `node scripts/icons.js` the PNGs with resvg (never a browser: a headless Edge with a fresh profile locks the Windows account). The app's line glyph `mat-i-matphoto` in `wwwroot/img/app-icons.svg` is the aperture too; a new icon raises `VERSION` of `sw.js` (the shell cache holds them).
 - Write files with the editor tools, not with shell heredocs that contain apostrophes or backslashes.
 
@@ -271,7 +281,8 @@ src/MatPhoto
                              the renditions, the edited renders and the strips in two lanes), VideoCache (the renditions, renders and strips beside the thumbnails),
                              VideoEdit (what is set on a video, its reading rules and key; `VideoChanges.Merge`), VideoPosters (the tiles of edited videos), VideoService (business layer of the play: what a request
                              gets, the numbers, retry, eviction, the housekeeping), VideoEndpoints (/media/{id}/play, /s/{token}/media/{id}/play), MetadataReader (MetadataExtractor,
-                             dates from names), GeoPlaces (offline towns), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),
+                             dates from names), GeoPlaces (offline towns; the name shown in the UI language – `CityName`/`RegionName`/`CountryName`, `Shown` –, the stored
+                             places of a German name for the search – `Matching`), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),
                              ImportWorker (hosted: analysis and run; every minute the automatic sorting of the devices, hourly the timer of the rejected photos), MediaFormats, AlbumNames, MediaScope, LibraryEndpoints (/media/{id}/thumb|preview|original,
                              /import/{token}/thumb|preview|original/{item}: the review page shows the files large, /live/*, /s/{token}/live/timeline|items|media/{id},
                              /s/{token}/media/{id}/thumb|preview|original, /s/{token}/zip: the page of a link, without an account; a developed picture that cannot be
@@ -310,7 +321,7 @@ src/MatPhoto
                              of the installation, its own name while they stay, as `AlbumNames.NameFor` – and the storage and the folder typed; the form says whether the folder sent is
                              one of the suggestions, `ParentFolderOffered`); sw.js (shell cache, thumbnails cache-first – never a `no-store` answer –, grids network-first)
   wwwroot/css/app.css        accent + the styles of the app (prefix md-)
-  Resources/Geo/             cities.tsv.gz + countries.tsv (GeoNames, CC BY 4.0: towns of 15,000 people or more)
+  Resources/Geo/             cities.tsv.gz + countries.tsv (GeoNames, CC BY 4.0: towns of 15,000 people or more; their German names, regions and countries)
 tools/SampleData             the sample photos of the local stack
 tests/MatPhoto.Tests         unit + database tests
 ```
@@ -393,7 +404,7 @@ switched-off group – and writes the flag reject with the moment of the run int
 (`MarkService.RejectFileAsync`; the scan reads it). `RejectedCount`/`DiscardedCount` of the session. The automatic sorting decides with the fates the rules
 gave. The worker works in the language of the person an import is for (`ImportService.LanguageAsync`: the account's, else `ImportSession.Language` – the
 web's when it was started –, else that of the person's last import – the automatic sorting –, else English): the names it suggests ("Ohne Datum",
-"Bildschirmfotos"; the places stay those of GeoNames), the errors of the files and why it failed; a new album of a move is named so too.
+"Bildschirmfotos", the town: "2026.05.03 München" – `ImportGroup.Place` keeps the name of GeoNames), the errors of the files and why it failed; a new album of a move is named so too.
 The review page (`Pages/Import/Review`, 15.12.2026): the summary "{n} Dateien · {m} Alben" under the title; *Ziel* (Bibliothek – named, not
 chosen, when there is one –, Neue Alben in); a card per album – its name as the heading (the album chosen instead, when there is one), dates · place · count
 (each part on one line, never "2" and "Dateien" apart), the strip of every file (a box selects, Shift a range, Ctrl/Cmd on the picture one more; on a touch
@@ -603,6 +614,18 @@ An import the person is not done with (`ImportFolders.Open`: collecting, analysi
 (`OpenReviewAsync`: `BackupService.SortAsync`, `ImportService.StartFromStorageAsync` → `ImportStart.Reopened`), and `WaitingAsync` lists its folder with
 `Review`/`Held` (count 0 when it holds all). Removing a device (Settings → Geräte) disconnects it and sorts, keeps (the folder
 stays the person's, without a device) or trashes its folder.
+
+**Places** (`GeoPlaces`, `Resources/Geo`): what is stored are the names of GeoNames (English or the town's own) – `Media.City/Region/Country/CountryCode`,
+`ImportItem.City/Country`, `ImportGroup.Place`, the keys `place:DE/Munich` of Explore and the apps; never a translated name. The name SHOWN follows the UI
+language when it is shown: the German one of GeoNames for German, the stored one else (`CityName`/`RegionName` by the stored country code and name – a stored
+name two towns of one country share with two German names shows as stored –, `CountryName` by the code: the data, never the culture of the system, whose
+`RegionInfo` says "Germany" in a German UI; `Shown` for a town and country without a code, the files of an import: the country by its name). Shown so: the
+viewer's info ("München, Bayern, Deutschland"), Explore's cards and the title of a place, the suggestions of the search, the review (a tile, the line of an
+album, the done cards: `AlbumText.Places`) and the API (the titles and subtitles of Explore, an import file's `city`, an album's `place`: German, the API's
+language). The import names its albums in the language it works in (`ImportService.Describe`/`PlaceName`: "2026.05.03 München" for a person with German).
+The search finds a place by its German name too (`GeoPlaces.Matching`: the stored keys `CC/City`, `CC/Region` and the codes whose German name holds a word
+of two letters or more). Explore counts a place by its key (code and town; a country by its code), so a name another dump spells otherwise makes no second
+card. A newer dump may rename or drop a town: what is stored keeps its old name, shown as stored.
 
 **Videos in the browser**: the way of a video is decided by its codecs, never by its name (`VideoPlayback.Decide`, in the indexer – the facts of
 `VideoTools.InfoAsync` – and in the worker for a record of before, `PlayMode.Unknown`): **Direct** (H.264 8 bit 4:2:0 progressive in MP4/MOV/3GP with AAC, MP3 or

@@ -20,7 +20,8 @@
     // "copy": the same file again under Aussortieren (the viewer shows it among the files of the albums); "duplicate": a file already in the library.
     void Tile(ImportItemView i, string kind, bool later)
     {
-        var sub = string.Join(" · ", new[] { i.TakenDate?.ToString("g", culture), i.CameraModel, i.City ?? i.Country }.Where(s => !string.IsNullOrEmpty(s)));
+        var (city, country) = GeoPlaces.Shown(i.City, i.Country); // the place in the UI language ("München")
+        var sub = string.Join(" · ", new[] { i.TakenDate?.ToString("g", culture), i.CameraModel, city ?? country }.Where(s => !string.IsNullOrEmpty(s)));
         var fate = kind == "duplicate" ? null : Model.ShownFate(i);
         var ruled = kind != "duplicate" && i.Rule is not null && !i.RuleDismissed;
         // the name says the file's own action too (the marks of the tile are only seen)

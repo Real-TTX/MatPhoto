@@ -95,6 +95,6 @@ connected by **Mattiverse** or by their variables), the launcher *Photos* with q
 
 ## Credits
 
-Places: [GeoNames](https://www.geonames.org) (CC BY 4.0), towns of 15,000 people or more, read offline. Faces: [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) (MIT) and
+Places: [GeoNames](https://www.geonames.org) (CC BY 4.0), towns of 15,000 people or more and the German names of towns, regions and countries, read offline. Faces: [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) (MIT) and
 [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) (Apache 2.0) of the OpenCV model zoo, run with ONNX Runtime. ImageMagick (Magick.NET), MetadataExtractor, ffmpeg,
 SMBLibrary, SSH.NET, FluentFTP, MatUi.

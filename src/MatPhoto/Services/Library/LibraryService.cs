@@ -422,13 +422,14 @@ public static class LibraryService
         var placeLimit = all ? ExploreAllLimit : 48;
         var cameraLimit = all ? ExploreAllLimit : 24;
 
+        // a place by its key (a country another dump of GeoNames spells otherwise makes no second card of the same scope), named in the UI language
         var cities = await query.Where(m => m.City != null && m.CountryCode != null)
-            .GroupBy(m => new { m.CountryCode, m.City, m.Country })
-            .Select(g => new { g.Key.CountryCode, g.Key.City, g.Key.Country, Count = g.Count(), Cover = g.Max(m => m.Id) })
+            .GroupBy(m => new { m.CountryCode, m.City })
+            .Select(g => new { g.Key.CountryCode, g.Key.City, Country = g.Max(m => m.Country), Count = g.Count(), Cover = g.Max(m => m.Id) })
             .OrderByDescending(g => g.Count).ThenBy(g => g.City).Take(placeLimit).ToListAsync(ct);
         var countries = await query.Where(m => m.CountryCode != null)
-            .GroupBy(m => new { m.CountryCode, m.Country })
-            .Select(g => new { g.Key.CountryCode, g.Key.Country, Count = g.Count(), Cover = g.Max(m => m.Id) })
+            .GroupBy(m => m.CountryCode)
+            .Select(g => new { CountryCode = g.Key, Country = g.Max(m => m.Country), Count = g.Count(), Cover = g.Max(m => m.Id) })
             .OrderByDescending(g => g.Count).ThenBy(g => g.CountryCode).Take(placeLimit).ToListAsync(ct);
         var cameras = await query.Where(m => m.CameraModel != null)
             .GroupBy(m => new { m.CameraModel, m.CameraMake })
@@ -456,7 +457,8 @@ public static class LibraryService
             => new(scope, title, subtitle, count, cover, cover is { } c && hashes.TryGetValue(c, out var h) ? h : null, icon);
 
         return new ExploreModel(
-            cities.Select(c => Card($"place:{c.CountryCode}/{c.City}", c.City!, GeoPlaces.CountryName(c.CountryCode, c.Country), c.Count, c.Cover, "map-pin")).ToList(),
+            cities.Select(c => Card($"place:{c.CountryCode}/{c.City}", GeoPlaces.CityName(c.CountryCode, c.City!), GeoPlaces.CountryName(c.CountryCode, c.Country), c.Count,
+                c.Cover, "map-pin")).ToList(),
             countries.Select(c => Card($"place:{c.CountryCode}", GeoPlaces.CountryName(c.CountryCode, c.Country), null, c.Count, c.Cover, "globe")).ToList(),
             types.Select(t => Card(t.Kind, Localization.Text.T("Explore.Type." + t.Kind), null, t.Count, t.Cover, t.Icon)).ToList(),
             cameras.Select(c => Card($"camera:{c.CameraModel}", c.CameraModel!, c.CameraMake, c.Count, c.Cover, "camera")).ToList(),
@@ -468,7 +470,7 @@ public static class LibraryService
     {
         "favorites" => Localization.Text.T("Favorites.Title"),
         "rejected" => Localization.Text.T("Rejected.Title"),
-        "place" => scope.Place.City ?? GeoPlaces.CountryName(scope.Place.Country),
+        "place" => scope.Place.City is { } city ? GeoPlaces.CityName(scope.Place.Country, city) : GeoPlaces.CountryName(scope.Place.Country),
         "camera" => scope.Value ?? string.Empty,
         "year" => (scope.Id ?? 0).ToString(CultureInfo.InvariantCulture),
         "search" => Localization.Text.T("Search.ResultsFor", scope.Value ?? string.Empty),
@@ -507,7 +509,7 @@ public static class LibraryService
 
     /// <summary>
     /// The search: every word must be found (a year, "video", "screenshot", "favourite" are understood); a word is looked for in the name of the file, of the album, the
-    /// place, the camera and the people on the photo.
+    /// place – as stored and by its German name (<see cref="GeoPlaces.Matching"/>) –, the camera and the people on the photo.
     /// </summary>
     internal static IQueryable<Media> Search(AppDbContext db, IQueryable<Media> query, string text)
     {
@@ -539,8 +541,13 @@ public static class LibraryService
             }
 
             var like = "%" + word.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+
+            // a place by its German name too ("münchen" finds the photos of Munich): the stored keys of the places whose German name holds the word
+            var german = GeoPlaces.Matching(word);
+            var (towns, regions, countries) = (german.Cities.ToArray(), german.Regions.ToArray(), german.Countries.ToArray());
             query = query.Where(m => EF.Functions.ILike(m.FileName, like) || EF.Functions.ILike(m.Album!.Name, like) || EF.Functions.ILike(m.City ?? string.Empty, like)
                 || EF.Functions.ILike(m.Country ?? string.Empty, like) || EF.Functions.ILike(m.Region ?? string.Empty, like) || EF.Functions.ILike(m.CameraModel ?? string.Empty, like)
+                || towns.Contains(m.CountryCode + "/" + m.City) || regions.Contains(m.CountryCode + "/" + m.Region) || countries.Contains(m.CountryCode!)
                 || EF.Functions.ILike(m.Title ?? string.Empty, like) || EF.Functions.ILike(m.Caption ?? string.Empty, like) || m.Keywords.Any(k => EF.Functions.ILike(k, like))
                 || db.Faces.Any(f => f.MediaId == m.Id && !f.IsIgnored && f.Person!.Name != null && EF.Functions.ILike(f.Person.Name, like)));
         }

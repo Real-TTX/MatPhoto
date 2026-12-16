@@ -134,6 +134,91 @@ public sealed class LibraryDbTests : IAsyncLifetime
     }
 
     [DbFact]
+    public async Task Places_are_shown_in_the_language_of_the_person_and_found_by_their_German_names()
+    {
+        var (storage, anna, _) = await SetUpAsync();
+        await ScanAsync(storage.Id);
+        var db = _database!.Db;
+
+        // the places as the scan stores them: the names of GeoNames (the wedding in Munich, the lake near Bussolengo)
+        await db.Media.Where(m => m.FileName.StartsWith("IMG_")).ExecuteUpdateAsync(u => u.SetProperty(m => m.City, "Munich").SetProperty(m => m.Region, "Bavaria")
+            .SetProperty(m => m.Country, "Germany").SetProperty(m => m.CountryCode, "DE").SetProperty(m => m.Latitude, 48.1374).SetProperty(m => m.Longitude, 11.5755));
+        await db.Media.Where(m => m.FileName == "PXL_1.jpg").ExecuteUpdateAsync(u => u.SetProperty(m => m.City, "Bussolengo").SetProperty(m => m.Region, "Veneto")
+            .SetProperty(m => m.Country, "Italy").SetProperty(m => m.CountryCode, "IT"));
+        var wedding = await db.Media.Where(m => m.FileName == "IMG_1.jpg").Select(m => m.Id).SingleAsync();
+        db.ChangeTracker.Clear();
+
+        // the search finds them by the stored names and by the German ones, in either language of the interface
+        async Task<int> FoundAsync(string text) => (await LibraryService.BucketsAsync(db, anna.Id, MediaScope.Parse("search:" + text)))!.Sum(b => b.Count);
+        foreach (var language in new[] { "de", "en" })
+        {
+            var before = System.Globalization.CultureInfo.CurrentUICulture;
+            System.Globalization.CultureInfo.CurrentUICulture = Languages.UiCulture(language);
+            try
+            {
+                Assert.Equal(2, await FoundAsync("München"));
+                Assert.Equal(2, await FoundAsync("münch"));
+                Assert.Equal(2, await FoundAsync("Munich"));
+                Assert.Equal(2, await FoundAsync("Bayern"));
+                Assert.Equal(2, await FoundAsync("Deutschland"));
+                Assert.Equal(2, await FoundAsync("münchen 2023"));
+                Assert.Equal(0, await FoundAsync("münchen 2024"));
+                Assert.Equal(1, await FoundAsync("Venetien"));
+                Assert.Equal(1, await FoundAsync("Italien"));
+                Assert.Equal(1, await FoundAsync("Bussolengo"));
+                Assert.Equal(0, await FoundAsync("Mailand"));
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentUICulture = before;
+            }
+        }
+
+        // Explore and the viewer: German names for German, the stored ones for English; the keys stay those of what is stored
+        var (german, germanPlace) = await InAsync("de", async () => (await LibraryService.ExploreAsync(db, anna.Id), Place(await LibraryService.DetailAsync(db, anna.Id, wedding))));
+        Assert.Equal([("place:DE/Munich", "München", "Deutschland", 2), ("place:IT/Bussolengo", "Bussolengo", "Italien", 1)],
+            german.Places.Select(c => (c.Scope, c.Title, c.Subtitle, c.Count)));
+        Assert.Equal([("place:DE", "Deutschland"), ("place:IT", "Italien")], german.Countries.Select(c => (c.Scope, c.Title)));
+        Assert.Equal(("München, Bayern, Deutschland", "/Explore/View?scope=place%3ADE%2FMunich"), germanPlace);
+        var (english, englishPlace) = await InAsync("en", async () => (await LibraryService.ExploreAsync(db, anna.Id), Place(await LibraryService.DetailAsync(db, anna.Id, wedding))));
+        Assert.Equal([("place:DE/Munich", "Munich", "Germany"), ("place:IT/Bussolengo", "Bussolengo", "Italy")], english.Places.Select(c => (c.Scope, c.Title, c.Subtitle)));
+        Assert.Equal(["Germany", "Italy"], english.Countries.Select(c => c.Title));
+        Assert.Equal(("Munich, Bavaria, Germany", "/Explore/View?scope=place%3ADE%2FMunich"), englishPlace);
+        Assert.Equal(2, (await LibraryService.BucketsAsync(db, anna.Id, MediaScope.Parse("place:DE/Munich")))!.Sum(b => b.Count));
+
+        // a country another dump of GeoNames spells otherwise is still one card
+        await db.Media.Where(m => m.Id == wedding).ExecuteUpdateAsync(u => u.SetProperty(m => m.Country, "Federal Republic of Germany"));
+        var respelt = await InAsync("de", () => LibraryService.ExploreAsync(db, anna.Id));
+        Assert.Equal([("place:DE/Munich", "München", 2)], respelt.Places.Where(c => c.Scope.StartsWith("place:DE")).Select(c => (c.Scope, c.Title, c.Count)));
+        Assert.Equal([("place:DE", "Deutschland", 2)], respelt.Countries.Where(c => c.Scope == "place:DE").Select(c => (c.Scope, c.Title, c.Count)));
+
+        // nothing stored changed
+        Assert.Equal(["Bussolengo", "Munich", "Munich"], await db.Media.OrderBy(m => m.City).Select(m => m.City!).ToListAsync());
+
+        // the place line of the viewer's info and its link
+        static (string? Value, string? Href) Place(MediaDetail? detail)
+        {
+            var info = System.Text.Json.JsonSerializer.SerializeToElement(LibraryEndpoints.Describe(detail!, null, false, false));
+            var row = info.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("icon").GetString() == "map-pin");
+            return (row.GetProperty("value").GetString(), row.GetProperty("href").GetString());
+        }
+
+        static async Task<T> InAsync<T>(string language, Func<Task<T>> action)
+        {
+            var before = System.Globalization.CultureInfo.CurrentUICulture;
+            System.Globalization.CultureInfo.CurrentUICulture = Languages.UiCulture(language);
+            try
+            {
+                return await action();
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentUICulture = before;
+            }
+        }
+    }
+
+    [DbFact]
     public async Task The_administrator_who_adds_a_storage_may_import_into_it()
     {
         var db = _database!.Db;
