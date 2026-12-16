@@ -3261,13 +3261,19 @@ public sealed class LibraryDbTests : IAsyncLifetime
 
         // held by its import: nothing waits, the folder is listed with that import (Weiter prüfen); a second upload of the day goes into the same folder
         var held = Assert.Single(await ImportFolders.WaitingAsync(db, connections, anna.Id));
-        Assert.Equal((web, 0, 2, (Guid?)token), (held.Path, held.Count, held.Held, held.Review));
+        Assert.Equal((web, 0, 2, (Guid?)token, (ImportState?)ImportState.Collecting), (held.Path, held.Count, held.Held, held.Review, held.ReviewState));
         var second = await ImportService.CreateUploadAsync(db, connections, anna.Id, storage.Id);
         Assert.Equal(web, (await db.ImportSessions.SingleAsync(s => s.Token == second)).SourcePath);
         Assert.True(await ImportService.CancelAsync(db, anna.Id, second, data));
 
+        // left unfinished (the page closed while it sent, nothing else starts its analysis): not while files still come, half an hour after the last one what
+        // came is analysed – the folder waits with that import being analysed
+        Assert.Equal(0, await ImportService.StartAbandonedUploadsAsync(db, DateTime.UtcNow));
+        Assert.Equal(1, await ImportService.StartAbandonedUploadsAsync(db, DateTime.UtcNow + ImportService.UploadAbandoned + TimeSpan.FromMinutes(1)));
+        Assert.False(await ImportService.StartAnalysisAsync(db, anna.Id, token));
+        Assert.Equal((ImportState?)ImportState.Analyzing, Assert.Single(await ImportFolders.WaitingAsync(db, connections, anna.Id)).ReviewState);
+
         // the review as before (the folder of the upload names its album); the old photo switched off stays and waits
-        Assert.True(await ImportService.StartAnalysisAsync(db, anna.Id, token));
         await worker.RunAsync(session.Id, CancellationToken.None);
         db.ChangeTracker.Clear();
         var view = (await ImportService.GetAsync(db, anna.Id, token))!;

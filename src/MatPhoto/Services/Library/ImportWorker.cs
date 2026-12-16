@@ -60,6 +60,15 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                     {
                         log.LogWarning(ex, "The automatic sorting of the devices failed.");
                     }
+
+                    try
+                    {
+                        await StartAbandonedUploadsAsync(DateTime.UtcNow, stoppingToken);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        log.LogWarning(ex, "The uploads left unfinished could not be analysed.");
+                    }
                 }
 
                 long? next;
@@ -108,6 +117,27 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
 
         if (started > 0)
         {
+            Wake();
+        }
+
+        return started;
+    }
+
+    /// <summary>
+    /// Analyses the uploads into an import folder left unfinished (<see cref="ImportService.StartAbandonedUploadsAsync"/>: no file for 30 minutes); the background
+    /// calls it every minute, the tests with the time they mean. Answers how many started.
+    /// </summary>
+    public async Task<int> StartAbandonedUploadsAsync(DateTime now, CancellationToken ct)
+    {
+        int started;
+        using (var scope = scopes.CreateScope())
+        {
+            started = await ImportService.StartAbandonedUploadsAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), now, ct);
+        }
+
+        if (started > 0)
+        {
+            log.LogInformation("{Count} uploads left unfinished are analysed.", started);
             Wake();
         }
 

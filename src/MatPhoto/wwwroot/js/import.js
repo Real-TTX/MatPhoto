@@ -581,10 +581,13 @@ if (status) {
   const text = status.querySelector('[data-progress-text]');
   const bar = status.querySelector('[data-progress-bar]');
   const id = status.dataset.importStatus;
+  const shown = status.dataset.state;
   const tick = async () => {
     try {
       const s = await request('GET', `/live/import/${id}/status`);
-      if (!['collecting', 'analyzing', 'importing'].includes(s.state)) { location.reload(); return; }
+      // done or in review – or the upload this page shows went on into its analysis: the page as it stands now
+      if (!['collecting', 'analyzing', 'importing'].includes(s.state) || (shown === 'collecting') !== (s.state === 'collecting')) { location.reload(); return; }
+      if (!text || !bar) { setTimeout(tick, 2000); return; }
       const percent = s.total ? Math.round(100 * s.done / s.total) : 0;
       text.textContent = t(s.state === 'importing' ? 'Import.ImportingNow' : 'Import.AnalyzingNow', s.done, s.total);
       bar.dataset.value = String(percent);
@@ -594,6 +597,6 @@ if (status) {
     }
     setTimeout(tick, 2000);
   };
-  bar.style.setProperty('--mat-meter', (bar.dataset.value || '0') + '%');
+  bar?.style.setProperty('--mat-meter', (bar.dataset.value || '0') + '%');
   setTimeout(tick, 1500);
 }

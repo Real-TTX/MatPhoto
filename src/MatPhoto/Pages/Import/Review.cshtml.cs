@@ -161,6 +161,21 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
         return await ChangedAsync(token, await ImportService.MergeGroupsAsync(db, UserId, token, from, into, HttpContext.RequestAborted));
     }
 
+    /// <summary>An upload not finished (its page was closed): what came is analysed now; the page then shows the analysis, or how the import stands.</summary>
+    public async Task<IActionResult> OnPostAnalyzeAsync(Guid token)
+    {
+        if (await ImportService.StartAnalysisAsync(db, UserId, token, HttpContext.RequestAborted))
+        {
+            worker.Wake();
+        }
+        else if (await ImportService.GetAsync(db, UserId, token, HttpContext.RequestAborted) is null)
+        {
+            return NotFound();
+        }
+
+        return Back(token);
+    }
+
     public async Task<IActionResult> OnPostCancelAsync(Guid token)
     {
         if (await ImportService.CancelAsync(db, UserId, token, configuration["DataDirectory"] ?? "/data", HttpContext.RequestAborted))

@@ -32,7 +32,8 @@
                             <td data-label="@L["Devices.Col.Folder"]" class="mat-table__primary">
                                 <div class="mat-table__name">
                                     <span class="md-thumb">@Ui.Icon(w.Kind == ImportFolderKind.Device ? "smartphone" : w.Kind == ImportFolderKind.Web ? "upload" : "folder")</span>
-                                    <span><strong>@w.Name</strong><small class="md-muted">@what@if (w.Review is not null) { @(" · ")@L["Import.State.Review"] }</small></span>
+                                    @* under "Wartet auf dich" a review waiting says nothing more; an upload not finished or an analysis says so *@
+                                    <span><strong>@w.Name</strong><small class="md-muted">@what@if (w.ReviewState is ImportState.Collecting or ImportState.Analyzing) { @(" · ")@L["Import.State." + w.ReviewState] }</small></span>
                                 </div>
                             </td>
                             <td data-label="@L["Devices.Col.Library"]" class="mat-hide-sm">@w.StorageName</td>
@@ -63,7 +64,7 @@
                             <td data-label="@L["Devices.Col.Folder"]" class="mat-table__primary">
                                 <div class="mat-table__name">
                                     <span class="md-thumb">@Ui.Icon(o.Source == ImportSource.Upload ? "upload" : "folder")</span>
-                                    <span><strong>@name</strong><small class="md-muted">@L["Import.State." + o.State] · @Dates.Stamp(o.CreateDate, Model.Zone)</small></span>
+                                    <span><strong>@name</strong><small class="md-muted">@if (o.State != ImportState.Review) { @L["Import.State." + o.State]@(" · ") }@Dates.Stamp(o.CreateDate, Model.Zone)</small></span>
                                 </div>
                             </td>
                             <td data-label="@L["Devices.Col.Library"]" class="mat-hide-sm">@(o.TargetName ?? o.SourceName)</td>

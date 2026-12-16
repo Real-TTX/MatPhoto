@@ -7,7 +7,7 @@
     ViewData["PageSub"] = v.State == ImportState.Review ? $"{L.N("Import.Files", files)} · {L.N("Albums.Count", v.Groups.Count)}" : L["Import.State." + v.State].Value;
     ViewData["NavKey"] = "imports";
     ViewData["Crumbs"] = new List<(string, string?)> { (L["Import.History"].Value, "/Import/History"), (L["Import.Review"].Value, null) };
-    var running = v.State is ImportState.Collecting or ImportState.Analyzing or ImportState.Importing;
+    var running = v.State is ImportState.Analyzing or ImportState.Importing;
     var percent = v.TotalCount == 0 ? 0 : (int)Math.Round(100.0 * v.DoneCount / v.TotalCount);
     var token = v.Token.ToString("n");
     var culture = System.Globalization.CultureInfo.CurrentUICulture;
@@ -61,9 +61,27 @@
     }
 }
 
-@if (running)
+@if (v.State == ImportState.Collecting)
 {
-    <div class="mat-card" data-import-status="@token">
+    // an upload not finished (the page that sent it was closed, or another window still sends): what came so far can be reviewed now; the page follows when
+    // the analysis starts (import.js), as it does by itself half an hour after the last file (ImportService.StartAbandonedUploadsAsync)
+    <div class="mat-card" data-import-status="@token" data-state="collecting">
+        <div class="mat-card__body md-progress">
+            <p class="md-progress__text">@Ui.Icon("upload")<span>@L.N("Import.Uploaded", v.TotalCount)</span></p>
+            <p class="mat-hint">@L["Import.UploadUnfinished"]</p>
+        </div>
+        <form class="mat-card__foot md-progress__actions" method="post">
+            @if (v.TotalCount > 0)
+            {
+                <button type="submit" class="mat-btn mat-btn--primary mat-btn--sm" asp-page-handler="Analyze">@Ui.Icon("arrow-right")<span>@L["Import.CheckUploaded"]</span></button>
+            }
+            <button type="submit" class="mat-btn mat-btn--ghost mat-btn--sm" asp-page-handler="Cancel" data-confirm="@L[cancelText]">@Ui.Icon("x")<span>@L["Import.Cancel"]</span></button>
+        </form>
+    </div>
+}
+else if (running)
+{
+    <div class="mat-card" data-import-status="@token" data-state="@v.State.ToString().ToLowerInvariant()">
         <div class="mat-card__body md-progress">
             <p class="md-progress__text"><span class="mat-spinner mat-spinner--sm" aria-hidden="true"></span> <span data-progress-text>@L[v.State == ImportState.Importing ? "Import.Importing" : "Import.Analyzing", v.DoneCount, v.TotalCount]</span></p>
             <div class="mat-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@percent"><span class="mat-meter__fill" data-progress-bar data-value="@percent"></span></div>

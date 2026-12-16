@@ -422,6 +422,22 @@ public static class ImportService
         return true;
     }
 
+    /// <summary>How long an upload into an import folder waits for its next file before what came is analysed by itself.</summary>
+    public static readonly TimeSpan UploadAbandoned = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// The uploads into an import folder that got no file for <see cref="UploadAbandoned"/> – the page that sent them was closed or lost its network, and only
+    /// that page would have started the analysis: what came is analysed, so it waits as a review (Weiter prüfen) instead of an upload that never ends. Answers
+    /// how many started.
+    /// </summary>
+    public static Task<int> StartAbandonedUploadsAsync(AppDbContext db, DateTime now, CancellationToken ct = default)
+    {
+        var before = now - UploadAbandoned;
+        return db.ImportSessions.Where(s => s.Inbox && s.Source == ImportSource.Upload && s.State == ImportState.Collecting && s.UpdateDate < before
+                && db.ImportItems.Any(i => i.ImportSessionId == s.Id))
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.State, ImportState.Analyzing).SetProperty(s => s.Message, (string?)null).SetProperty(s => s.UpdateDate, now), ct);
+    }
+
     public static async Task<ImportView?> GetAsync(AppDbContext db, long userId, Guid token, CancellationToken ct = default)
     {
         var s = await db.ImportSessions.AsNoTracking().FirstOrDefaultAsync(x => x.Token == token && x.UserId == userId, ct);

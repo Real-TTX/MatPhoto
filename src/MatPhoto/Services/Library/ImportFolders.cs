@@ -10,10 +10,10 @@ namespace MatPhoto.Services.Library;
 /// A folder of an import folder with files that wait to be sorted (the top of the page Import, <c>import/waiting</c>): a web upload, the backup of a device, or – for
 /// an administrator – a folder nobody owns (<paramref name="Owned"/> false, no <paramref name="Kind"/>). <paramref name="Count"/> leaves out the files an import
 /// that has not ended holds (<paramref name="Held"/>); <paramref name="Review"/>: the import of the person that is not done with it (collecting, analysing, in
-/// review) – the person goes on there (Weiter prüfen).
+/// review) – the person goes on there (Weiter prüfen) –, <paramref name="ReviewState"/> how far it is.
 /// </summary>
 public sealed record WaitingFolder(long StorageId, string StorageName, string Path, string Name, ImportFolderKind? Kind, long? DeviceId, string? DeviceName, int Count, long Bytes,
-    bool Owned, int Held = 0, Guid? Review = null);
+    bool Owned, int Held = 0, Guid? Review = null, ImportState? ReviewState = null);
 
 /// <summary>The import folder of a library as its tab Import shows it: the folder (null: none) and why there can be none.</summary>
 public sealed record ImportFolderSetting(long StorageId, string Name, string? Path, bool IsLibrary, bool IsReadOnly);
@@ -137,18 +137,20 @@ public static class ImportFolders
     /// folder, a folder in it or a folder it lies in), or null: the review where the person goes on (Weiter prüfen) instead of a second import of the same files.
     /// </summary>
     public static async Task<Guid?> OpenReviewAsync(AppDbContext db, long userId, long storageId, string folder, CancellationToken ct = default)
-        => ReviewOf(await OpenReviewsAsync(db, userId, storageId, ct), folder);
+        => ReviewOf(await OpenReviewsAsync(db, userId, storageId, ct), folder)?.Token;
 
     /// <summary>The imports of a person that are not done with folders of the import folder of a library, newest first.</summary>
-    private static async Task<List<(Guid Token, string Path)>> OpenReviewsAsync(AppDbContext db, long userId, long storageId, CancellationToken ct)
+    private static async Task<List<OpenReview>> OpenReviewsAsync(AppDbContext db, long userId, long storageId, CancellationToken ct)
         => (await db.ImportSessions.AsNoTracking().Where(s => s.UserId == userId && s.SourceStorageId == storageId && s.Inbox && Open.Contains(s.State))
-            .OrderByDescending(s => s.CreateDate).ThenByDescending(s => s.Id).Select(s => new { s.Token, s.SourcePath }).ToListAsync(ct))
-            .Select(s => (s.Token, (s.SourcePath ?? string.Empty).Trim('/'))).ToList();
+            .OrderByDescending(s => s.CreateDate).ThenByDescending(s => s.Id).Select(s => new { s.Token, s.SourcePath, s.State }).ToListAsync(ct))
+            .Select(s => new OpenReview(s.Token, (s.SourcePath ?? string.Empty).Trim('/'), s.State)).ToList();
 
-    private static Guid? ReviewOf(List<(Guid Token, string Path)> reviews, string folder)
+    private sealed record OpenReview(Guid Token, string Path, ImportState State);
+
+    private static OpenReview? ReviewOf(List<OpenReview> reviews, string folder)
     {
         var path = folder.Trim('/');
-        return reviews.Where(r => r.Path.Length > 0 && (Below(path, r.Path) || Below(r.Path, path))).Select(r => (Guid?)r.Token).FirstOrDefault();
+        return reviews.FirstOrDefault(r => r.Path.Length > 0 && (Below(path, r.Path) || Below(r.Path, path)));
     }
 
     /// <summary>Whether a person may import a folder below the import folder: their own (by its record), or one nobody owns when they are an administrator.</summary>
@@ -189,7 +191,7 @@ public static class ImportFolders
                 if (free.Count > 0 || review is not null)
                 {
                     result.Add(new WaitingFolder(storage.Id, storage.Name, folder.Path, AlbumNames.FolderName(folder.Path), ImportFolderKind.Device, folder.DeviceId,
-                        folder.Device?.Name, free.Count, free.Sum(f => f.Size), true, files.Count - free.Count, review));
+                        folder.Device?.Name, free.Count, free.Sum(f => f.Size), true, files.Count - free.Count, review?.Token, review?.State));
                 }
             }
 
@@ -225,7 +227,7 @@ public static class ImportFolders
                 if (free.Count > 0 || review is not null)
                 {
                     result.Add(new WaitingFolder(storage.Id, storage.Name, entry.Path, entry.Name, record?.Kind, null, null, free.Count, free.Sum(f => f.Size), record is not null,
-                        files.Count - free.Count, review));
+                        files.Count - free.Count, review?.Token, review?.State));
                 }
             }
         }

@@ -380,7 +380,8 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   false). `count`/`bytes`: the photos and videos no import that has not ended holds; by library and name. Since 15.12.2026 each row also has
   **`review`** (the token of the account's import that is not done with the folder – collecting, analysing, in review –, else null: the apps offer "Weiter
   prüfen") and **`held`** (the files an import holds); a folder whose files are all held by such a review is listed too, with `count` 0 (an older app that
-  filters `count > 0` leaves it out). A device's folder is
+  filters `count > 0` leaves it out). A web upload left unfinished (its page closed while it sent: `collecting`) is analysed by MatPhoto itself 30 minutes
+  after its last file, so its review never waits on an upload that never ends. A device's folder is
   counted from its records, the others by a look at the storage (a storage known to be unreachable is left out). **Starting one** is `POST import`
   `{ "storage": "<library>", "path": "<path>" }` (always moved, whatever `move` says; a device may use `backup/sort`): a path in the import folder of a library
   is refused on `path` when it is the import folder itself (`Der Importordner selbst ist keine Quelle …`) or a folder of somebody else (`… gehört jemand

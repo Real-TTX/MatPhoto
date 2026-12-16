@@ -347,6 +347,8 @@ html.md-viewer-open, html.md-viewer-open body { overflow: hidden; }
 .md-progress { display: flex; flex-direction: column; gap: var(--mat-space-3); }
 .md-progress[hidden] { display: none; }
 .md-progress__text { display: flex; align-items: center; gap: var(--mat-space-2); margin: 0; }
+.md-progress__text > .mat-icon { flex: none; width: 18px; height: 18px; color: var(--mat-text-muted); }
+.md-progress__actions { display: flex; flex-wrap: wrap; gap: var(--mat-space-2); }
 .md-progress__errors { margin: 0; padding: 0; list-style: none; color: var(--mat-danger-text); font-size: var(--mat-fs-sm); }
 .md-progress__errors li { display: flex; gap: var(--mat-space-2); align-items: flex-start; }
 .md-progress__errors .mat-icon { flex: none; width: 16px; height: 16px; margin-top: 2px; }
