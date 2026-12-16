@@ -3,7 +3,7 @@
    /live/import/{token}/files with their folder (it helps to name the album) – into the import folder of the library chosen –; then the analysis starts and the
    review page follows. A folder of a storage is chosen by its path with a small browser of its folders. The review page: the actions of the files, the selection
    and its bar, the viewer; while the import works, its progress (asked every two seconds), then the page again. */
-import { t, el, icon, request, token, toast, debounce } from './util.js';
+import { t, tn, el, icon, request, token, toast, debounce } from './util.js';
 
 const PARALLEL = 3;
 const media = /\.(jpe?g|jpe|png|gif|webp|avif|bmp|heic|heif|tiff?|jxl|dng|cr2|cr3|nef|arw|orf|rw2|raf|pef|srw|mp4|m4v|mov|webm|mkv|avi|mts|m2ts|3gp|wmv)$/i;
@@ -89,7 +89,7 @@ if (upload) {
     } catch (e) {
       fail(e);
     }
-    if (skipped) toast(t('Import.Skipped', skipped), 'info');
+    if (skipped) toast(tn('Import.Skipped', skipped), 'info');
   }
 
   function send(session, item, onProgress) {
@@ -181,7 +181,7 @@ if (storageForm) {
       for (const f of data.folders.slice(0, 60)) items.push(el('button', { type: 'button', class: 'mat-chip', dataset: { path: f.path } }, icon('folder'), el('span', { class: 'mat-chip__text', text: f.name })));
       box.removeAttribute('aria-busy');
       box.replaceChildren(
-        el('p', { class: 'mat-hint', text: t('Import.FolderHas', data.files) }),
+        el('p', { class: 'mat-hint', text: tn('Import.FolderHas', data.files) }),
         el('div', { class: 'mat-chips' }, items));
     } catch (e) {
       box.removeAttribute('aria-busy');

@@ -4,7 +4,7 @@
     var v = Model.Import;
     var files = v.Groups.Sum(g => g.Items.Count);
     ViewData["Title"] = L["Import.Review"].Value;
-    ViewData["PageSub"] = v.State == ImportState.Review ? L["Import.Summary", files, v.Groups.Count].Value : L["Import.State." + v.State].Value;
+    ViewData["PageSub"] = v.State == ImportState.Review ? $"{L.N("Import.Files", files)} · {L.N("Albums.Count", v.Groups.Count)}" : L["Import.State." + v.State].Value;
     ViewData["NavKey"] = "imports";
     ViewData["Crumbs"] = new List<(string, string?)> { (L["Import.History"].Value, "/Import/History"), (L["Import.Review"].Value, null) };
     var running = v.State is ImportState.Collecting or ImportState.Analyzing or ImportState.Importing;
@@ -77,13 +77,13 @@
 else if (v.State == ImportState.Done)
 {
     var facts = new List<string>();
-    if (v.SkippedCount > 0) { facts.Add(L["Import.DoneDuplicates", v.SkippedCount].Value); }
+    if (v.SkippedCount > 0) { facts.Add(L.N("Import.DoneDuplicates", v.SkippedCount)); }
     if (v.FailedCount > 0) { facts.Add(L["Import.DoneFailed", v.FailedCount].Value); }
     if (v.RejectedCount > 0) { facts.Add(L["Import.DoneRejected", v.RejectedCount].Value); }
     if (v.DiscardedCount > 0) { facts.Add(L["Import.DoneDiscarded", v.DiscardedCount].Value); }
-    if (v.Stayed > 0) { facts.Add(L["Import.Stayed", v.Stayed].Value); }
+    if (v.Stayed > 0) { facts.Add(L.N("Import.Stayed", v.Stayed)); }
     <div class="mat-alert mat-alert--success" role="status">@Ui.Icon("check-circle")<div class="mat-alert__body">
-        <p class="md-done"><strong>@L["Import.Done", v.ImportedCount]</strong>@if (v.Waiting > 0) { <span class="md-done__sep" aria-hidden="true">·</span><a href="/Import">@L["Import.StillWaiting", v.Waiting]</a> }@foreach (var fact in facts) { <span class="md-done__sep" aria-hidden="true">·</span><span>@fact</span> }</p>
+        <p class="md-done"><strong>@L["Import.Done", v.ImportedCount]</strong>@if (v.Waiting > 0) { <span class="md-done__sep" aria-hidden="true">·</span><a href="/Import">@L.N("Import.StillWaiting", v.Waiting)</a> }@foreach (var fact in facts) { <span class="md-done__sep" aria-hidden="true">·</span><span>@fact</span> }</p>
         @if (v.ImportedCount > 0) { <p class="md-muted">@L["Import.DoneScan"]</p> }
     </div></div>
     <div class="md-cards">
@@ -231,7 +231,7 @@ else
                     <p class="mat-hint">@L["Import.Cleanup.Hint"]</p>
                     @foreach (var reason in cleanup.GroupBy(i => (i.Rule, i.RuleAction)))
                     {
-                        <h3 class="md-cleanup__reason">@reason.Key.Rule <span class="mat-pill mat-pill--plain">@L["Import.RuleAction." + InboxRules.ActionName(reason.Key.RuleAction ?? InboxRuleAction.Suggest)]</span> <small>@L["Import.Files", reason.Count()]</small></h3>
+                        <h3 class="md-cleanup__reason">@reason.Key.Rule <span class="mat-pill mat-pill--plain">@L["Import.RuleAction." + InboxRules.ActionName(reason.Key.RuleAction ?? InboxRuleAction.Suggest)]</span> <small>@L.N("Import.Files", reason.Count())</small></h3>
                         Strip(reason.ToList(), "copy", 40);
                     }
                     <div class="mat-actions md-cleanup__actions">
@@ -263,7 +263,7 @@ else
 
         @if (v.Unreadable.Count > 0)
         {
-            <div class="mat-alert mat-alert--warning" role="note">@Ui.Icon("alert")<div class="mat-alert__body"><strong>@L["Import.Unreadable", v.Unreadable.Count]</strong>
+            <div class="mat-alert mat-alert--warning" role="note">@Ui.Icon("alert")<div class="mat-alert__body"><strong>@L.N("Import.Unreadable", v.Unreadable.Count)</strong>
                 <ul class="mat-alert__list">@foreach (var i in v.Unreadable.Take(10)) { <li>@i.FileName: @i.Error</li> }</ul></div></div>
         }
 

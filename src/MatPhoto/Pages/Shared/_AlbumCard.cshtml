@@ -32,7 +32,7 @@
         <span class="md-card__meta">@AlbumText.Meta(a)</span>
         @if (a.Albums > 0)
         {
-            <span class="md-card__meta">@(a.Albums == 1 ? L["Albums.CountOne"] : L["Albums.Count", a.Albums.ToString("N0")])</span>
+            <span class="md-card__meta">@L.N("Albums.Count", a.Albums)</span>
         }
         @if (a.Parent is not null)
         {

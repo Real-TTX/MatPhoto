@@ -16,6 +16,9 @@ export function t(key, ...args) {
 /** The language of the page (en or de). */
 export const lang = () => (document.documentElement.lang || 'en').slice(0, 2);
 
+/** A text with a number: the key '<key>.One' for one ("1 Datei"), else '<key>' with the number as the language of the page writes it ("1.234 Dateien"). */
+export const tn = (key, n) => n === 1 ? t(key + '.One') : t(key, n.toLocaleString(lang()));
+
 /** An element: el('button', { class: 'x', type: 'button', onclick: fn }, 'text', child). */
 export function el(tag, attrs, ...children) {
   const node = document.createElement(tag);

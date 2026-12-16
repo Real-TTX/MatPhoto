@@ -462,7 +462,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             var trashed = await TrashEmptyFoldersAsync(source, left, keep ?? session.SourcePath ?? string.Empty, ct);
             if (trashed.Count > 0)
             {
-                ActivityLog.Add(db, session.UserId, "import", Text.T("Import.EmptyFolders", trashed.Count), string.Join("; ", trashed.Take(20)), storageId: sourceStorage.Id);
+                ActivityLog.Add(db, session.UserId, "import", Text.N("Import.EmptyFolders", trashed.Count), string.Join("; ", trashed.Take(20)), storageId: sourceStorage.Id);
             }
 
             if (sourceStorage.IsLibrary)
