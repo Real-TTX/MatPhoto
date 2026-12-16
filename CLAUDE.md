@@ -38,7 +38,8 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   `Host=localhost;Port=4832;Username=matphoto;Password=matphoto;Database=postgres` while the local stack runs); each test creates, migrates and drops a database of its own.
   `LibraryDbTests`: the places in the language of the person (Explore's cards and their scopes, the viewer's line and its link, German and English; the search
   by "München", "münch", "Bayern", "Deutschland", "Venetien" in either language; a country spelt otherwise by another dump still one card; nothing stored
-  changed), scan, visibility, moves, album rename and trash, albums inside albums (a move into another album with its photos and albums, name and place
+  changed; the suggestions of the search – "Mailand", "mail", "Milan" suggest Milan as "Mailand"/"Milan" keyed and linked `place:IT/Milan`, none for another
+  person –; the viewer's "Wien, Österreich" and "Vienna, Austria" of a region named as its town), scan, visibility, moves, album rename and trash, albums inside albums (a move into another album with its photos and albums, name and place
   in one save, the refusals and their fields – a folder of that name in another folder named with the folder and the name, the apps' text unchanged –, the top of a storage stays, the apps' rename is the same move, an emptied year folder goes and a folder with
   anything in it stays and so does one where another storage begins, the list at the top and a search of all, the page of an album with its crumbs and the
   albums inside, the folder suggestions, the year filter – a photo of that year, a print of 1962 in an album of 2023 offers 1962 and none of the years between –
@@ -78,7 +79,10 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   the files (copied; moved: the sidecars leave the source; an upload with a sidecar of its folder and the time of the device), people (grouping – a person of two people and a person twice grouped anew once, the larger part keeping its number, a named one as it is –, naming, joining, "not this person", forgetting; names through the
   sidecars both ways: regions ThixPhoto wrote read by the scan, a face the grouping puts to a named person named in its sidecar, a name given in MatPhoto in
   every sidecar of the person with the regions of others kept, a star of the web keeping them, a name another app took away leaving the face without it). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: the places with their German names (`GeoPlaces`: München/Munich, Bayern, Deutschland, a town without one – Bussolengo –, a stored name
-  two towns share with two German names as stored, English unchanged, a name GeoNames does not know as stored, the German names to search) and the import
+  two towns share with two German names as stored, English unchanged, a name GeoNames does not know as stored, the German names to search; the German name of
+  today – Liberec, Esztergom, Olomouc, Pskow, "Kastilien und León", "Niedersachsen" –, never one in plain letters – Lanús, Mayagüez – and the stored name with
+  the letters it lacks – Meißen, Ibbenbüren, Ukmergė, Québec –, the fixes – Holubivka, Haltern am See, Sankt Augustin, Nouvelle-Aquitaine –; Bludenz and
+  Vitebsk kept from the older dump; the line of the viewer – "Wien, Österreich", "Vienna, Austria", "Luxemburg" –) and the import
   naming its albums in German ("2026.05.03 München", the country when no town is near; the place stored as GeoNames names it), the edit page moves an album only when "Liegt in" was changed, a save keeps the name of the folder while its date and title stay, a path of the apps of any length a dated title makes and no part too long for a file system (more than 255 characters, or more than 120 and 255 bytes in UTF-8: 400, not the storage's 500), the line of an album in the suggestions of the search ("in Urlaube"), the card of an album says the number before the dates, a scan keeps the places changes touched while it runs however long it reads (`LibraryChanges`; a folder whose album record a change made covers only that record), names, dates, places, scopes, the import suggestion, dHash,
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German,
   and that every text with a number (`Text.N`, `L.N`, `tn`) has its singular `.One` ("1 Datei"; the number written as the language writes it).
@@ -217,10 +221,19 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   draws the faces it finds into `out/` and prints how alike they are.
 - **Places:** the dumps of GeoNames (`cities15000.txt`, `admin1CodesASCII.txt`, `countryInfo.txt`, `alternateNamesV2.txt`) in one folder outside the repository;
   `node scripts/geonames-de.js <folder> <German names>` picks the German names out of `alternateNamesV2.txt` (800 MB, read line by line: language `de`, no
-  colloquial, historic or ended name, the preferred one, a preferred short one first – "Deutschland" –, a short one not preferred last – "USA"), then
-  `node scripts/geonames.js <folder> <German names>` writes `Resources/Geo` (towns of 15,000+, without the parts of a town and the records GeoNames marks as
-  duplicates; the German names of town, region and country beside those of GeoNames, empty where they are the same or only add a word in brackets –
-  "Naples (Florida)"). Without the second argument the German columns stay empty.
+  colloquial, historic or ended name, of the best rank – a preferred one, a preferred short one above it: "Deutschland", a short one not preferred below: "USA" –;
+  where several share it, mostly unmarked, all of them, the latest entry of GeoNames first), then `node scripts/geonames.js <folder> <German names>` writes
+  `Resources/Geo`. **What is stored does not change with a dump:** it keeps the towns (name, position, country code, region) and the names of the countries
+  that are in `Resources/Geo` – those of the dump of 17.11.2026, 31,822 towns: a town that fell under 15,000 people stays (Bludenz), one spelt anew keeps its name
+  (Vitebsk, now "Viciebsk") – and only writes the German columns (a town found in the dump by country and name, else at its position; a region by country and
+  name, else by its town); `--renew` takes the towns of the dump instead (15,000+, without the parts of a town and the records GeoNames marks as duplicates),
+  which changes what MatPhoto stores of a new photo – note it here. The German name beside a stored name (`germanOf`): none where the stored name is one of
+  those of the best rank (GeoNames lists it as German, the others are older exonyms: "Liberec", not "Reichenberg"), the stored name with the letters it lacks
+  ("Ukmergė", "Meißen" for "Meissen"), none where one is the stored name in plain letters ("Lanus" for "Lanús") or with a word in brackets ("Naples (Florida)"),
+  else the latest that is not another one with a word in front ("Niedersachsen", not "Land Niedersachsen"); `scripts/geonames-de-fixes.tsv` corrects the rest
+  (kind, code, stored name, German name or empty, why: "Kirowsk", "Haltern in Westfalen", "Neuguitanien" …). Without the German names the columns stay empty.
+  ThixPhoto keeps a copy of both files (`src/MatPhoto.Core/Resources/Geo`, the same towns): its `GeoPlaces` reads the first columns and shows the names as
+  stored until it has `CityName`/`RegionName`/`CountryName` too – copy the files there with that port.
 - **Logo:** the ONE mark of the photo family (ThixPhoto, MatPhoto, the MatPhoto iOS app): the iris of a lens on a tile from evening orange to orchid – `scripts/logo.js` is a port of ThixPhoto's `tools/logo.js` (change both together). `node scripts/logo.js` writes the SVGs (mark, favicon, maskable, mono, logo, logo-dark), `cd scripts && npm install` once, then `node scripts/icons.js` the PNGs with resvg (never a browser: a headless Edge with a fresh profile locks the Windows account). The app's line glyph `mat-i-matphoto` in `wwwroot/img/app-icons.svg` is the aperture too; a new icon raises `VERSION` of `sw.js` (the shell cache holds them).
 - Write files with the editor tools, not with shell heredocs that contain apostrophes or backslashes.
 
@@ -258,7 +271,7 @@ src/MatPhoto
                              (providers, secrets, reachability), StorageMonitor (check every 5 min), StorageAdmin (administrators: list, save with secrets encrypted – the administrator who adds a storage becomes its Editor –,
                              test, delete, access), StorageAccess (the role of a person; VisibleIdsAsync limits EVERY query of the library), StorageFolders, StorageErrors
   Services/Library/          THE business layer of the photos, static classes taking the AppDbContext and the person:
-                             LibraryService (grids by MediaScope in month buckets, details, favourites, Explore, search), AlbumService (folders: the list – the albums
+                             LibraryService (grids by MediaScope in month buckets, details, favourites, Explore, search, the towns the search suggests), AlbumService (folders: the list – the albums
                              at the top, a search of all –, the page of an album – its crumbs, the albums inside –, the folder suggestions, create, THE move – another
                              name and/or another folder or album, the web's save and the apps' rename –, trash; by path for the apps), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar,
                              dismiss), MediaActions (trash, move), TrashService (recorded trash: list, restore, empty), RejectedService (the rejected photos: the view Abgelehnt, "Alle in den Papierkorb", the
@@ -281,7 +294,7 @@ src/MatPhoto
                              the renditions, the edited renders and the strips in two lanes), VideoCache (the renditions, renders and strips beside the thumbnails),
                              VideoEdit (what is set on a video, its reading rules and key; `VideoChanges.Merge`), VideoPosters (the tiles of edited videos), VideoService (business layer of the play: what a request
                              gets, the numbers, retry, eviction, the housekeeping), VideoEndpoints (/media/{id}/play, /s/{token}/media/{id}/play), MetadataReader (MetadataExtractor,
-                             dates from names), GeoPlaces (offline towns; the name shown in the UI language – `CityName`/`RegionName`/`CountryName`, `Shown` –, the stored
+                             dates from names), GeoPlaces (offline towns; the name shown in the UI language – `CityName`/`RegionName`/`CountryName`, `Shown`, `Line` –, the stored
                              places of a German name for the search – `Matching`), ThumbnailCache (data volume or a storage; memory LRU), LibrarySettings (settings in memory),
                              ImportWorker (hosted: analysis and run; every minute the automatic sorting of the devices, hourly the timer of the rejected photos), MediaFormats, AlbumNames, MediaScope, LibraryEndpoints (/media/{id}/thumb|preview|original,
                              /import/{token}/thumb|preview|original/{item}: the review page shows the files large, /live/*, /s/{token}/live/timeline|items|media/{id},
@@ -620,12 +633,15 @@ stays the person's, without a device) or trashes its folder.
 language when it is shown: the German one of GeoNames for German, the stored one else (`CityName`/`RegionName` by the stored country code and name – a stored
 name two towns of one country share with two German names shows as stored –, `CountryName` by the code: the data, never the culture of the system, whose
 `RegionInfo` says "Germany" in a German UI; `Shown` for a town and country without a code, the files of an import: the country by its name). Shown so: the
-viewer's info ("München, Bayern, Deutschland"), Explore's cards and the title of a place, the suggestions of the search, the review (a tile, the line of an
+viewer's info (`GeoPlaces.Line`: "München, Bayern, Deutschland"; a part named as one before it left out by the stored names, so "Vienna, Austria" is "Wien,
+Österreich", never "Wien, Bundesland Wien, Österreich"), Explore's cards and the title of a place, the suggestions of the search
+(`LibraryService.SuggestPlacesAsync`: "Mailand" suggests Milan, `place:IT/Milan`), the review (a tile, the line of an
 album, the done cards: `AlbumText.Places`) and the API (the titles and subtitles of Explore, an import file's `city`, an album's `place`: German, the API's
 language). The import names its albums in the language it works in (`ImportService.Describe`/`PlaceName`: "2026.05.03 München" for a person with German).
 The search finds a place by its German name too (`GeoPlaces.Matching`: the stored keys `CC/City`, `CC/Region` and the codes whose German name holds a word
 of two letters or more). Explore counts a place by its key (code and town; a country by its code), so a name another dump spells otherwise makes no second
-card. A newer dump may rename or drop a town: what is stored keeps its old name, shown as stored.
+card. A newer dump changes none of the towns MatPhoto stores (`scripts/geonames.js` keeps them and adds only the German names); a name GeoNames does not know
+(stored before, by another dump) is shown as stored.
 
 **Videos in the browser**: the way of a video is decided by its codecs, never by its name (`VideoPlayback.Decide`, in the indexer – the facts of
 `VideoTools.InfoAsync` – and in the worker for a record of before, `PlayMode.Unknown`): **Direct** (H.264 8 bit 4:2:0 progressive in MP4/MOV/3GP with AAC, MP3 or

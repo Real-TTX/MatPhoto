@@ -1,0 +1,16 @@
+# What scripts/geonames.js shows in German otherwise than GeoNames says (alternateNamesV2.txt marks none of these as historic or colloquial).
+# kind (town|region|country) TAB country code TAB the stored name TAB the German name (empty: shown as stored) TAB why
+town	UA	Holubivka		GeoNames: "Kirowsk", the Soviet name, given up in 2016
+town	DE	Haltern am See		GeoNames: "Haltern in Westfalen", the name before 2001
+town	DE	Sankt Augustin		GeoNames: "St. Augustin", a short form of the official name
+region	FR	New Aquitaine	Nouvelle-Aquitaine	GeoNames: "Neuguitanien", a typo
+town	TD	N'Djamena		GeoNames: "Indschamina", a transcription nobody uses
+town	DZ	Chlef		GeoNames: "asch-Schalif" beside the old "Ech Cheliff"; German uses Chlef
+town	RU	Mineralnye Vody	Mineralnyje Wody	GeoNames: "Mineralny Vody", neither German nor English
+town	UA	Ovruch	Owrutsch	GeoNames: "Ovrutj", no German transcription
+town	IQ	Sulaymaniyah	Sulaimaniyya	GeoNames: "Slemani", the Kurdish name
+town	SY	Al Qāmishlī	Qamischli	GeoNames: "Kamischli" beside "Qamischli"
+town	RO	Sighișoara	Schäßburg	GeoNames: "Schässburg" beside "Schäßburg"
+town	IT	Bressanone	Brixen	GeoNames: "Brixen in Südtirol" beside "Brixen"
+region	UA	Zakarpattia	Oblast Transkarpatien	GeoNames: "Oblast Sakarpattja" beside "Oblast Transkarpatien"
+region	SY	Deir ez-Zor	Gouvernement Deir ez-Zor	GeoNames: "Gouvernement Deir-es-Sor"; the town is "Deir ez-Zor"

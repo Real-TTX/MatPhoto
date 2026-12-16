@@ -71,6 +71,16 @@ public sealed record ExploreCard(string Scope, string Title, string? Subtitle, i
 
 public sealed record ExploreModel(IReadOnlyList<ExploreCard> Places, IReadOnlyList<ExploreCard> Countries, IReadOnlyList<ExploreCard> Types, IReadOnlyList<ExploreCard> Cameras, IReadOnlyList<ExploreCard> Years);
 
+/// <summary>
+/// A town the search of the header bar suggests: its stored key (<c>DE/Munich</c>), the town and its country in the UI language ("München", "Deutschland") and
+/// the number of photos.
+/// </summary>
+public sealed record PlaceSuggestion(string Key, string Title, string Country, int Count)
+{
+    /// <summary>Explore's page of the town, by the stored scope (<c>place:DE/Munich</c>).</summary>
+    public string Href => "/Explore/View?scope=" + Uri.EscapeDataString("place:" + Key);
+}
+
 /// <summary>What a grid does with the rejected photos (<see cref="PhotoFlag.Reject"/>: "not kept", docs/INBOX-RULES.md).</summary>
 public enum RejectedPhotos
 {
@@ -463,6 +473,28 @@ public static class LibraryService
             types.Select(t => Card(t.Kind, Localization.Text.T("Explore.Type." + t.Kind), null, t.Count, t.Cover, t.Icon)).ToList(),
             cameras.Select(c => Card($"camera:{c.CameraModel}", c.CameraModel!, c.CameraMake, c.Count, c.Cover, "camera")).ToList(),
             years.Select(y => Card($"year:{y.Year}", y.Year.ToString(CultureInfo.InvariantCulture), null, y.Count, y.Cover, "calendar")).ToList());
+    }
+
+    /// <summary>
+    /// The towns the search of the header bar suggests for <paramref name="text"/>, the most photos first: those whose stored name holds it or whose German name
+    /// does (<see cref="GeoPlaces.Matching"/>: "Mailand" finds Milan), named in the UI language, keyed as stored; nothing for less than two letters.
+    /// </summary>
+    public static async Task<IReadOnlyList<PlaceSuggestion>> SuggestPlacesAsync(AppDbContext db, long userId, string? text, int take, CancellationToken ct = default)
+    {
+        var word = (text ?? string.Empty).Trim();
+        if (word.Length < GeoPlaces.MinMatchLength)
+        {
+            return [];
+        }
+
+        var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
+        var like = "%" + word.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+        var towns = GeoPlaces.Matching(word).Cities.ToArray();
+        var places = await Kept(Shown(db, visible))
+            .Where(m => m.City != null && (EF.Functions.ILike(m.City, like) || towns.Contains(m.CountryCode + "/" + m.City)))
+            .GroupBy(m => new { m.CountryCode, m.City }).Select(g => new { g.Key.CountryCode, g.Key.City, Country = g.Max(m => m.Country), Count = g.Count() })
+            .OrderByDescending(g => g.Count).ThenBy(g => g.CountryCode).ThenBy(g => g.City).Take(take).ToListAsync(ct);
+        return [.. places.Select(p => new PlaceSuggestion($"{p.CountryCode}/{p.City}", GeoPlaces.CityName(p.CountryCode, p.City!), GeoPlaces.CountryName(p.CountryCode, p.Country), p.Count))];
     }
 
     /// <summary>The title of a scope for the head of its page (an album and a list are named by their pages).</summary>

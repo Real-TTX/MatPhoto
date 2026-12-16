@@ -295,6 +295,73 @@ public sealed class LibraryTests
         Assert.Same(PlaceMatches.None, GeoPlaces.Matching(null));
     }
 
+    [Fact]
+    public void A_German_name_is_the_one_of_today_and_never_a_poorer_spelling()
+    {
+        // GeoNames knows the stored name as a German one too: it stays, not the old exonym GeoNames lists before it ("Reichenberg", "Gran")
+        var liberec = GeoPlaces.Nearest(50.7671, 15.0562);
+        Assert.Equal(("Liberec", (string?)null), (liberec!.City, liberec.GermanCity));
+        var esztergom = GeoPlaces.Nearest(47.7928, 18.7415);
+        Assert.Equal(("Esztergom", (string?)null), (esztergom!.City, esztergom.GermanCity));
+        Assert.DoesNotContain("CZ/Liberec", GeoPlaces.Matching("Reichenberg").Cities);
+        Localization.Languages.In("de", () =>
+        {
+            Assert.Equal("Liberec", GeoPlaces.CityName("CZ", "Liberec"));
+            Assert.Equal("Esztergom", GeoPlaces.CityName("HU", "Esztergom"));
+            Assert.Equal("Olomouc", GeoPlaces.CityName("CZ", "Olomouc"));
+            Assert.Equal("Pskow", GeoPlaces.CityName("RU", "Pskov")); // the latest of the German names, not "Pleskau"
+            Assert.Equal("Kastilien und León", GeoPlaces.RegionName("ES", "Castille and León")); // not "Nordkastilien"
+            Assert.Equal("Niedersachsen", GeoPlaces.RegionName("DE", "Lower Saxony")); // not "Land Niedersachsen"
+
+            // never the name in plain letters ("Lanus", "Mayaguez"); the stored name with the letters it lacks is taken
+            Assert.Equal("Lanús", GeoPlaces.CityName("AR", "Lanús"));
+            Assert.Equal("Mayagüez", GeoPlaces.RegionName("PR", "Mayagüez"));
+            Assert.Equal("Meißen", GeoPlaces.CityName("DE", "Meissen"));
+            Assert.Equal("Ibbenbüren", GeoPlaces.CityName("DE", "Ibbenbueren"));
+            Assert.Equal("Ukmergė", GeoPlaces.CityName("LT", "Ukmerge"));
+            Assert.Equal("Québec", GeoPlaces.RegionName("CA", "Quebec"));
+
+            // what GeoNames gets wrong (scripts/geonames-de-fixes.tsv)
+            Assert.Equal("Holubivka", GeoPlaces.CityName("UA", "Holubivka")); // not the Soviet "Kirowsk"
+            Assert.Equal("Haltern am See", GeoPlaces.CityName("DE", "Haltern am See")); // not the name before 2001
+            Assert.Equal("Sankt Augustin", GeoPlaces.CityName("DE", "Sankt Augustin"));
+            Assert.Equal("Nouvelle-Aquitaine", GeoPlaces.RegionName("FR", "New Aquitaine")); // not "Neuguitanien"
+            return true;
+        });
+    }
+
+    [Fact]
+    public void A_newer_dump_of_GeoNames_changes_none_of_the_towns_MatPhoto_stores()
+    {
+        // Bludenz has fewer than 15,000 people in the dump of 16.12.2026, Vitebsk is "Viciebsk" there: both stay as before, Vitebsk with its German name
+        var bludenz = GeoPlaces.Nearest(47.1548, 9.8225);
+        Assert.Equal(("Bludenz", "Vorarlberg", "AT"), (bludenz!.City, bludenz.Region, bludenz.CountryCode));
+        var vitebsk = GeoPlaces.Nearest(55.1904, 30.2049);
+        Assert.Equal(("Vitebsk", "Wizebsk"), (vitebsk!.City, vitebsk.GermanCity));
+        Assert.Equal("Wizebsk", Localization.Languages.In("de", () => GeoPlaces.CityName("BY", "Vitebsk")));
+    }
+
+    [Fact]
+    public void The_line_of_a_place_leaves_out_a_region_named_as_its_town_in_either_language()
+    {
+        string In(string language, string? code, string? city, string? region, string? country) => Localization.Languages.In(language, () => GeoPlaces.Line(code, city, region, country));
+
+        // the region Vienna is "Bundesland Wien" in German: left out all the same, as the stored names are the same
+        Assert.Equal("Vienna, Austria", In("en", "AT", "Vienna", "Vienna", "Austria"));
+        Assert.Equal("Wien, Österreich", In("de", "AT", "Vienna", "Vienna", "Austria"));
+        Assert.Equal("Genf, Schweiz", In("de", "CH", "Geneva", "Geneva", "Switzerland"));
+        Assert.Equal("Luxemburg", In("de", "LU", "Luxembourg", "Luxembourg", "Luxembourg"));
+        Assert.Equal("Luxembourg", In("en", "LU", "Luxembourg", "Luxembourg", "Luxembourg"));
+
+        // the three parts otherwise; the country only with its code
+        Assert.Equal("München, Bayern, Deutschland", In("de", "DE", "Munich", "Bavaria", "Germany"));
+        Assert.Equal("Munich, Bavaria, Germany", In("en", "DE", "Munich", "Bavaria", "Germany"));
+        Assert.Equal("Bussolengo, Italien", In("de", "IT", "Bussolengo", null, "Italy"));
+        Assert.Equal("Deutschland", In("de", "DE", null, null, "Germany"));
+        Assert.Equal("Munich, Bavaria", In("de", null, "Munich", "Bavaria", "Germany"));
+        Assert.Equal(string.Empty, In("de", null, null, null, null));
+    }
+
     [Theory]
     [InlineData("album:12", "album", 12L, null)]
     [InlineData("list:4", "list", 4L, null)]

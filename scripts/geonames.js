@@ -1,17 +1,24 @@
 #!/usr/bin/env node
 // Writes the places of MatPhoto (src/MatPhoto/Resources/Geo) from the dumps of GeoNames (https://download.geonames.org/export/dump/, CC BY 4.0):
 //   cities15000.zip (unpacked: cities15000.txt), admin1CodesASCII.txt, countryInfo.txt in one folder; the German names (scripts/geonames-de.js) beside them.
-//   node scripts/geonames.js <folder with the dumps> [<German names: geonameid TAB town|region|country TAB name>]
-// cities.tsv.gz: name, latitude, longitude, country code, region, German name, German region (one town per line; a German name is empty where it is the
-// name itself, the name with a word in brackets, or GeoNames knows none); countries.tsv: code, name, German name (empty likewise). The names of GeoNames are
-// what MatPhoto stores; the German ones are only shown (GeoPlaces). The parts of a town (PPLX, e.g. "Mitte" of Berlin) are left out: a photo in Berlin is in Berlin.
+//   node scripts/geonames.js <folder with the dumps> [<German names: geonameid TAB town|region|country TAB name [TAB name …]>] [--renew]
+// cities.tsv.gz: name, latitude, longitude, country code, region, German name, German region (one town per line); countries.tsv: code, name, German name.
+// The names of GeoNames are what MatPhoto STORES of a photo (Media.City …, the keys place:DE/Munich); the German ones are only shown (GeoPlaces).
+// What is stored does not change with a newer dump: the towns (name, position, country code, region) and the names of the countries stay those already in
+// Resources/Geo – a town that fell under 15,000 people stays (Bludenz), one GeoNames spells anew keeps its name (Vitebsk, now "Viciebsk") – and only the German
+// columns come from the dumps (a town found by its country and name, else at its position; a region by its country and name, else by its town). --renew takes
+// the towns and names of the dumps instead (without the parts of a town, PPLX – a photo in Berlin is in Berlin, not in "Mitte" –, and without the records
+// GeoNames marks as duplicates): that changes the town, region and country MatPhoto stores of a photo from then on – say so in CLAUDE.md.
+// A German name is empty where it says what the stored name says (germanOf); scripts/geonames-de-fixes.tsv corrects what GeoNames gets wrong.
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const [source, germanFile] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const renew = args.includes('--renew');
+const [source, germanFile] = args.filter(a => a !== '--renew');
 if (!source) {
-  console.error('usage: node scripts/geonames.js <folder with cities15000.txt, admin1CodesASCII.txt, countryInfo.txt> [<German names>]');
+  console.error('usage: node scripts/geonames.js <folder with cities15000.txt, admin1CodesASCII.txt, countryInfo.txt> [<German names>] [--renew]');
   process.exit(64);
 }
 
@@ -19,52 +26,142 @@ const target = path.join(__dirname, '..', 'src', 'MatPhoto', 'Resources', 'Geo')
 const lines = file => fs.readFileSync(file, 'utf8').split('\n').map(l => l.replace(/\r$/, '')).filter(l => l.length > 0);
 const clean = text => (text || '').replace(/[\t\r\n]/g, ' ').trim();
 
-// the German names by kind and geonameid; none without the file
+// ---- the German name of a stored name -------------------------------------------------------------------------------------------------------------------
+// the German names by kind and geonameid: those of the best rank, the latest entry of GeoNames first; none without the file
 const german = { town: new Map(), region: new Map(), country: new Map() };
 if (germanFile) {
   for (const line of lines(germanFile)) {
-    const [id, kind, name] = line.split('\t');
-    if (german[kind] && clean(name)) german[kind].set(id.trim(), clean(name));
+    const [id, kind, ...names] = line.split('\t');
+    const found = names.map(clean).filter(n => n.length > 0);
+    if (german[kind] && found.length > 0) german[kind].set(id.trim(), found);
   }
 }
 
-// the German name of a place, or empty where it is the same – or the name with a word in brackets that only tells it apart ("Naples (Florida)",
-// "Winsen (Luhe)"): shown, the name of GeoNames says the same
-const germanOf = (kind, id, name) => {
-  const de = german[kind].get((id || '').trim()) || '';
-  return de === name || (de.startsWith(name + ' (') && de.endsWith(')')) ? '' : de;
+// what GeoNames gets wrong: kind TAB country code TAB stored name TAB German name (empty: shown as stored) TAB why
+const fixes = new Map();
+for (const line of lines(path.join(__dirname, 'geonames-de-fixes.tsv'))) {
+  if (line.startsWith('#')) continue;
+  const [kind, code, name, de] = line.split('\t');
+  fixes.set([kind, code, clean(name)].join('\t'), clean(de));
+}
+
+const marks = /[\u0300-\u036f]/g; // the marks NFD splits off a letter
+const bare = text => text.normalize('NFD').replace(marks, '').toLowerCase(); // "Lanús" → "lanus"
+const spelt = text => text.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').normalize('NFD').replace(marks, ''); // "Meißen" → "meissen"
+// a spelling of the other name in plain letters ("Lanus" of "Lanús", "Meissen" of "Meißen", "Novo mesto" of "Novo Mesto")
+const plainOf = (text, other) => /^[\x20-\x7e]*$/.test(text) && (bare(text) === bare(other) || spelt(text) === spelt(other));
+// the German name is the stored name: the same, or the same with a word in brackets that only tells it apart ("Naples (Florida)", "Winsen (Luhe)")
+const named = (de, name) => de === name || (de.startsWith(name + ' (') && de.endsWith(')'));
+// it says the stored name: that, or the same in plain letters ("Lanus" for "Lanús": the German UI would spell it worse than the English one)
+const says = (de, name) => named(de, name) || plainOf(de, name);
+
+// The German name to show for a stored name, empty where there is none or it says the same (shown as stored). Of the names of the best rank: none where the
+// stored name is one of them – GeoNames knows it as German, the others are older exonyms ("Liberec", not "Reichenberg"; "Esztergom", not "Gran"); the stored
+// name with the letters it lacks ("Ukmergė" for "Ukmerge", "Meißen" for "Meissen"); none where one is the stored name in plain letters ("Pecs" for "Pécs",
+// not "Fünfkirchen"); else the latest that is not another one with a word in front ("Niedersachsen", not "Land Niedersachsen").
+const germanOf = (kind, code, id, stored) => {
+  const name = clean(stored);
+  if (!name) return '';
+  const fix = fixes.get([kind, code, name].join('\t'));
+  if (fix !== undefined) return fix === name ? '' : fix;
+  const names = german[kind].get((id || '').trim()) || [];
+  if (names.length === 0 || names.some(de => named(de, name))) return '';
+  const fuller = names.find(de => !says(de, name) && plainOf(name, de));
+  if (fuller) return fuller;
+  if (names.some(de => says(de, name))) return '';
+  return names.find(de => !names.some(other => other !== de && de.endsWith(' ' + other))) || names[0];
 };
 
-const regions = {};
+// ---- the dumps ------------------------------------------------------------------------------------------------------------------------------------------
+const regions = new Map(); // CC.code → { id, name }
+const regionIds = new Map(); // CC/name → id (null where two regions of a country share it)
 for (const line of lines(path.join(source, 'admin1CodesASCII.txt'))) {
   const p = line.split('\t');
   const name = clean(p[1]);
-  regions[p[0]] = { name, de: germanOf('region', p[3], name) };
+  const id = (p[3] || '').trim();
+  regions.set(p[0], { id, name });
+  for (const n of new Set([name, clean(p[2])])) {
+    const key = p[0].split('.')[0] + '/' + n;
+    regionIds.set(key, regionIds.has(key) && regionIds.get(key) !== id ? null : id);
+  }
 }
 
-const countries = [];
+const countryIds = new Map(); // CC → { id, name }
 for (const line of lines(path.join(source, 'countryInfo.txt'))) {
   if (line.startsWith('#')) continue;
   const p = line.split('\t');
-  const name = clean(p[4]);
-  countries.push([p[0], name, germanOf('country', p[16], name)].join('\t'));
+  countryIds.set(p[0], { id: (p[16] || '').trim(), name: clean(p[4]) });
 }
 
-const towns = [];
-let townsDe = 0;
+const dump = [];
 for (const line of lines(path.join(source, 'cities15000.txt'))) {
   const p = line.split('\t');
   if (p[7] === 'PPLX') continue;
   const name = clean(p[1]);
   if (/DUPLICATE OF|:\/\//i.test(name)) continue; // a record GeoNames marked as the twin of another ("Redford DUPLICATE OF https://…")
-  const region = regions[p[8] + '.' + p[10]] || { name: '', de: '' };
-  const de = germanOf('town', p[0], name);
-  if (de) townsDe++;
-  towns.push([name, (+p[4]).toFixed(4), (+p[5]).toFixed(4), p[8], region.name, de, region.de].join('\t'));
+  dump.push({ id: p[0].trim(), name, lat: +p[4], lon: +p[5], code: p[8], region: regions.get(p[8] + '.' + p[10]) || { id: '', name: '' } });
 }
 
+// ---- what is stored: the towns and the names of the countries of now, or those of the dumps with --renew --------------------------------------------------
+const citiesFile = path.join(target, 'cities.tsv.gz');
+const countriesFile = path.join(target, 'countries.tsv');
+const keep = !renew && fs.existsSync(citiesFile) && fs.existsSync(countriesFile);
+
+const km = (a, b) => {
+  const rad = Math.PI / 180;
+  const h = Math.sin((b.lat - a.lat) * rad / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin((b.lon - a.lon) * rad / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
+};
+const byName = new Map();
+const byCountry = new Map();
+for (const t of dump) {
+  for (const [map, key] of [[byName, t.code + '/' + t.name], [byCountry, t.code]]) {
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(t);
+  }
+}
+
+// the town of the dumps a stored town is: of its country and name the nearest within 25 km, else one of its country within 2 km (spelt anew where it lies)
+const counted = { name: 0, position: 0, none: 0 };
+const townOf = town => {
+  const nearest = (pool, limit) => pool.reduce((best, t) => { const d = km(town, t); return d < best.d ? { t, d } : best; }, { t: null, d: limit }).t;
+  const byItsName = nearest(byName.get(town.code + '/' + town.name) || [], 25);
+  const found = byItsName || nearest(byCountry.get(town.code) || [], 2);
+  counted[byItsName ? 'name' : found ? 'position' : 'none']++;
+  return found;
+};
+
+let stored;
+let countryNames;
+if (keep) {
+  stored = zlib.gunzipSync(fs.readFileSync(citiesFile)).toString('utf8').split('\n').filter(l => l.length > 0).map(line => {
+    const p = line.split('\t');
+    return { name: p[0], latText: p[1], lonText: p[2], lat: +p[1], lon: +p[2], code: p[3], region: p[4] || '' };
+  });
+  countryNames = lines(countriesFile).map(line => line.split('\t')).map(p => [p[0], p[1]]);
+} else {
+  stored = dump.map(t => ({ name: t.name, latText: t.lat.toFixed(4), lonText: t.lon.toFixed(4), lat: t.lat, lon: t.lon, code: t.code, region: t.region.name, town: t }));
+  countryNames = [...countryIds].map(([code, c]) => [code, c.name]);
+}
+
+const towns = [];
+let townsDe = 0;
+const regionsDe = new Set();
+for (const town of stored) {
+  const found = town.town || (keep ? townOf(town) : null);
+  const regionId = regionIds.get(town.code + '/' + clean(town.region)) || (found ? found.region.id : '');
+  const de = germanOf('town', town.code, found && found.id, town.name);
+  const regionDe = town.region ? germanOf('region', town.code, regionId, town.region) : '';
+  if (de) townsDe++;
+  if (regionDe) regionsDe.add(town.code + '/' + town.region);
+  towns.push([town.name, town.latText, town.lonText, town.code, town.region, de, regionDe].join('\t'));
+}
+
+const countries = countryNames.map(([code, name]) => [code, name, germanOf('country', code, (countryIds.get(code) || {}).id, name)].join('\t')).sort();
+
 fs.mkdirSync(target, { recursive: true });
-fs.writeFileSync(path.join(target, 'cities.tsv.gz'), zlib.gzipSync(towns.join('\n') + '\n', { level: 9 }));
-fs.writeFileSync(path.join(target, 'countries.tsv'), countries.sort().join('\n') + '\n');
+fs.writeFileSync(citiesFile, zlib.gzipSync(towns.join('\n') + '\n', { level: 9 }));
+fs.writeFileSync(countriesFile, countries.join('\n') + '\n');
 const countriesDe = countries.filter(c => c.split('\t')[2]).length;
-console.log(`${towns.length} towns (${townsDe} with a German name of their own), ${countries.length} countries (${countriesDe}) written to ${target}`);
+console.log(`${towns.length} towns${keep ? ` kept (found in the dumps by name ${counted.name}, by position ${counted.position}, not ${counted.none})` : ' of the dumps'}, `
+  + `${townsDe} with a German name of their own, ${regionsDe.size} regions with one; ${countries.length} countries (${countriesDe}) written to ${target}`);

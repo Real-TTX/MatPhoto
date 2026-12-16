@@ -194,27 +194,66 @@ public sealed class LibraryDbTests : IAsyncLifetime
 
         // nothing stored changed
         Assert.Equal(["Bussolengo", "Munich", "Munich"], await db.Media.OrderBy(m => m.City).Select(m => m.City!).ToListAsync());
+    }
 
-        // the place line of the viewer's info and its link
-        static (string? Value, string? Href) Place(MediaDetail? detail)
+    [DbFact]
+    public async Task The_suggestions_of_the_search_and_the_viewer_name_a_place_in_the_language_of_the_person()
+    {
+        var (storage, anna, ben) = await SetUpAsync();
+        await ScanAsync(storage.Id);
+        var db = _database!.Db;
+
+        // as the scan stores them: the wedding in Milan, the lake in Vienna – a region named as its town, "Bundesland Wien" in German
+        await db.Media.Where(m => m.FileName.StartsWith("IMG_")).ExecuteUpdateAsync(u => u.SetProperty(m => m.City, "Milan").SetProperty(m => m.Region, "Lombardy")
+            .SetProperty(m => m.Country, "Italy").SetProperty(m => m.CountryCode, "IT"));
+        await db.Media.Where(m => m.FileName == "PXL_1.jpg").ExecuteUpdateAsync(u => u.SetProperty(m => m.City, "Vienna").SetProperty(m => m.Region, "Vienna")
+            .SetProperty(m => m.Country, "Austria").SetProperty(m => m.CountryCode, "AT"));
+        var (wedding, lake) = (await db.Media.Where(m => m.FileName == "IMG_1.jpg").Select(m => m.Id).SingleAsync(),
+            await db.Media.Where(m => m.FileName == "PXL_1.jpg").Select(m => m.Id).SingleAsync());
+        db.ChangeTracker.Clear();
+
+        // the towns the search of the header bar suggests (/live/suggest): found by the German name and by the stored one in either language, named in the
+        // person's, keyed and linked as stored
+        Task<List<(string Key, string Title, string Country, int Count, string Href)>> SuggestedAsync(string language, string text, long? userId = null)
+            => InAsync(language, async () => (await LibraryService.SuggestPlacesAsync(db, userId ?? anna.Id, text, 4)).Select(p => (p.Key, p.Title, p.Country, p.Count, p.Href)).ToList());
+        var milan = ("IT/Milan", "Mailand", "Italien", 2, "/Explore/View?scope=place%3AIT%2FMilan");
+        Assert.Equal([milan], await SuggestedAsync("de", "Mailand"));
+        Assert.Equal([milan], await SuggestedAsync("de", "mail"));
+        Assert.Equal([milan], await SuggestedAsync("de", "milan"));
+        Assert.Equal([("IT/Milan", "Milan", "Italy", 2, milan.Item5)], await SuggestedAsync("en", "Mailand"));
+        Assert.Equal([("IT/Milan", "Milan", "Italy", 2, milan.Item5)], await SuggestedAsync("en", "Milan"));
+        Assert.Equal([("AT/Vienna", "Wien", "Österreich", 1, "/Explore/View?scope=place%3AAT%2FVienna")], await SuggestedAsync("de", "wien"));
+        Assert.Empty(await SuggestedAsync("de", "München")); // no photo there
+        Assert.Empty(await SuggestedAsync("de", "m")); // too short
+        Assert.Empty(await SuggestedAsync("de", "Mailand", ben.Id)); // Ben sees none of Anna's storage
+
+        // the viewer's line: the region named as its town left out in both languages, the link as stored
+        var hrefVienna = "/Explore/View?scope=place%3AAT%2FVienna";
+        Assert.Equal(("Wien, Österreich", hrefVienna), await InAsync("de", async () => Place(await LibraryService.DetailAsync(db, anna.Id, lake))));
+        Assert.Equal(("Vienna, Austria", hrefVienna), await InAsync("en", async () => Place(await LibraryService.DetailAsync(db, anna.Id, lake))));
+        Assert.Equal(("Mailand, Lombardei, Italien", "/Explore/View?scope=place%3AIT%2FMilan"),
+            await InAsync("de", async () => Place(await LibraryService.DetailAsync(db, anna.Id, wedding))));
+    }
+
+    /// <summary>The place line of the viewer's info and its link.</summary>
+    private static (string? Value, string? Href) Place(MediaDetail? detail)
+    {
+        var info = System.Text.Json.JsonSerializer.SerializeToElement(LibraryEndpoints.Describe(detail!, null, false, false));
+        var row = info.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("icon").GetString() == "map-pin");
+        return (row.GetProperty("value").GetString(), row.GetProperty("href").GetString());
+    }
+
+    private static async Task<T> InAsync<T>(string language, Func<Task<T>> action)
+    {
+        var before = System.Globalization.CultureInfo.CurrentUICulture;
+        System.Globalization.CultureInfo.CurrentUICulture = Languages.UiCulture(language);
+        try
         {
-            var info = System.Text.Json.JsonSerializer.SerializeToElement(LibraryEndpoints.Describe(detail!, null, false, false));
-            var row = info.GetProperty("rows").EnumerateArray().Single(r => r.GetProperty("icon").GetString() == "map-pin");
-            return (row.GetProperty("value").GetString(), row.GetProperty("href").GetString());
+            return await action();
         }
-
-        static async Task<T> InAsync<T>(string language, Func<Task<T>> action)
+        finally
         {
-            var before = System.Globalization.CultureInfo.CurrentUICulture;
-            System.Globalization.CultureInfo.CurrentUICulture = Languages.UiCulture(language);
-            try
-            {
-                return await action();
-            }
-            finally
-            {
-                System.Globalization.CultureInfo.CurrentUICulture = before;
-            }
+            System.Globalization.CultureInfo.CurrentUICulture = before;
         }
     }
 

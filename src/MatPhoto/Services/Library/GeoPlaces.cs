@@ -114,6 +114,34 @@ public static class GeoPlaces
             : fallback ?? code;
     }
 
+    /// <summary>
+    /// The line of a stored place in the UI language: town, region, country ("München, Bayern, Deutschland"; the country only with its code). A part named as
+    /// one before it is left out by the names STORED, not by those shown, so both languages show as many parts: "Vienna, Austria" and "Wien, Österreich" –
+    /// not "Wien, Bundesland Wien, Österreich", the German name of the region Vienna.
+    /// </summary>
+    public static string Line(string? countryCode, string? city, string? region, string? country)
+    {
+        var parts = new List<(string Stored, string Shown)>();
+        void Add(string? stored, string? shown)
+        {
+            var key = (stored ?? shown)?.Trim();
+            if (!string.IsNullOrWhiteSpace(shown) && !string.IsNullOrEmpty(key)
+                && !parts.Any(p => string.Equals(p.Stored, key, StringComparison.OrdinalIgnoreCase) || string.Equals(p.Shown, shown, StringComparison.Ordinal)))
+            {
+                parts.Add((key, shown));
+            }
+        }
+
+        Add(city, CityName(countryCode, city));
+        Add(region, RegionName(countryCode, region));
+        if (!string.IsNullOrEmpty(countryCode))
+        {
+            Add(country, CountryName(countryCode, country));
+        }
+
+        return string.Join(", ", parts.Select(p => p.Shown));
+    }
+
     /// <summary>The code of a country by its stored name ("Germany" → <c>DE</c>; the files of an import keep the name alone), null when GeoNames has none of that name.</summary>
     public static string? CodeOf(string? country)
         => country is null ? null : Data.Value.CountryCodes.GetValueOrDefault(country.Trim());

@@ -384,13 +384,7 @@ public static class LibraryEndpoints
             var take = Math.Clamp(limit ?? 8, 1, 20);
             var albums = await AlbumService.ListAsync(db, me.RequiredId, new AlbumCriteria(text, null, null, "date", true, 1, take), ct);
             var lists = await CollectionService.ListAsync(db, me.RequiredId, new CollectionCriteria(text, null, "name", false, 1, 4), ct);
-            var visible = await StorageAccess.VisibleIdsAsync(db, me.RequiredId, ct);
-            var like = "%" + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
-            var towns = GeoPlaces.Matching(text).Cities.ToArray(); // a town by its German name too ("Mailand" finds Milan)
-            var places = await LibraryService.Kept(LibraryService.Shown(db, visible))
-                .Where(m => m.City != null && (EF.Functions.ILike(m.City, like) || towns.Contains(m.CountryCode + "/" + m.City)))
-                .GroupBy(m => new { m.CountryCode, m.City }).Select(g => new { g.Key.CountryCode, g.Key.City, Country = g.Max(m => m.Country), Count = g.Count() })
-                .OrderByDescending(g => g.Count).Take(4).ToListAsync(ct);
+            var places = await LibraryService.SuggestPlacesAsync(db, me.RequiredId, text, 4, ct); // a town by its German name too ("Mailand" finds Milan)
             var people = await Faces.PeopleService.ListAsync(db, me.RequiredId, new Faces.PeopleCriteria(text, "named", "count", true, 1, 4), ct);
             var groups = new List<object>();
             if (people.Items.Count > 0)
@@ -427,8 +421,7 @@ public static class LibraryEndpoints
                     name = Text.T("Explore.Places"),
                     items = places.Select(p => new
                     {
-                        title = GeoPlaces.CityName(p.CountryCode, p.City), text = GeoPlaces.CountryName(p.CountryCode, p.Country) + " · " + Text.T("Explore.Count", p.Count),
-                        href = "/Explore/View?scope=" + Uri.EscapeDataString($"place:{p.CountryCode}/{p.City}"), icon = "map-pin", kind = "place", id = $"{p.CountryCode}/{p.City}",
+                        title = p.Title, text = p.Country + " · " + Text.T("Explore.Count", p.Count), href = p.Href, icon = "map-pin", kind = "place", id = p.Key,
                     }),
                 });
             }
@@ -936,11 +929,8 @@ public static class LibraryEndpoints
             d.Type == MediaType.Video ? VideoLine(d, videoTools) : null);
         if (share is null && (d.City is not null || d.Latitude is not null))
         {
-            // in the UI language ("München, Bayern, Deutschland"); the link keeps the stored key
-            var place = string.Join(", ", new[]
-            {
-                GeoPlaces.CityName(d.CountryCode, d.City), GeoPlaces.RegionName(d.CountryCode, d.Region), d.CountryCode is null ? null : GeoPlaces.CountryName(d.CountryCode, d.Country),
-            }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct());
+            // in the UI language ("München, Bayern, Deutschland"; "Wien, Österreich" as "Vienna, Austria"); the link keeps the stored key
+            var place = GeoPlaces.Line(d.CountryCode, d.City, d.Region, d.Country);
             var position = d.Latitude is { } lat && d.Longitude is { } lon
                 ? lat.ToString("0.#####", CultureInfo.InvariantCulture) + ", " + lon.ToString("0.#####", CultureInfo.InvariantCulture) + (d.Altitude is { } alt ? $" · {Math.Round(alt).ToString(culture)} m" : string.Empty)
                 : null;
