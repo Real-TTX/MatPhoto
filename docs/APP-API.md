@@ -370,9 +370,12 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   keeps its name, album and `include`. **400** `group` (no group of this import, or the same as `into`), `into` (no group of this import); 409 and 404 as `move`.
 - **`POST import/{token}/cancel`** → `{ "ok": true }`; the import is `cancelled` (an upload's files go) – also during the analysis, which then stops and
   never puts it into review. **409** while it runs or when it is done, 404 for another account's.
-- **`GET import/history`** → `[{ "token", "source", "state", "total", "imported", "skipped", "failed", "createDate", "finishedDate" | null, "automatic" }]`,
-  newest first (at most 1000, as the page) – `source` is the name of the storage, or "Dieses Gerät" for an upload of the web; `automatic`: started by the
-  automatic sorting of a device (an older MatPhoto sends none).
+- **`GET import/history`** → `[{ "token", "source", "state", "total", "imported", "skipped", "failed", "createDate", "finishedDate" | null, "automatic",
+  "path" | null, "library" | null }]`, newest first (at most 1000, as the page) – `source` is the name of the storage, or "Dieses Gerät" for an upload of the
+  web; `automatic`: started by the automatic sorting of a device (an older MatPhoto sends none). Since 16.12.2026 also `path`: the folder imported, relative
+  to its storage (`"Imports/Backup Anna iPhone"`, `""` for its top; an upload of the web into an import folder: its folder there; null for an upload into
+  the data volume), and `library`: the id of the library the files go into (null while none is chosen) – MatPhoto Desktop names a row by the folder and
+  lists only the rows of its library (an older MatPhoto sends neither).
 - **`GET import/waiting`** → `[{ "library": "1", "libraryName": "Familie", "path": "Imports/Backup Anna iPhone", "name": "Backup Anna iPhone", "kind":
   "web|device|other", "device": "7" | null, "deviceName": "iPhone" | null, "count": 128, "bytes": 51234567, "owned": true }]` – what waits for the account in
   the import folders of the libraries it may import into (Editor), the top of the page Import ("Wartet auf dich"): its web uploads (`web`), the backups of its

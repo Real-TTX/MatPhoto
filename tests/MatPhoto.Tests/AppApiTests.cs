@@ -186,7 +186,7 @@ public sealed class AppApiTests : IAsyncLifetime
         int Rejected = 0, int Discarded = 0, bool Inbox = false, bool CanSkip = true, int Waiting = 0, IReadOnlyList<ImportItemDto>? Unreadable = null);
 
     private sealed record ImportRowDto(string Token, string Source, string State, int Total, int Imported, int Skipped, int Failed, DateTimeOffset CreateDate, DateTimeOffset? FinishedDate,
-        bool Automatic = false);
+        bool Automatic = false, string? Path = null, string? Library = null);
 
     // ---- the shapes of the backup of MatPhoto for iOS (docs/DEVICE-BACKUP.md) ----------------------------------------------------------------------------
 
@@ -2473,6 +2473,9 @@ public sealed class AppApiTests : IAsyncLifetime
         var history = await ReadAsync<List<ImportRowDto>>(await api.GetAsync("import/history"));
         Assert.Equal([(copy, "cancelled"), (token, "done")], history.Select(h => (h.Token, h.State)));
         Assert.Equal(("NAS Eingang", 3, 2, 1, 0), (history[1].Source, history[1].Total, history[1].Imported, history[1].Skipped, history[1].Failed));
+
+        // the folder each one read (the top of the storage: empty) and the library its files go into (none chosen for the copy it cancelled)
+        Assert.Equal([("", null), ("Eingang", Library)], history.Select(h => (h.Path, h.Library)));
         Assert.NotNull(history[1].FinishedDate);
         Assert.True(history[0].CreateDate >= history[1].CreateDate);
         Assert.Empty(await ReadAsync<List<ImportRowDto>>(await viewer.GetAsync("import/history")));
@@ -2976,6 +2979,7 @@ public sealed class AppApiTests : IAsyncLifetime
         await worker.RunAsync(automatic.Id, CancellationToken.None);
         var history = await ReadAsync<List<ImportRowDto>>(await api.GetAsync("import/history"));
         Assert.Equal([(automatic.Token.ToString("n"), "done", true, 1), (token, "done", false, 1)], history.Select(h => (h.Token, h.State, h.Automatic, h.Imported)));
+        Assert.All(history, h => Assert.Equal(("Imports/Backup Anna iPhone", Library), (h.Path, h.Library)));
         Assert.Empty(Directory.GetFiles(folder, "*", SearchOption.AllDirectories));
         Assert.Equal(0, await worker.AutoSortAsync(DateTime.UtcNow.AddMinutes(45), CancellationToken.None));
     }

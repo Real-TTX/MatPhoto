@@ -36,8 +36,9 @@ public enum ImportCleanup
     Keep,
 }
 
+/// <summary>An import of the history: where its files came from (a storage and its folder; neither for an upload into the data volume) and the library they went into.</summary>
 public sealed record ImportRow(Guid Token, ImportSource Source, string? SourceName, ImportState State, int TotalCount, int ImportedCount, int SkippedCount, int FailedCount, DateTime CreateDate,
-    DateTime? FinishedDate, bool Automatic = false, string? SourcePath = null);
+    DateTime? FinishedDate, bool Automatic = false, string? SourcePath = null, long? SourceStorageId = null, long? TargetStorageId = null);
 
 /// <summary>An import the person is not done with (analysing or in review): where its files come from and which library they go into.</summary>
 public sealed record OpenImport(Guid Token, ImportState State, ImportSource Source, string? SourceName, string? SourcePath, string? TargetName, int TotalCount, DateTime CreateDate,
@@ -526,12 +527,16 @@ public static class ImportService
     public static async Task<IReadOnlyList<ImportRow>> HistoryAsync(AppDbContext db, long userId, int take, CancellationToken ct = default)
     {
         var rows = await db.ImportSessions.AsNoTracking().Where(s => s.UserId == userId).OrderByDescending(s => s.CreateDate).Take(take)
-            .Select(s => new { s.Token, s.Source, s.SourceStorageId, s.SourcePath, s.State, s.TotalCount, s.ImportedCount, s.SkippedCount, s.FailedCount, s.CreateDate, s.FinishedDate, s.Automatic })
+            .Select(s => new
+            {
+                s.Token, s.Source, s.SourceStorageId, s.SourcePath, s.TargetStorageId, s.State, s.TotalCount, s.ImportedCount, s.SkippedCount, s.FailedCount, s.CreateDate,
+                s.FinishedDate, s.Automatic,
+            })
             .ToListAsync(ct);
         var ids = rows.Where(r => r.SourceStorageId != null).Select(r => r.SourceStorageId!.Value).Distinct().ToList();
         var names = await db.Storages.IgnoreQueryFilters().Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.Name, ct);
         return rows.Select(r => new ImportRow(r.Token, r.Source, r.SourceStorageId is { } id ? names.GetValueOrDefault(id) : null, r.State, r.TotalCount, r.ImportedCount, r.SkippedCount,
-            r.FailedCount, r.CreateDate, r.FinishedDate, r.Automatic, r.SourcePath)).ToList();
+            r.FailedCount, r.CreateDate, r.FinishedDate, r.Automatic, r.SourcePath, r.SourceStorageId, r.TargetStorageId)).ToList();
     }
 
     /// <summary>

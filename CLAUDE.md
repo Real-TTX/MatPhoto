@@ -102,7 +102,7 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   storage with real files: sources and targets – 403 without a library to import into –, the folders, the refusals of the start on their fields, the analysis
   to the review with its groups, duplicates and album choices, the thumbnail, the refusals of the decision on `target.library`, `target.folder`, `group:<id>`
   and `groups`, saved, then started into an album there and a new one, the run to done with the files moved, 409 for a decision or a cancel while it runs, a
-  cancelled import, the history newest first, another account's 404) and Explore (the cards with their covers – the 48 towns and 24 cameras with the most photos, every one with `?all=true` –, the people while the recognition is on, the
+  cancelled import, the history newest first with the folder and the library of each import, another account's 404) and Explore (the cards with their covers – the 48 towns and 24 cameras with the most photos, every one with `?all=true` –, the people while the recognition is on, the
   photos of a year, a camera, a type, the favourites and a person newest first, 400 on `scope` for albums, lists, searches and what cannot be read), the rejected
   photos (`marks.rejectedAt` set by the server through `PUT …/marks` – one the body sends, also of another type, ignored, no 400 –, in the sidecar, the version
   and the change feed, gone with the flag; `rejectedTrashDays` of a library; Explore and its photos without them, `media` with them, `explore/media?scope=rejected`
