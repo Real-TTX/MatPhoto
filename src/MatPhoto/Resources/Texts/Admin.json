@@ -169,6 +169,6 @@
   "About.Keys.Search": { "en": "Search", "de": "Suche" },
   "About.Family": { "en": "MatPhoto is part of the Mat family: sign-in through MatIdentity, mail through MatSMTP, set up and watched by Mattiverse.", "de": "MatPhoto gehört zur Mat-Familie: Anmeldung über MatIdentity, E-Mail über MatSMTP, eingerichtet und überwacht von Mattiverse." },
   "About.Libraries": { "en": "Built with ASP.NET Core, PostgreSQL, MatUi, ImageMagick (Magick.NET), MetadataExtractor, ffmpeg, SMBLibrary, SSH.NET and FluentFTP.", "de": "Gebaut mit ASP.NET Core, PostgreSQL, MatUi, ImageMagick (Magick.NET), MetadataExtractor, ffmpeg, SMBLibrary, SSH.NET und FluentFTP." },
-  "About.Places": { "en": "Places from GeoNames (geonames.org, CC BY 4.0), read offline on this server.", "de": "Orte von GeoNames (geonames.org, CC BY 4.0), offline auf diesem Server gelesen." },
+  "About.Places": { "en": "Places and their German names from GeoNames (geonames.org, CC BY 4.0, a selection), read offline on this server.", "de": "Orte und ihre deutschen Namen von GeoNames (geonames.org, CC BY 4.0, eine Auswahl), offline auf diesem Server gelesen." },
   "About.Author": { "en": "Made by Matthias Schmoldt", "de": "Gemacht von Matthias Schmoldt" }
 }

@@ -331,7 +331,8 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   "position", "name", "startDate", "endDate", "place", "reason": "time|place|folder|screenshots|nodate", "reasonText" (the German words of the page),
   "include", "existingAlbum": { "id", "library", "path" } | null, "itemCount", "items": [{ "id", "fileName", "kind": "photo|video", "takenDate", "city",
   "duplicate", "state": "pending|ready|imported|skipped|failed", "error" }] }], "albumChoices": [{ "id", "library", "path", "name", "startDate" }],
-  "duplicates": [Item], "unreadable": [Item], "inPlace" }`. The duplicates (in the library already, or twice in this import) are never in a group: they are
+  "duplicates": [Item], "unreadable": [Item], "inPlace" }`. `place` (the town most files of the album were taken in, else the country) and `city` are words
+  to show, in German ("München", "Deutschland"; since 16.12.2026 – MatPhoto stores the names of GeoNames, "Munich"). The duplicates (in the library already, or twice in this import) are never in a group: they are
   in **`duplicates`** (`duplicate` true), the files that could not be read in **`unreadable`**; `skipped` counts the duplicates. `albumChoices` (the albums of
   the libraries the account may change near the dates of the import) only while the state is `review`. An import of the web's upload has `source.kind`
   `upload`, `storage` and `path` null and the name "Dieses Gerät". `inPlace`: a library sorted in place (the files are moved within it, the albums go to its
@@ -395,9 +396,10 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
 - **`GET explore`** → `{ "places": [Card], "countries": [Card], "types": [Card], "cameras": [Card], "years": [Card], "people": [Person] }` – what the web page
   Explore shows the account (`LibraryService.ExploreAsync`: the 48 towns and countries, the 24 cameras with the most photos, the types that have photos in the
   order of the page, every year newest first), and the 12 people with the most photos (named first; `[]` while the recognition is switched off). **Card** =
-  `{ "scope": "place:DE/Hamburg", "title": "Hamburg", "subtitle": "Deutschland" | null, "count": 31, "icon": "map-pin", "cover": { "library": "1", "id": "47" }
+  `{ "scope": "place:DE/Munich", "title": "München", "subtitle": "Deutschland" | null, "count": 31, "icon": "map-pin", "cover": { "library": "1", "id": "47" }
   | null }` – `scope` is the text of `explore/media` (`place:DE`, `place:DE/Hamburg`, `camera:<model>`, `year:2023`, a type: `videos`, `screenshots`,
-  `selfies`, `panoramas`, `live`, `animated`, `raw`, `nodate`, `noplace`), `title`/`subtitle` the German words of the page (a camera's subtitle is its make),
+  `selfies`, `panoramas`, `live`, `animated`, `raw`, `nodate`, `noplace`), `title`/`subtitle` the German words of the page (a camera's subtitle is its make; a place by the German name GeoNames knows –
+  the scope keeps the stored one, `place:DE/Munich`, since 16.12.2026),
   `icon` the name of the web's icon, `cover` the photo on the web's card (the one of the card read last, the highest id) – null while it has no thumbnail yet.
   **`?all=true`** (since 8.12.2026): every town, country and camera (up to 2,000 each, `LibraryService.ExploreAllLimit`), the same order – the page "all
   places" of the iOS app; types, years and people as without it. An older MatPhoto ignores the parameter and answers the cards with the most photos.

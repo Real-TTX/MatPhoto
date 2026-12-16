@@ -1041,13 +1041,32 @@ public static class ImportService
         return group;
     }
 
-    /// <summary>The name of a group: the date of its first photo and the town most photos were taken in.</summary>
+    /// <summary>
+    /// The name of a group: the date of its first photo and the town most photos were taken in – named in the language the import works in ("2026.05.03
+    /// München" for a person with German; <see cref="ImportGroup.Place"/> keeps the stored name).
+    /// </summary>
     private static ImportGroup Describe(List<ImportItem> items, string reason, LibraryOptions options)
     {
         var group = new ImportGroup { Reason = reason };
         Recount(group, items);
-        group.Name = AlbumNames.Compose(group.StartDate is { } start ? DateOnly.FromDateTime(start) : null, group.Place, options.AlbumDateFormat);
+        group.Name = AlbumNames.Compose(group.StartDate is { } start ? DateOnly.FromDateTime(start) : null, PlaceName(group.Place, items.Select(i => (i.City, i.Country))),
+            options.AlbumDateFormat);
         return group;
+    }
+
+    /// <summary>
+    /// The place of a group (<see cref="ImportGroup.Place"/>: the stored name of the town most of its files were taken in, else of the country) in the UI
+    /// language: the town in the country of its files, or the country (<see cref="GeoPlaces.Shown"/>).
+    /// </summary>
+    public static string? PlaceName(string? place, IEnumerable<(string? City, string? Country)> files)
+    {
+        if (place is null)
+        {
+            return null;
+        }
+
+        // a town of the files, else (no file has a town of that name) a country
+        return files.FirstOrDefault(f => f.City == place) is { City: not null } town ? GeoPlaces.Shown(town.City, town.Country).City : GeoPlaces.Shown(null, place).Country;
     }
 
     /// <summary>
@@ -1106,15 +1125,14 @@ public static class ImportService
             }
             else
             {
-                // a new group of these files, right after the group of the first one
-                var suggested = Describe(moving, "time", options);
+                // a new group of these files, right after the group of the first one: named as the analysis names them, in the person's language (the API
+                // for apps speaks German) – the town too ("München"); files without a date or a place "Ohne Datum"
+                var language = await LanguageAsync(db, session, ct);
+                var suggested = Languages.In(language, () => Describe(moving, "time", options));
                 var cleaned = AlbumNames.Clean(name ?? string.Empty);
-
-                // files without a date or a place: named as the analysis names them, in the person's language (the API for apps speaks German)
                 var named = cleaned.Length > 0 ? cleaned
                     : suggested.Name.Length > 0 ? suggested.Name
-                    : AlbumNames.Compose(DateOnly.FromDateTime(DateTime.Now), Languages.In(await LanguageAsync(db, session, ct), () => Text.T("Import.Undated")),
-                        options.AlbumDateFormat);
+                    : AlbumNames.Compose(DateOnly.FromDateTime(DateTime.Now), Languages.In(language, () => Text.T("Import.Undated")), options.AlbumDateFormat);
                 target = new ImportGroup { ImportSessionId = session.Id, Name = named, Reason = suggested.Reason, Include = true, Fate = ImportFate.Import };
                 db.ImportGroups.Add(target);
                 await db.SaveChangesAsync(ct);

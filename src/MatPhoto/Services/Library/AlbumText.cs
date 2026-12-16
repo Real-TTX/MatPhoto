@@ -59,11 +59,12 @@ public static class AlbumText
 
     /// <summary>
     /// Where the photos of a group were taken, as information: the towns most photos have (at most <paramref name="max"/>, "+2" for the others) and the country
-    /// when they all lie in one ("Berlin, Potsdam · Germany"); null when no photo knows its place.
+    /// when they all lie in one ("Berlin, Potsdam · Germany"); null when no photo knows its place. The stored names are shown in the UI language
+    /// (<see cref="GeoPlaces.Shown"/>: "München · Deutschland" in German).
     /// </summary>
     public static string? Places(IEnumerable<(string? City, string? Country)> photos, int max = 3)
     {
-        var known = photos.Where(p => p.City is not null || p.Country is not null).ToList();
+        var known = photos.Where(p => p.City is not null || p.Country is not null).Select(p => GeoPlaces.Shown(p.City, p.Country)).ToList();
         if (known.Count == 0)
         {
             return null;

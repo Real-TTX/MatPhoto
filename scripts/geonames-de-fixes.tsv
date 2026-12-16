@@ -1,0 +1,289 @@
+# What scripts/geonames.js shows in German otherwise than GeoNames says (alternateNamesV2.txt marks none of these as historic or colloquial) or its rules
+# would show (a real German name in a country whose towns German does not rename); a fix comes before every rule.
+# kind (town|region|country) TAB country code TAB the stored name TAB the German name (empty: shown as stored) TAB why
+town	UA	Holubivka		GeoNames: "Kirowsk", the Soviet name, given up in 2016
+town	DE	Haltern am See		GeoNames: "Haltern in Westfalen", the name before 2001
+town	DE	Sankt Augustin		GeoNames: "St. Augustin", a short form of the official name
+region	FR	New Aquitaine	Nouvelle-Aquitaine	GeoNames: "Neuguitanien", a typo
+town	TD	N'Djamena		GeoNames: "Indschamina", a transcription nobody uses
+town	DZ	Chlef		GeoNames: "asch-Schalif" beside the old "Ech Cheliff"; German uses Chlef
+town	RU	Mineralnye Vody	Mineralnyje Wody	GeoNames: "Mineralny Vody", neither German nor English
+town	UA	Ovruch	Owrutsch	GeoNames: "Ovrutj", no German transcription
+town	IQ	Sulaymaniyah	Sulaimaniyya	GeoNames: "Slemani", the Kurdish name
+town	SY	Al Qāmishlī	Qamischli	GeoNames: "Kamischli" beside "Qamischli"
+town	RO	Sighișoara	Schäßburg	GeoNames: "Schässburg" beside "Schäßburg"
+town	IT	Bressanone	Brixen	GeoNames: "Brixen in Südtirol" beside "Brixen"
+region	UA	Zakarpattia	Transkarpatien	GeoNames: "Oblast Sakarpattja" beside "Oblast Transkarpatien"
+region	SY	Deir ez-Zor		GeoNames: "Gouvernement Deir-es-Sor"; the town is "Deir ez-Zor" as stored
+# the word of an administration: what is left without it, or the place it names
+town	CD	Bandundu Province	Bandundu	GeoNames: "Provinz Bandundu", the province
+town	MX	Atlacomulco de Fabela		GeoNames: "Municipio Atlacomulco", the municipality
+town	CZ	Třebíč	Trebitsch	GeoNames: "Trebitsch-Stadt"
+region	BR	Federal District	Distrito Federal	GeoNames: "Distrito Federal"; without its word only "Federal"
+region	DO	Nacional	Distrito Nacional	GeoNames: "Distrito Nacional"; without its word only "Nacional"
+region	NI	North Caribbean Coast	Región Autónoma del Atlántico Norte	GeoNames: "Región Autónoma del Atlántico Norte"; without its word "Autónoma …"
+region	NI	South Caribbean Coast	Región Autónoma del Atlántico Sur	GeoNames: "Región Autónoma del Atlántico Sur"; without its word "Autónoma …"
+region	NP	Gandaki Pradesh		GeoNames: "Province 4", the number it had before its name
+region	VN	Điện Biên Province		GeoNames: "Provinz GJien Bien"; a region of Vietnam as stored (rule 4)
+region	BW	Ngwaketsi		GeoNames: "Southern District", English
+region	BW	North-West		GeoNames: "North West District", English
+# an ancient name
+town	TR	Akhisar		GeoNames: "Thyatira", the ancient city
+town	TR	Aydın		GeoNames: "Tralleis", the ancient city
+town	JO	Jarash		GeoNames: "Gerasa", the ancient city
+town	EG	Şān al Ḩajar al Qiblīyah		GeoNames: "Tanis", the ancient city
+town	PS	Al ‘Ayzarīyah		GeoNames: "Bethanien (Lazarus)", the biblical name
+# another place: the town or district the stored place is a part of, a town beside it, a part of it
+town	CN	Xincheng		GeoNames: "Kuqa", the town it is a part of
+town	CN	Qingnian		GeoNames: "Linqing", the town it is a part of
+town	CN	Tongshan		GeoNames: "Xuzhou", the city it is a district of (a town of its own in Resources/Geo)
+town	CN	Gujangbagh		GeoNames: "Hotan", the town it is a part of
+town	CN	Gutao		GeoNames: "Pingyao", the county it is the seat of
+town	CN	Daliang		GeoNames: "Shunde", the district it is the seat of
+town	ES	Sama		GeoNames: "Langreo", the municipality it is the seat of
+town	EC	Eloy Alfaro		GeoNames: "Durán", the town of the parish
+town	PH	Magugpo Poblacion		GeoNames: "Tagum City", the city it is the centre of
+town	PH	NIA Valencia		GeoNames: "Valencia City", the city it is a part of
+town	ES	San Lorenzo de El Escorial		GeoNames: "El Escorial", the town beside it
+town	PL	Gubin		GeoNames: "Guben", the German town across the Neisse
+town	US	Jurupa Valley		GeoNames: "Mira Loma", a part of it
+town	CZ	Karviná		GeoNames: "Fryštát", a part of it
+town	FR	Paris 06 Luxembourg		GeoNames: "St. Sulpice", a church and quarter in it
+town	VN	Hoa Lư		GeoNames: "Ninh Binh", the city merged into it
+town	KE	Malaba		GeoNames: "Singapur"
+town	KG	Manas		GeoNames: "Dschalalabat", another town
+town	IN	Vellore		GeoNames: "Velur", the name of another town
+town	EG	Sīwah	Siwa	GeoNames: "Oase Siwa", the oasis
+# a name given up or of another language
+town	UA	Sokolohirsk		GeoNames: "Perwomajsk", the Soviet name, given up in 2024
+town	UA	Khrestivka		GeoNames: "Kirowske", the Soviet name, given up in 2016
+town	UA	Yany Kapu		GeoNames: "Krasnoperekopsk", the Soviet name, given up in 2016
+town	IN	Medininagar		GeoNames: "Daltonganj", the name before 2004
+town	IN	Narmadapuram		GeoNames: "Hoshangabad", the name before 2022
+town	IN	Kalaburagi		GeoNames: "Gulbarga", the name before 2014
+town	IN	Prayagraj		GeoNames: "Allahabad", the name before 2018
+town	IN	Puducherry		GeoNames: "Pondicherry", the name before 2006
+town	IN	Guwahati		GeoNames: "Gauhati", the spelling before 1983
+town	ZA	Gqeberha		GeoNames: "Port Elizabeth", the name before 2021
+town	NZ	Whanganui		GeoNames: "Wanganui", the spelling before 2015
+town	IL	Daliyat al Karmel		GeoNames: "Ir haKarmel", the town it formed with Isfiya from 2003 to 2008
+town	MM	Myeik		GeoNames: "Mergui", the name before 1989
+town	MM	Dawei		GeoNames: "Tavoy", the name before 1989
+town	MD	Bender		GeoNames: "Tighina", the Romanian name
+town	ES	Elche		GeoNames: "Elx", the Valencian name; German uses Elche
+town	AL	Peqin		GeoNames: "Pekin"
+town	GH	Kasoa		GeoNames: "Oduponkpehe", the old name of the place
+# a real German name in a country whose towns and regions German does not rename (geonames.js, rule 4: US GB IN VN MX CA AU NZ IE)
+town	IN	New Delhi	Neu-Delhi	the German name of the capital
+town	MX	Mexico City	Mexiko-Stadt	the German name of the capital
+town	VN	Ho Chi Minh City	Ho-Chi-Minh-Stadt	the German name of the city
+region	MX	Mexico City	Mexiko-Stadt	the German name of the capital
+region	US	California	Kalifornien	the German name of the state
+region	US	Pennsylvania	Pennsylvanien	the German name of the state
+region	GB	Scotland	Schottland	the German name of the country
+region	GB	Northern Ireland	Nordirland	the German name of the country
+region	IN	West Bengal	Westbengalen	the German name of the state
+region	IN	Jammu and Kashmir	Jammu und Kaschmir	the German name of the territory
+region	IN	Andaman and Nicobar	Andamanen und Nikobaren	the German name of the islands
+region	AU	Northern Territory	Nordterritorium	the German name of the territory
+region	AU	South Australia	Südaustralien	the German name of the state
+region	AU	Western Australia	Westaustralien	the German name of the state
+region	AU	Tasmania	Tasmanien	the German name of the state
+region	CA	British Columbia	Britisch-Kolumbien	the German name of the province
+region	CA	New Brunswick	Neubraunschweig	the German name of the province
+region	CA	Newfoundland and Labrador	Neufundland und Labrador	GeoNames: "Neufundland", the island alone
+region	CA	Northwest Territories	Nordwest-Territorien	the German name of the territories
+region	CA	Nova Scotia	Neuschottland	the German name of the province
+region	CA	Prince Edward Island	Prinz-Edward-Insel	the German name of the province
+# no German name of today: the name of a German camp, a colony or a time before 1946, a translation or transcription nobody uses, another place
+town	PL	Oświęcim		GeoNames: "Auschwitz", the German camp; the town is Oświęcim
+town	PG	Kokopo		GeoNames: "Herbertshöhe", the colonial name
+town	BR	Ibirama		GeoNames: "Hammonia", the name of the colony
+town	BR	Corupá		GeoNames: "Hansa", the name of the colony
+town	BR	Itajaí		GeoNames: "Itajahy", the old spelling
+town	PL	Łańcut		GeoNames: "Landshut", a name of the Middle Ages
+town	RO	Slobozia		GeoNames: "Freistadt", a translation nobody uses
+town	RU	Zelenogradsk		GeoNames: "Cranz", the name before 1946
+town	RU	Baltiysk		GeoNames: "Pillau", the name before 1946
+town	GR	Palaió Fáliro		GeoNames: "Alt Phaleron", a translation nobody uses
+town	EC	Playas		GeoNames: "General Villamil", the official name, nobody uses it
+town	TW	Chiayi City		GeoNames: "Jiayi Shi", Pinyin with the word for city
+town	ZA	Lydenburg		GeoNames: "Mashishing", a name proposed, not in use
+town	CN	Chifeng		GeoNames: "Tschiföng", a transcription nobody uses
+town	CN	Hami		GeoNames: "Kumul", the Uyghur name
+town	CN	Jiagedaqi		GeoNames: "Jagdaqi", another transcription
+town	CN	Lüshun		GeoNames: "Lüshunkou", the district
+# a region with an English word: as stored
+region	BY	Homyel’ Voblasc’		GeoNames: "Gomel Oblast", English
+region	KE	Nairobi County		GeoNames: "Nairobi City County", English
+region	KZ	Zhetysu Region		GeoNames: "Jetisu Region", English
+# "St." for "Sankt" is German: the rule that takes "St." and "Saint" for one (geonames.js, rule 1) would show the English name
+region	CH	Saint Gallen	St. Gallen	the canton's name; the stored name is English
+# found by reading every German town name left after the rules (16.12.2026): a spelling of another language, a romanization, an old or ancient name, a translation nobody uses
+town	AD	les Escaldes		GeoNames: "Escaldes-Engordany", the parish
+town	AE	Zayed City		GeoNames: "Madīnat Zāyid", the Arabic name
+town	AF	Lashkar Gāh		GeoNames: "Lashkargah", a spelling
+town	AR	Coronel Brandsen		GeoNames: "Oberst Brandsen", a translation nobody uses
+town	AZ	Aghjabadi		GeoNames: "Agdzhabedi", an English transcription of the Russian name
+town	AZ	Fuzuli		GeoNames: "Fizuli", the Russian name
+town	AZ	Ganja		GeoNames: "Gäncä", the Azerbaijani name in the spelling of 1991
+town	AZ	Gazakh		GeoNames: "Qazax", the Azerbaijani name
+town	AZ	Gobu		GeoNames: "Qobu", the Azerbaijani name
+town	AZ	Goygol		GeoNames: "Göygöl", the Azerbaijani name
+town	AZ	Jorat		GeoNames: "Corat", the Azerbaijani name
+town	AZ	Lokbatan		GeoNames: "Lökbatan", the Azerbaijani name
+town	AZ	Mingachevir		GeoNames: "Mingäçevir", the Azerbaijani name in the spelling of 1991
+town	AZ	Shamkhir		GeoNames: "Shamkhor", an English transcription of the Russian name
+town	AZ	Shusha		GeoNames: "Şuşa", the Azerbaijani name
+town	AZ	Sumgayit		GeoNames: "Sumqayıt", the Azerbaijani name
+town	BD	Comilla		GeoNames: "Kumilla", a spelling
+town	BD	Savar		GeoNames: "Sabhar", a spelling
+town	BD	Tungi		GeoNames: "Tongi", a spelling
+town	BG	Vratsa	Wraza	GeoNames: "Vratza", no German transcription
+town	BT	Phuntsholing		GeoNames: "Phuentsholing", a spelling
+town	DZ	Beni Saf		GeoNames: "Bani Ṣāf", a transcription of the Arabic name
+town	DZ	Es Senia		GeoNames: "As-Sāniyya", a transcription of the Arabic name
+town	DZ	Mascara		GeoNames: "Muaskar", the Arabic name
+town	DZ	Skikda		GeoNames: "Sukaikida", the Arabic name
+town	DZ	Souk Ahras		GeoNames: "Souq Ahras", a spelling
+town	EH	Laayoune		GeoNames: "El Aaiún", the Spanish name
+town	ES	Alcoy		GeoNames: "Alcoi", the Valencian name; German uses Alcoy
+town	ES	Sant Joan d'Alacant		GeoNames: "San Juan (bei Alicante)", the Spanish name
+town	ET	Bahir Dar		GeoNames: "Bahar Dar", a spelling
+town	ET	Debre Birhan		GeoNames: "Debre Berhan", a spelling
+town	ET	Dessie		GeoNames: "Dese", a spelling
+town	ET	Shashamane		GeoNames: "Shashemene", a spelling
+town	ET	Yirga ‘Alem		GeoNames: "Irgalem", the Italian name
+town	GH	Obuase		GeoNames: "Obuasi", a spelling
+town	GH	Wankyi		GeoNames: "Wenchi", a spelling
+town	GH	Yegyi		GeoNames: "Yeji", a spelling
+town	IR	Kermanshah	Kermanschah	GeoNames: "Kermānschāh", with the marks of a transcription
+town	IR	Shahrud		GeoNames: "Emamshahr", the name it had after 1979, given up
+town	IR	Shūsh		GeoNames: "Susa", the ancient city
+town	IT	Reggio Calabria		GeoNames: "Reggio di Calabria", the official Italian name; German uses Reggio Calabria
+town	JP	Sanmu		GeoNames: "Sammu", another romanization
+town	KR	Gunsan		GeoNames: "Kunsan", the romanization before 2000
+town	KZ	Stepnogorsk		GeoNames: "Stepnogor", a name cut short
+town	LA	Pakse		GeoNames: "Pakxé", the Lao romanization
+town	LB	Ghazieh		GeoNames: "Ghaziyeh", a spelling
+town	LY	Benghazi	Bengasi	GeoNames: "Banghazi", a transcription; German uses Bengasi
+town	MA	Tinghir		GeoNames: "Tinerhir", the old French spelling
+town	MG	Hell-Ville		GeoNames: "Andoany", the Malagasy name
+town	MM	Mawlamyine		GeoNames: "Mawlamyaing", a spelling
+town	MN	Ulan Bator		GeoNames: "Ulaanbaatar"; the stored name is the German one
+town	MN	Sühbaatar		GeoNames: "Sükhbaatar", an English transcription
+town	MT	San Pawl il-Baħar		GeoNames: "St Paul's Bay", English
+town	MY	Kota Bharu		GeoNames: "Kota Bahru", a misspelling
+town	NG	Awka		GeoNames: "Avka"
+town	NG	Osogbo		GeoNames: "Oshogbo", the old spelling
+town	NP	Pātan		GeoNames: "Lalitpur", the official name; German uses Patan
+town	PK	Jhelum		GeoNames: "Jhelam", a spelling
+town	PK	Lala Musa		GeoNames: "Lalamusa", a spelling
+town	PK	Muridke		GeoNames: "Muridike", a spelling
+town	PK	Rahim Yar Khan		GeoNames: "Rahimyar Khan", a spelling
+town	RO	Comăneşti		GeoNames: "Komanesti", no German name
+town	RU	Rostov Veliky	Rostow Weliki	GeoNames: "Rostow", the name of Rostow am Don too
+town	SD	Dongola		GeoNames: "Dunqula", the Arabic name; German uses Dongola
+town	SD	El Obeid		GeoNames: "Al-Ubayyid", the Arabic name; German uses El Obeid
+town	SD	Kadugli		GeoNames: "Kaduqli", a transcription
+town	SD	Kosti		GeoNames: "Kusti", a transcription
+town	SD	Port Sudan		GeoNames: "Bur Sudan", the Arabic name; German uses Port Sudan
+town	SD	Sennar		GeoNames: "Sannar", a transcription
+town	SD	Suakin		GeoNames: "Sawakin", the Arabic name; German uses Suakin
+town	SD	Tokār		GeoNames: "Taukar", a transcription
+town	SN	Dara		GeoNames: "Dahra", a spelling
+town	SN	Mbaké		GeoNames: "Mbacké", a spelling
+town	SN	Ouro Sogui		GeoNames: "Ourossogui", a spelling
+town	SN	Sébikhotane		GeoNames: "Sébikotane", a spelling
+town	SO	Borama		GeoNames: "Boorama", the Somali spelling
+town	SO	Bu’aale		GeoNames: "Buale", a spelling
+town	SO	Diinsoor		GeoNames: "Dinsor", a spelling
+town	SO	Garoowe		GeoNames: "Garowe", a spelling
+town	SO	Jawhar		GeoNames: "Jowhar", a spelling
+town	SO	Kismayo		GeoNames: "Kismaayo", the Somali spelling
+town	SO	Laascaanood		GeoNames: "Laascanood", a spelling
+town	SS	Rumbek		GeoNames: "Rumbik", a spelling
+town	SS	Wau		GeoNames: "Waw", a spelling
+town	TH	Ban Kamala		GeoNames: "Kamala Beach", the beach
+town	TH	Chai Nat		GeoNames: "Chainat", a spelling
+town	TH	Lop Buri		GeoNames: "Lopburi", a spelling
+town	TH	Nakhon Si Thammarat		GeoNames: "Nakhon Si Tammarat", a spelling
+town	TH	Pathum Thani		GeoNames: "Pathumthani", a spelling
+town	TH	Phatthalung		GeoNames: "Phattalung", a spelling
+town	TH	Sa Kaeo		GeoNames: "Sakaeo", a spelling
+town	TH	Si Sa Ket		GeoNames: "Sisaket", a spelling
+town	TJ	Khorugh		GeoNames: "Khorog", an English transcription of the Russian name
+town	TN	Kairouan		GeoNames: "Qairawān", a transcription of the Arabic name
+town	TR	Doğubayazıt		GeoNames: "Doğubeyazıt", a spelling
+town	TR	Nusaybin		GeoNames: "Nisibis", the ancient city
+town	TR	İnegol		GeoNames: "İnegöl", the Turkish spelling
+town	TW	Yilan		GeoNames: "Ilan", the old romanization
+town	TW	Zhongxing New Village		GeoNames: "Zhongxing Neudorf", a translation nobody uses
+town	UA	Horodok		GeoNames: "Gorodok", the Russian name
+town	UA	Sheptytskyi		GeoNames: "Tscherwonohrad", the Soviet name, given up in 2024
+town	UZ	Fergana		GeoNames: "Fargʻona", the Uzbek name; German uses Fergana
+town	UZ	Samarkand		GeoNames: "Samarqand", the Uzbek name; German uses Samarkand
+town	UZ	Tirmiz		GeoNames: "Termiz", the Uzbek spelling
+town	VE	Las Tejerías		GeoNames: "Tejerias", the name without its article and accent
+town	XK	Podujeva		GeoNames: "Podujevo", the Serbian name
+town	YE	Zinjibār		GeoNames: "Zinjebar", a spelling
+town	ZA	Bhisho		GeoNames: "Bisho", the old spelling
+town	ZA	Germiston		GeoNames: "Germinston", a typo
+# regions found by reading the German region names (16.12.2026): the name of another language or place, a translation nobody uses, an English rest
+region	ID	Bali		GeoNames: "Denpasar", its capital
+region	ID	Central Java	Zentraljava	GeoNames: "Jawa Tengah", the Indonesian name
+region	ID	East Java	Ostjava	GeoNames: "Jawa Timur", the Indonesian name
+region	ID	West Java	Westjava	GeoNames: "Jawa Barat", the Indonesian name
+region	ID	Central Kalimantan	Zentralkalimantan	GeoNames: "Kalimantan Tengah", the Indonesian name
+region	ID	East Kalimantan	Ostkalimantan	GeoNames: "Kalimantan Timur", the Indonesian name
+region	ID	South Kalimantan	Südkalimantan	GeoNames: "Kalimantan Selatan", the Indonesian name
+region	ID	West Kalimantan	Westkalimantan	GeoNames: "Kalimantan Barat", the Indonesian name
+region	ID	Central Sulawesi	Zentralsulawesi	GeoNames: "Sulawesi Tengah", the Indonesian name
+region	ID	North Sulawesi	Nordsulawesi	GeoNames: "Sulawesi Utara", the Indonesian name
+region	ID	South Sulawesi	Südsulawesi	GeoNames: "Sulawesi Selatan", the Indonesian name
+region	ID	Southeast Sulawesi	Südostsulawesi	GeoNames: "Sulawesi Tenggara", the Indonesian name
+region	ID	North Sumatra	Nordsumatra	GeoNames: "Sumatera Utara", the Indonesian name
+region	ID	South Sumatra	Südsumatra	GeoNames: "Sumatera Selatan", the Indonesian name
+region	ID	West Sumatra	Westsumatra	GeoNames: "Sumatera Barat", the Indonesian name
+region	ID	East Nusa Tenggara	Ost-Nusa-Tenggara	GeoNames: "Nusa Tenggara Timur", the Indonesian name
+region	ID	West Nusa Tenggara	West-Nusa-Tenggara	GeoNames: "Nusa Tenggara Barat", the Indonesian name
+region	ML	Sikasso		GeoNames: "Wassoulou", a historic region
+region	SK	Banská Bystrica Region		GeoNames: "Banskobystrický kraj", the Slovak name
+region	SK	Bratislava Region		GeoNames: "Bratislavský kraj", the Slovak name
+region	SK	Košice Region		GeoNames: "Košický kraj", the Slovak name
+region	SK	Nitra Region		GeoNames: "Nitriansky kraj", the Slovak name
+region	SK	Prešov Region		GeoNames: "Prešovský kraj", the Slovak name
+region	SK	Žilina Region		GeoNames: "Žilinský kraj", the Slovak name
+region	SK	Trnava Region		GeoNames: "Tyrnauer Landschaftsverband", a translation nobody uses
+region	MO	Our Lady of Carmo		GeoNames: "Unsere Liebe Frau vom Karmel", a translation nobody uses
+region	MO	Saint Francis Xavier		GeoNames: "Heiliger Franz Xaver", a translation nobody uses
+region	NI	Managua Department	Managua	GeoNames: "Managua-Abteilung", a wrong translation
+region	ER	Northern Red Sea		GeoNames: "Semienawi Kayih Bahri", the Tigrinya name
+region	ER	Southern Red Sea		GeoNames: "Debubawi Kayih Bahri", the Tigrinya name
+region	DZ	Algiers	Algier	GeoNames: "Wilāyat al-Dschazā'ir", a transcription with the word of the province
+region	DZ	Béjaïa		GeoNames: "Wilāyat Bidschāya", a transcription with the word of the province
+region	DZ	Mascara		GeoNames: "Muaskar", the Arabic name
+region	KZ	Almaty Region		GeoNames: "Almaty Oblysy", the Kazakh name
+region	RU	Khanty-Mansia	Autonomer Kreis der Chanten und Mansen	GeoNames: "Autonome Kreis der Chanten und Mansen", a typo
+region	IR	Kermanshah Province	Kermanschah	GeoNames: "Kermānschāh", with the marks of a transcription
+region	MN	Central Aimak		GeoNames: "Zentrales Aymak", a translation nobody uses
+region	PG	National Capital		GeoNames: "Nationale Hauptstadt", a translation nobody uses
+region	HK	Central and Western		GeoNames: "Zentral und West", a translation nobody uses
+region	HK	Eastern District		GeoNames: "Ost", a translation nobody uses
+region	HK	Islands		GeoNames: "Inseln", a translation nobody uses
+region	HK	North District		GeoNames: "Nord", a translation nobody uses
+region	CI	Montagnes		GeoNames: "Berge", a translation nobody uses
+region	CO	Atlántico		GeoNames: "Atlantik", a translation nobody uses
+region	CM	South	Süd	GeoNames: "Kamerun-Sud"
+region	BY	Vitebsk	Wizebsk	GeoNames: "Wizebskaja Woblasz", the Belarusian name with its word
+region	SL	Eastern Province		GeoNames: "Eastern", English
+region	SL	Northern Province		GeoNames: "Northern", English
+region	SL	Southern Province		GeoNames: "Southern", English
+region	SL	Western Area		GeoNames: "Western", English
+region	SS	Northern Bahr al Ghazal		GeoNames: "Northern Bahr el Ghazal", English
+region	SS	Western Bahr al Ghazal		GeoNames: "Western Bahr el Ghazal", English
+region	TZ	Zanzibar Central/South		GeoNames: "Sansibar Zentral/Süd Region", with the English word after it
+region	VE	Distrito Federal		GeoNames: "Bundesbezirk", a translation nobody uses
+region	VI	Saint Thomas Island		GeoNames: "Saint-Thomas-Insel", a translation nobody uses
+town	MX	Acapulco de Juárez	Acapulco	the short name German uses
+town	MX	Texcoco de Mora	Texcoco	the short name German uses

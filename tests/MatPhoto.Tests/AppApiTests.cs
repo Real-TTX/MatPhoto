@@ -2542,6 +2542,27 @@ public sealed class AppApiTests : IAsyncLifetime
     }
 
     [DbFact]
+    public async Task Explore_names_its_places_in_German_and_keeps_their_keys()
+    {
+        var photos = await PhotoIdsAsync();
+        using var api = Client(await SignInAsync(_anna));
+
+        // two photos in Munich as the scan stores them: the names of GeoNames
+        await WithDbAsync(db => db.Media.Where(m => m.Id == photos["IMG_2041.JPG"] || m.Id == photos["IMG_2047.JPG"]).ExecuteUpdateAsync(u => u.SetProperty(m => m.City, "Munich")
+            .SetProperty(m => m.Region, "Bavaria").SetProperty(m => m.Country, "Germany").SetProperty(m => m.CountryCode, "DE")));
+
+        // the words of the cards in the API's language, the scopes as stored – and they find the photos
+        var explore = await ReadAsync<ExploreDto>(await api.GetAsync("explore"));
+        var newest = new MediaRefDto(Library, Math.Max(photos["IMG_2041.JPG"], photos["IMG_2047.JPG"]).ToString()); // the cover: the last one read
+        Assert.Equal(new ExploreCardDto("place:DE/Munich", "München", "Deutschland", 2, "map-pin", newest), Assert.Single(explore.Places));
+        Assert.Equal(new ExploreCardDto("place:DE", "Deutschland", null, 2, "globe", newest), Assert.Single(explore.Countries));
+        Assert.Equal(2, (await ReadAsync<List<MediaRefDto>>(await api.GetAsync("explore/media?scope=" + Uri.EscapeDataString("place:DE/Munich")))).Count);
+        Assert.Equal(2, (await ReadAsync<List<MediaRefDto>>(await api.GetAsync("explore/media?scope=place:DE"))).Count);
+        Assert.Empty(await ReadAsync<List<MediaRefDto>>(await api.GetAsync("explore/media?scope=" + Uri.EscapeDataString("place:DE/München"))));
+        Assert.Equal(["Munich", "Munich"], await WithDbAsync(db => db.Media.Where(m => m.City != null).Select(m => m.City!).ToListAsync()));
+    }
+
+    [DbFact]
     public async Task Explore_all_has_every_place_and_camera_not_only_those_with_the_most_photos()
     {
         var photos = await PhotoIdsAsync();
@@ -3359,10 +3380,11 @@ public sealed class AppApiTests : IAsyncLifetime
             await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
         }
 
-        // the town of D (the analysis read none: the photos have no position); D rejected of its own
-        await WithDbAsync(db => db.ImportItems.Where(i => i.FileName == "IMG_D.JPG").ExecuteUpdateAsync(u => u.SetProperty(i => i.City, "Hamburg")));
+        // the town of D as GeoNames names it (the analysis read none: the photos have no position) – the API speaks German: "München"; D rejected of its own
+        await WithDbAsync(db => db.ImportItems.Where(i => i.FileName == "IMG_D.JPG").ExecuteUpdateAsync(u => u.SetProperty(i => i.City, "Munich").SetProperty(i => i.Country, "Germany")));
         var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
         var file = review.Groups.SelectMany(g => g.Items).ToDictionary(i => i.FileName, i => i.Id);
+        Assert.Equal("München", review.Groups.SelectMany(g => g.Items).Single(i => i.FileName == "IMG_D.JPG").City);
         var unreadable = Assert.Single(review.Unreadable!).Id;
         Assert.Equal(3, review.Groups.Count);
         var (first, fifth, tenth) = (review.Groups[0], review.Groups[1], review.Groups[2]);
@@ -3396,7 +3418,7 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal([(first.Id, 1, first.Name), (fifth.Id, 2, fifth.Name), (tenth.Id, 3, tenth.Name)], moved.Groups.Select(g => (g.Id, g.Position, g.Name)));
         Assert.Equal((new DateTime(2026, 12, 1, 10, 0, 0), new DateTime(2026, 12, 1, 10, 0, 0), (string?)null, "time"),
             (moved.Groups[0].StartDate!.Value, moved.Groups[0].EndDate!.Value, moved.Groups[0].Place, moved.Groups[0].Reason));
-        Assert.Equal((new DateTime(2026, 12, 1, 11, 0, 0), new DateTime(2026, 12, 5, 11, 0, 0), "Hamburg", "place", 3),
+        Assert.Equal((new DateTime(2026, 12, 1, 11, 0, 0), new DateTime(2026, 12, 5, 11, 0, 0), "München", "place", 3),
             (moved.Groups[1].StartDate!.Value, moved.Groups[1].EndDate!.Value, moved.Groups[1].Place, moved.Groups[1].Reason, moved.Groups[1].ItemCount));
         Assert.True(await ChangedAsync() > DateTime.UtcNow.AddMinutes(-5));
 
@@ -3405,19 +3427,21 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal([first.Name, fifth.Name, "Oma 80", tenth.Name], created.Groups.Select(g => g.Name));
         Assert.Equal([1, 2, 3, 4], created.Groups.Select(g => g.Position));
         var oma = created.Groups[2];
-        Assert.Equal(("place", "Hamburg", new DateTime(2026, 12, 5, 10, 0, 0), true, "import"), (oma.Reason, oma.Place, oma.StartDate!.Value, oma.Include, oma.Fate));
+        Assert.Equal(("place", "München", new DateTime(2026, 12, 5, 10, 0, 0), true, "import"), (oma.Reason, oma.Place, oma.StartDate!.Value, oma.Include, oma.Fate));
+        Assert.Equal(["Munich"], await WithDbAsync(db => db.ImportGroups.Where(g => g.Name == "Oma 80").Select(g => g.Place!).ToListAsync())); // stored as GeoNames names it
         Assert.Equal(new (string, string?)[] { ("IMG_C.JPG", null), ("IMG_D.JPG", "reject") }, oma.Items.Select(i => (i.FileName, i.Fate)).OrderBy(x => x.FileName));
         Assert.Equal(["IMG_B.JPG"], created.Groups[1].Items.Select(i => i.FileName));
 
-        // A into a new album without a name: named as the analysis would; its album is left empty and goes
+        // A (in Munich too) into a new album without a name: named as the analysis would, in the person's language; its album is left empty and goes
+        await WithDbAsync(db => db.ImportItems.Where(i => i.FileName == "IMG_A.JPG").ExecuteUpdateAsync(u => u.SetProperty(i => i.City, "Munich").SetProperty(i => i.Country, "Germany")));
         var named = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(move, new { items = new[] { file["IMG_A.JPG"] } }, Json));
-        Assert.Equal(["2026.12.01", fifth.Name, "Oma 80", tenth.Name], named.Groups.Select(g => g.Name));
+        Assert.Equal(["2026.12.01 München", fifth.Name, "Oma 80", tenth.Name], named.Groups.Select(g => g.Name));
         Assert.DoesNotContain(named.Groups, g => g.Id == first.Id);
         Assert.Equal([1, 2, 3, 4], named.Groups.Select(g => g.Position));
 
         // the album of B merged into the 10th: B goes there, the album is gone
         var merged = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(merge, new { group = fifth.Id, into = tenth.Id }, Json));
-        Assert.Equal(["2026.12.01", "Oma 80", tenth.Name], merged.Groups.Select(g => g.Name));
+        Assert.Equal(["2026.12.01 München", "Oma 80", tenth.Name], merged.Groups.Select(g => g.Name));
         Assert.Equal([1, 2, 3], merged.Groups.Select(g => g.Position));
         Assert.Equal((new DateTime(2026, 12, 1, 11, 0, 0), new DateTime(2026, 12, 10, 10, 0, 0), 2), (merged.Groups[2].StartDate!.Value, merged.Groups[2].EndDate!.Value,
             merged.Groups[2].ItemCount));
@@ -3448,7 +3472,7 @@ public sealed class AppApiTests : IAsyncLifetime
         await worker.RunAsync(session, CancellationToken.None);
         Assert.Equal(("done", 5), ((await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).State, (await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).Imported));
         Assert.Equal(["IMG_C.JPG", "IMG_D.JPG"], Directory.GetFiles(Path.Combine(Photos, "Oma 80"), "*.JPG").Select(Path.GetFileName).Order(StringComparer.Ordinal));
-        Assert.True(File.Exists(Path.Combine(Photos, "2026.12.01", "IMG_A.JPG")));
+        Assert.True(File.Exists(Path.Combine(Photos, "2026.12.01 München", "IMG_A.JPG")));
         Assert.Equal(["IMG_B.JPG", "IMG_E.JPG"], Directory.GetFiles(Path.Combine(Photos, tenth.Name), "*.JPG").Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Equal(PhotoFlag.Reject, XmpSidecar.Read(await File.ReadAllTextAsync(Path.Combine(Photos, "Oma 80", "IMG_D.JPG.xmp")))!.Marks.Flag);
     }
