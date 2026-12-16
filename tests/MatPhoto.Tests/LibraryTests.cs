@@ -443,7 +443,8 @@ public sealed class LibraryTests
             Assert.Equal("Meerut", GeoPlaces.CityName("IN", "Meerut")); // not "Merath"
             Assert.Equal("Hoi An", GeoPlaces.CityName("VN", "Hoi An")); // not "Hội An"
             Assert.Equal("Kaneohe", GeoPlaces.CityName("US", "Kaneohe")); // not "Kāne‘ohe"
-            Assert.Equal("Acapulco de Juárez", GeoPlaces.CityName("MX", "Acapulco de Juárez")); // not "Acapulco"
+            Assert.Equal("Taxco de Alarcón", GeoPlaces.CityName("MX", "Taxco de Alarcón")); // not "Taxco"
+            Assert.Equal("Acapulco", GeoPlaces.CityName("MX", "Acapulco de Juárez")); // the short name German uses, a fix
             Assert.Equal("Kalgoorlie", GeoPlaces.CityName("AU", "Kalgoorlie")); // not "Kalgoorlie-Boulder"
             Assert.Equal("Waikato Region", GeoPlaces.RegionName("NZ", "Waikato Region")); // not "Waikato"
             Assert.Equal("Neu-Delhi", GeoPlaces.CityName("IN", "New Delhi"));
