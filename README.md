@@ -38,7 +38,7 @@ PostgreSQL, part of the Mat family.
 | | |
 |---|---|
 | ![The timeline: months and days in justified rows](docs/images/photos.png) | ![The viewer with the info: camera, place found offline, album folder](docs/images/viewer.png) |
-| ![Explore: places, countries, types](docs/images/explore.png) | ![The smart import: albums suggested by time and place](docs/images/import.png) |
+| ![Explore: places, countries, types](docs/images/explore.png) | ![The import: albums suggested by time and place](docs/images/import.png) |
 | ![Duplicates: the same file, side by side](docs/images/duplicates.png) | ![On a phone in dark mode](docs/images/phone-viewer.png) |
 
 ![A camera AVI (MJPEG with PCM sound) converted for the browser, playing in its own player](docs/images/video.png)

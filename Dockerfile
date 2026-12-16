@@ -46,7 +46,7 @@ RUN BUILD_DATE="${BuildDate:-$(date -u +%Y%m%d)}" && \
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 
 LABEL org.opencontainers.image.title="MatPhoto" \
-      org.opencontainers.image.description="Fotos und Videos aus deinen Speichern (NAS, SMB, WebDAV): Alben als Ordner, Listen, Orte, Duplikate und ein kluger Import" \
+      org.opencontainers.image.description="Fotos und Videos aus deinen Speichern (NAS, SMB, WebDAV): Alben als Ordner, Listen, Orte, Duplikate und ein Import mit Albumvorschlägen" \
       org.opencontainers.image.source="https://github.com/Real-TTX/MatPhoto"
 
 # ffmpeg reads the videos (their facts and a frame for the thumbnail); libgomp1 is the OpenMP of ImageMagick (Magick.NET brings ImageMagick itself, with HEIC and RAW)
