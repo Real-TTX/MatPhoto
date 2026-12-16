@@ -28,8 +28,11 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
     [BindProperty] public List<GroupInput> Groups { get; set; } = [];
 
-    /// <summary>The fates of single files (import.js): JSON <c>{ "12": "reject" }</c> – <c>import</c>, <c>reject</c>, <c>discard</c>, <c>skip</c>,
-    /// <c>keep</c> (taken out of *Aussortieren*), empty (as its album).</summary>
+    /// <summary>
+    /// The fates of single files (import.js): JSON <c>{ "12": "reject" }</c> – <c>import</c> (a file a rule names leaves *Aussortieren*), <c>reject</c>
+    /// (of a file whose rule rejects it: the rule's), <c>reject-own</c> (the person's reject of a file whose rule rejects it: it leaves *Aussortieren*, and an
+    /// album skipped does not hold it back), <c>discard</c>, <c>skip</c>, <c>keep</c> (as its album, taken out of *Aussortieren*), empty (as its album).
+    /// </summary>
     [BindProperty] public string ItemFates { get; set; } = string.Empty;
 
     /// <summary>A button of *Aussortieren*: every file there <c>discard</c>, <c>reject</c> or <c>keep</c>.</summary>
@@ -89,15 +92,37 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
             .FirstOrDefault(name => name.Length > 0) ?? group.Name;
 
     /// <summary>The fate a file has of its own as import.js keeps it (<c>keep</c>: taken out of *Aussortieren*, as its album), empty: as its album.</summary>
-    public static string OwnFate(ImportItemView item) => item.Fate is { } own && !(item.RuleDismissed && own == ImportFate.Import) ? FateName(own) : item.RuleDismissed ? "keep" : string.Empty;
+    public static string OwnFate(ImportItemView item) => item.Fate is { } own ? FateName(own) : item.RuleDismissed ? "keep" : string.Empty;
 
     /// <summary>The fates of the files as import.js starts with them (those of their own and those taken out of *Aussortieren*); after a refusal those posted.</summary>
     public string ItemFatesJson() => System.Text.Json.JsonSerializer.Serialize(postedFates ?? Import.Groups.SelectMany(g => g.Items)
         .Where(i => i.Fate is not null || i.RuleDismissed)
         .ToDictionary(i => i.Id.ToString(CultureInfo.InvariantCulture), OwnFate));
 
-    /// <summary>The action of a file as its tiles show it: after a refusal (nothing was saved) the one posted, else the one stored.</summary>
+    /// <summary>The fate of a file as import.js keeps it: after a refusal (nothing was saved) the one posted, else the one stored.</summary>
     public string FateOf(ImportItemView item) => postedFates?.GetValueOrDefault(item.Id.ToString(CultureInfo.InvariantCulture)) ?? OwnFate(item);
+
+    /// <summary>
+    /// The action of a file as its tiles show it – what the run does (<see cref="ImportService.Imports"/>, <see cref="ImportService.Discards"/>), as import.js
+    /// shows it after a change: its own action (the person's reject as a reject), empty or <c>keep</c> as its album; a reject its rule gave waits with an album
+    /// skipped (shown as the album: empty), a discard it gave acts there too.
+    /// </summary>
+    public string ShownFate(ImportItemView item)
+    {
+        var fate = FateOf(item);
+        if (fate == "reject-own")
+        {
+            return "reject";
+        }
+
+        var ruleGave = fate == "reject" && item.Rule is not null && !item.RuleDismissed && item.RuleAction == InboxRuleAction.Reject;
+        return ruleGave && GroupOf(item) is { } group && Shown(group).Action == "skip" ? string.Empty : fate;
+    }
+
+    private Dictionary<long, ImportGroupView>? groupsOfItems;
+
+    private ImportGroupView? GroupOf(ImportItemView item)
+        => (groupsOfItems ??= Import.Groups.SelectMany(g => g.Items.Select(i => (i.Id, Group: g))).ToDictionary(x => x.Id, x => x.Group)).GetValueOrDefault(item.Id);
 
     /// <summary>
     /// What the card of a group shows – its name, album, action and heading: after a refusal (nothing was saved) what the person posted, so no change is lost,
@@ -286,9 +311,15 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
         return null;
     }
 
+    /// <summary>
+    /// What a value of <see cref="ItemFates"/> decides: Importieren takes a file a rule names out of *Aussortieren* (as the apps do: in an album skipped it is
+    /// imported all the same), and so does the person's reject of a file whose rule rejects it (<c>reject-own</c>: the reject is theirs, an album skipped does
+    /// not hold it back); a <c>reject</c> or <c>discard</c> sent as it was leaves the file as it is.
+    /// </summary>
     private static ImportItemDecision ItemDecision(long id, string? fate) => fate switch
     {
-        "import" => new(id, ImportFate.Import),
+        "import" => new(id, ImportFate.Import, Dismissed: true),
+        "reject-own" => new(id, ImportFate.Reject, Dismissed: true),
         "reject" => new(id, ImportFate.Reject),
         "discard" => new(id, ImportFate.Discard),
         "skip" => new(id, ImportFate.Skip),

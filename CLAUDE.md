@@ -199,7 +199,8 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
 - **Real tests are end to end in a browser** (Playwright's own headless shell via `__launchTarget()`): scan, grid, viewer (keys, swipe), favourites, lists, import
   (`tests/e2e/walk.js`: the samples' `Inbox` moved into `Imports/Kamera` before the first scan, *Einsortieren* from *Wartet auf dich*, the review – Enter
   in a field sends nothing, an album skipped, the viewer's X, Ablehnen of a selection and *Wie das Album*, a photo moved, a new album of a Shift range, a
-  merge, a move refused and the form still posting to the page itself, *Weiter prüfen*, the 44 px box and the tap that selects on a phone, the warning before
+  merge, a move refused and the form still posting to the page itself, a reject the import rules gave – shown in an album imported, waiting with an
+  album skipped, Ablehnen and Importieren the person's own and imported out of it –, *Weiter prüfen*, the 44 px box and the tap that selects on a phone, the warning before
   leaving – the run with "… warten weiter", the card named by its album, and the folder waiting again; screenshots of the review light/dark, wide and 390
   px), duplicates, a phone (390 px), dark mode. `MATPHOTO_URL`,
   `MATPHOTO_STORAGE` (the sample folder as the server sees it) and `MATPHOTO_SAMPLE` (on this disk) let it run against MatPhoto started natively.
@@ -406,7 +407,10 @@ start false, then `MoveItemsAsync`/`MergeGroupsAsync`, back to the album's ancho
 handler a refused move, merge or save was rendered at), and its first submit button is a disabled one: Enter in a field submits nothing (it would press the
 first item of a menu, a merge). The viewer steps through the files of the albums only (a duplicate through the duplicates) with Importieren (U), Ablehnen
 (X), Verwerfen (Delete), Überspringen (S), *Wie das Album* and *Verschieben nach …*; a file's own action is pressed, its album's marked (*Wie das Album*: a
-file a rule gave an action leaves *Aussortieren*, `keep`, as in MatPhoto Desktop). An upload not finished (collecting: the page that sent it was closed)
+file a rule gave an action leaves *Aussortieren*, `keep`, as in MatPhoto Desktop). A tile shows what the run does (`ShownFate`, import.js `shown`:
+MatPhoto's `ImportService.Imports`/`Discards`): a reject a rule gave waits with an album skipped (shown as the album), a discard it gave acts there too;
+Importieren posts `import`, which takes a file a rule names out of *Aussortieren* (as the apps: imported out of an album skipped), and Ablehnen of a file its
+rule rejects `reject-own` (the person's reject, out of *Aussortieren*, not held back by an album skipped). An upload not finished (collecting: the page that sent it was closed)
 shows "{n} Dateien hochgeladen" with *Hochgeladene Dateien prüfen* (`OnPostAnalyze`) and *Import abbrechen*; the worker analyses it by itself 30 minutes
 after its last file (`ImportService.StartAbandonedUploadsAsync`). Counts say "1 Datei", never "1 Dateien" (`L.N`/`Text.N`/`tn`: the key `.One` for one, a
 test checks every key used so). Leaving with changes asks first

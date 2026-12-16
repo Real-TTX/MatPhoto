@@ -204,9 +204,10 @@ if (storageForm) {
 // ---- the review --------------------------------------------------------------------------------------------------------------------
 // The albums the analysis suggests, each a card: its name (the heading follows the field), the album it goes into, its action. A file may have an action of
 // its own (Importieren, Ablehnen, Verwerfen, Überspringen; none: as its album – "Wie das Album") – the hidden field ItemFates carries them to the server,
-// every tile of the file (in its album and under Aussortieren) shows it, and its name says it. Files are selected by their box (Shift: a range, Ctrl or Cmd on the picture: one more); the bar of the
-// selection gives them an action or moves them (the form is posted: the server saves it, then moves). Nothing is saved before the form is sent: leaving the
-// page with changes asks first.
+// every tile of the file (in its album and under Aussortieren) shows what the run does with it (MatPhoto's ImportService.Imports/Discards: a reject its
+// rule gave waits with an album skipped, the person's own action does not), and its name says it. Files are selected by their box (Shift: a range, Ctrl
+// or Cmd on the picture: one more); the bar of the selection gives them an action or moves them (the form is posted: the server saves it, then moves).
+// Nothing is saved before the form is sent: leaving the page with changes asks first.
 
 const review = document.querySelector('[data-import-review]');
 const fateField = review?.querySelector('[data-item-fates]');
@@ -218,27 +219,49 @@ let leaving = false;
 /** The tiles of a file: in its album and, when a rule names it, under Aussortieren. */
 const tilesOf = id => review.querySelectorAll(`[data-import-item="${id}"]:not([data-kind="duplicate"])`);
 
+/** The card of the album a file is in (also for its copy under Aussortieren). */
+const albumOfFile = id => review.querySelector(`[data-kind="group"][data-import-item="${id}"]`)?.closest('[data-group]');
+
+/**
+ * What a tile shows of a file's fate (ReviewModel.ShownFate): its own action – the person's reject (reject-own) as a reject –, empty or keep as its album; a
+ * reject its rule gave (the rule's action, not taken back) waits with an album skipped, so it shows as the album.
+ */
+function shown(tile, fate) {
+  if (fate === 'reject-own') return 'reject';
+  const ruleGave = fate === 'reject' && tile.dataset.ruleAction === 'reject';
+  return ruleGave && albumOfFile(tile.dataset.importItem)?.dataset.action === 'skip' ? '' : fate;
+}
+
+/** The tiles of a file show its fate, and their names say it. */
+function paint(id) {
+  const fate = fates[id] || '';
+  for (const tile of tilesOf(id)) {
+    const shows = shown(tile, fate);
+    tile.dataset.fate = shows;
+    const open = tile.querySelector('.md-strip__open');
+    if (open) open.setAttribute('aria-label', ['reject', 'discard', 'skip'].includes(shows) ? `${tile.dataset.name} · ${t('Import.Marked.' + shows)}` : tile.dataset.name);
+  }
+}
+
 function setFate(id, fate) {
   if ((fates[id] || '') === fate) return;
-  if (fate) fates[id] = fate; else fates[id] = '';
+  fates[id] = fate || '';
   if (fateField) fateField.value = JSON.stringify(fates);
-  for (const tile of tilesOf(id)) {
-    tile.dataset.fate = fate;
-    const open = tile.querySelector('.md-strip__open');
-    if (open) open.setAttribute('aria-label', ['reject', 'discard', 'skip'].includes(fate) ? `${tile.dataset.name} · ${t('Import.Marked.' + fate)}` : tile.dataset.name);
-  }
+  paint(id);
   dirty = true;
 }
 
 /** "Wie das Album": the file follows its album again; one a rule had given an action leaves Aussortieren (keep), one a rule only suggests stays there. */
 const asAlbum = tile => ['reject', 'discard'].includes(tile.dataset.ruleAction) ? 'keep' : '';
 
-/** The action given to a file: Importieren takes a file a rule names out of Aussortieren (keep); in the viewer the same action again is "as the album". */
+/**
+ * The action given to a file; in the viewer the same action again is "as the album". Importieren takes a file a rule names out of Aussortieren (the server
+ * does so for import), and Ablehnen of a file its rule rejects is the person's own (reject-own): an album skipped holds neither back – MatPhoto imports them.
+ */
 function nextFate(tile, fate, toggle) {
   const current = tile.dataset.fate || '';
-  if (fate === '') return asAlbum(tile);
-  if (fate === 'import' && tile.dataset.rule) return 'keep';
-  return toggle && current === fate ? asAlbum(tile) : fate;
+  if (fate === '' || (toggle && current === fate)) return asAlbum(tile);
+  return fate === 'reject' && tile.dataset.ruleAction === 'reject' ? 'reject-own' : fate;
 }
 
 /** The album a tile of an album is in: its card, its heading and its action. */
@@ -275,7 +298,11 @@ if (review) {
     dirty = true;
     const group = e.target.closest('[data-group]');
     if (!group) return;
-    if (e.target.name?.endsWith('.Fate')) group.dataset.action = e.target.value;
+    if (e.target.name?.endsWith('.Fate')) {
+      group.dataset.action = e.target.value;
+      // a reject its rule gave waits with the album skipped, and acts again when it is not
+      for (const tile of group.querySelectorAll('[data-kind="group"][data-rule-action="reject"]')) paint(tile.dataset.importItem);
+    }
     if (e.target.name?.endsWith('.Album')) {
       const album = albumOf(group);
       const field = group.querySelector('[data-group-name-field]');

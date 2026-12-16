@@ -1,6 +1,7 @@
 // End-to-end walk through MatPhoto with Playwright's headless shell (playwright-core): register, storage, scan, grid, viewer, favourite, list, albums, explore, search,
 // duplicates, the import of a folder waiting in the import folder (its review: an album skipped, a photo moved, a new album of a selection, a merge, the viewer,
-// the warning before leaving, Enter in a field, Wie das Album, a refused move; the run and what still waits), a phone in dark mode. Run against a fresh local stack with fresh sample photos:
+// the warning before leaving, Enter in a field, Wie das Album, a refused move, a reject the import rules gave – it acts in an album imported, waits with an
+// album skipped, and Importieren imports it out of that album; the run and what still waits), a phone in dark mode. Run against a fresh local stack with fresh sample photos:
 //   npm i playwright-core; node tests/e2e/walk.js [folder for the screenshots]
 // MATPHOTO_URL (default http://localhost:4830), MATPHOTO_STORAGE (the sample folder as the server sees it, default /storage/sample) and MATPHOTO_SAMPLE (the same
 // folder on this disk, default ./sample-data): its Inbox is moved into the import folder (Imports/Kamera) before the first scan – it waits there for the import.
@@ -64,11 +65,12 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   }
 
   // wait for the scan
+  let library = null;
   for (let i = 0; i < 90; i++) {
     const r = await page.request.get(BASE + '/live/scans');
     const j = await r.json();
     const s = j.scans.find(x => x.name === 'Beispiel-NAS');
-    if (s && s.phase === 'done') { log('scan', s.result); break; }
+    if (s && s.phase === 'done') { log('scan', s.result); library = s.id; break; }
     if (s && s.phase === 'failed') { errors.push('scan failed ' + s.result); break; }
     await page.waitForTimeout(2000);
   }
@@ -123,6 +125,12 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   await page.waitForTimeout(800);
   await shot('08-album');
 
+  // the import rules of the library: screenshots are rejected (the default only suggests them)
+  await page.goto(`${BASE}/Import/Rules/${library}`);
+  await page.locator('input[name="Rules[0].Then"][value="reject"]').check({ force: true });
+  await Promise.all([page.waitForNavigation(), page.locator('.md-btn-row button[type="submit"]').first().click()]);
+  check(await page.locator('input[name="Rules[0].Then"][value="reject"]').isChecked(), 'the import rule rejects screenshots');
+
   // the import: the folder waiting in the import folder, sorted into albums through its review
   await page.goto(BASE + '/Import');
   await page.waitForTimeout(800);
@@ -147,8 +155,8 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   let groups = await groupsOf();
   log('suggested', groups);
   const [munich, berlin] = groups.filter(g => g.files >= 6);
-  const screenshots = groups.find(g => g.files < 6);
-  check(groups.length >= 3 && munich && berlin && screenshots, 'the analysis suggests the day in Munich, the zoo in Berlin and the screenshots');
+  const [screenshots, june] = groups.filter(g => g.files < 6);
+  check(groups.length >= 4 && munich && berlin && screenshots && june, 'the analysis suggests the day in Munich, the zoo in Berlin and the screenshots of May and June');
   check(await page.locator('.md-strip__item:not([data-kind="duplicate"])').first().getAttribute('data-sub').then(s => !/Imports\//.test(s || '')), 'a tile names no internal path');
 
   // Enter in a field submits nothing (the form's first submit button is a disabled one – never the first item of a menu, a merge)
@@ -161,6 +169,28 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   // skip the album of Berlin (it waits again after the run)
   await pick(`group-fate-${berlin.id}`, 'skip');
   check(await page.locator(`#group-${berlin.id}`).getAttribute('data-action') === 'skip', 'Überspringen marks the album');
+
+  // a reject the rule gave (MatPhoto's ImportService.Imports): it acts in an album imported; with its album skipped the screenshot waits with it (shown as
+  // the album); Ablehnen and Importieren make the action the person's own – the album skipped does not hold it back
+  const ruled = g => page.locator(`#group-${g.id} [data-kind="group"][data-rule-action="reject"]`).first();
+  const fatesPosted = async () => JSON.parse(await page.locator('[data-item-fates]').evaluate(e => e.value));
+  const juneShot = ruled(june);
+  const juneId = await juneShot.getAttribute('data-import-item');
+  check(await ruled(screenshots).getAttribute('data-fate') === 'reject' && await juneShot.getAttribute('data-fate') === 'reject'
+    && (await juneShot.locator('.md-strip__open').getAttribute('aria-label')).endsWith('· Abgelehnt'), 'a reject the rule gave shows in an album imported');
+  await pick(`group-fate-${june.id}`, 'skip');
+  check(await juneShot.getAttribute('data-fate') === '' && !(await juneShot.locator('.md-strip__open').getAttribute('aria-label')).includes('·'),
+    'with its album skipped it waits with the album, not rejected');
+  await juneShot.locator('.md-strip__open').click();
+  await page.waitForSelector('.md-viewer:not([hidden])');
+  check(await page.locator('.md-viewer__fate[data-fate=""][aria-pressed="true"]').count() === 1 && await page.locator('.md-viewer__fate.is-inherited[data-fate="skip"]').count() === 1,
+    'the viewer shows it as its album: skipped');
+  await page.keyboard.press('x');
+  check(await juneShot.getAttribute('data-fate') === 'reject' && (await fatesPosted())[juneId] === 'reject-own', 'Ablehnen there is the person\'s own reject (reject-own)');
+  await page.keyboard.press('u');
+  check(await juneShot.getAttribute('data-fate') === 'import' && (await fatesPosted())[juneId] === 'import' && await page.locator('.md-viewer__fate[data-fate="import"][aria-pressed="true"]').count() === 1,
+    'Importieren there imports it (import, not as the album skipped)');
+  await page.keyboard.press('Escape');
 
   // the viewer: X rejects the photo shown, the button says so; it steps only through the files of the albums
   await page.locator(`#group-${munich.id} .md-strip__open`).first().click();
@@ -195,6 +225,8 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   check(groups.find(g => g.id === screenshots.id)?.files === screenshots.files + 1, 'the photo moved into the other album');
   check(groups.find(g => g.id === berlin.id)?.action === 'skip', 'the skip was saved before the move');
   check(await page.locator(`#group-${munich.id} [data-fate="reject"]`).count() === 1, 'the reject was saved before the move');
+  check(await page.locator(`#group-${june.id} [data-import-item="${juneId}"]`).getAttribute('data-fate') === 'import' && groups.find(g => g.id === june.id)?.action === 'skip'
+    && await ruled(screenshots).getAttribute('data-fate') === 'reject', 'the screenshot imported out of its album skipped was saved, the reject the rule gave the other one stays');
 
   // a new album of three photos (a box, then Shift on the third), then merged back into the album of Munich
   await boxes(munich.id).nth(0).check();
@@ -280,7 +312,8 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   for (let i = 0; i < 60 && !(await page.locator('.mat-alert--success').count()); i++) { await page.waitForTimeout(2000); if (!(await page.locator('[data-import-status]').count())) await page.reload(); }
   const result = (await page.locator('.mat-alert--success .md-done').textContent()).replace(/\s+/g, ' ').trim();
   log('import', result);
-  check(result.includes(`${berlin.files} warten weiter`), 'the result counts the files still waiting');
+  check(result.includes(`${berlin.files} warten weiter`) && result.includes('2 abgelehnt'), 'the result counts the files still waiting and the two rejected (a photo, the screenshot of May)');
+  check(await page.locator('.md-card__title', { hasText: june.title }).count() === 1, 'the screenshot of June was imported out of its album skipped');
   check(await page.locator('.md-card__title', { hasText: '2026.05.03 Ausflug München' }).count() === 1, 'the card of the result names the album the files went into');
   await shot('web-review-done');
   await page.goto(BASE + '/Import');

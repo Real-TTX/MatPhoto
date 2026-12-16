@@ -15,12 +15,13 @@
     var cancelText = v.Inbox ? "Import.CancelConfirmInbox" : v.Source == ImportSource.Upload ? "Import.CancelConfirm" : "Import.CancelConfirmStorage";
     const int StripShown = 14;
 
-    // a file of the import in a strip: a click shows it large (import.js). "group": a file of an album, with its own action (data-fate) and a box to select it;
+    // a file of the import in a strip: a click shows it large (import.js). "group": a file of an album, with the action it shows (data-fate: what the run does –
+    // its own, or empty as its album) and a box to select it;
     // "copy": the same file again under Aussortieren (the viewer shows it among the files of the albums); "duplicate": a file already in the library.
     void Tile(ImportItemView i, string kind, bool later)
     {
         var sub = string.Join(" · ", new[] { i.TakenDate?.ToString("g", culture), i.CameraModel, i.City ?? i.Country }.Where(s => !string.IsNullOrEmpty(s)));
-        var fate = kind == "duplicate" ? null : Model.FateOf(i);
+        var fate = kind == "duplicate" ? null : Model.ShownFate(i);
         var ruled = kind != "duplicate" && i.Rule is not null && !i.RuleDismissed;
         // the name says the file's own action too (the marks of the tile are only seen)
         var label = fate is "reject" or "discard" or "skip" ? $"{i.FileName} · {L["Import.Marked." + fate]}" : i.FileName;
