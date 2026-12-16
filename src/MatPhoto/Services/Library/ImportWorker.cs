@@ -1,3 +1,4 @@
+using System.Globalization;
 using MatPhoto.Data;
 using MatPhoto.Localization;
 using MatPhoto.Services.Storages;
@@ -88,7 +89,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         log.LogWarning(ex, "Import {Id} failed.", id);
-                        await FailAsync(id, StorageErrors.Message(ex), stoppingToken);
+                        await FailAsync(id, ex, stoppingToken);
                     }
 
                     continue;
@@ -144,18 +145,31 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         return started;
     }
 
+    /// <summary>
+    /// The analysis or the run of an import, in the language of the person it is for (<see cref="ImportService.LanguageAsync"/>): the names of the albums it
+    /// suggests ("Ohne Datum", "Bildschirmfotos"), the errors of its files – also of the automatic sorting of a device. The server's own language comes back after.
+    /// </summary>
     public async Task RunAsync(long id, CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var session = await db.ImportSessions.FirstAsync(s => s.Id == id, ct);
-        if (session.State == ImportState.Analyzing)
+        var culture = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = Languages.UiCulture(await ImportService.LanguageAsync(db, session, ct));
+        try
         {
-            await AnalyzeAsync(db, session, ct);
+            if (session.State == ImportState.Analyzing)
+            {
+                await AnalyzeAsync(db, session, ct);
+            }
+            else if (session.State == ImportState.Importing)
+            {
+                await ImportAsync(db, session, ct);
+            }
         }
-        else if (session.State == ImportState.Importing)
+        finally
         {
-            await ImportAsync(db, session, ct);
+            CultureInfo.CurrentUICulture = culture;
         }
     }
 
@@ -910,7 +924,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         throw new StorageException(StorageError.Conflict);
     }
 
-    private async Task FailAsync(long id, string message, CancellationToken ct)
+    private async Task FailAsync(long id, Exception error, CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -920,7 +934,8 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             return;
         }
 
-        // an analysis that failed can be looked at (what was read is there); a run that failed stops
+        // an analysis that failed can be looked at (what was read is there); a run that failed stops – why, in the words of the person it is for
+        var message = Languages.In(await ImportService.LanguageAsync(db, session, ct), () => StorageErrors.Message(error));
         session.State = ImportState.Failed;
         session.Message = Short(message);
         session.FinishedDate = DateTime.UtcNow;

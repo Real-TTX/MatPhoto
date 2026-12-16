@@ -121,7 +121,7 @@ public static class ImportService
                 session = new ImportSession
                 {
                     UserId = userId, Source = ImportSource.Upload, SourceStorageId = id, SourcePath = folder.Path, MoveFiles = true, Inbox = true, State = ImportState.Collecting,
-                    TargetStorageId = id, TargetFolder = ImportFolders.TargetFolderFor(settings, library),
+                    TargetStorageId = id, TargetFolder = ImportFolders.TargetFolderFor(settings, library), Language = Languages.Current,
                 };
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -134,7 +134,7 @@ public static class ImportService
         session ??= new ImportSession
         {
             UserId = userId, Source = ImportSource.Upload, State = ImportState.Collecting, TargetStorageId = chosen ?? settings.ImportStorageId,
-            TargetFolder = chosen is null || chosen == settings.ImportStorageId ? settings.ImportFolder : string.Empty,
+            TargetFolder = chosen is null || chosen == settings.ImportStorageId ? settings.ImportFolder : string.Empty, Language = Languages.Current,
         };
         db.ImportSessions.Add(session);
         await db.SaveChangesAsync(ct);
@@ -153,6 +153,7 @@ public static class ImportService
         {
             UserId = userId, Source = ImportSource.Storage, SourceStorageId = library.Id, SourcePath = path, MoveFiles = true, Inbox = true, Automatic = automatic,
             State = ImportState.Analyzing, TargetStorageId = library.Id, TargetFolder = ImportFolders.TargetFolderFor(settings, library), TotalCount = items?.Count ?? 0,
+            Language = automatic ? string.Empty : Languages.Current,
         }).Entity;
         foreach (var item in items ?? [])
         {
@@ -228,7 +229,7 @@ public static class ImportService
         var session = db.ImportSessions.Add(new ImportSession
         {
             UserId = userId, Source = ImportSource.Storage, SourceStorageId = storageId, SourcePath = folder, MoveFiles = move && !found.Value.Storage.IsReadOnly,
-            State = ImportState.Analyzing, TargetStorageId = target, TargetFolder = target == storageId ? string.Empty : settings.ImportFolder,
+            State = ImportState.Analyzing, TargetStorageId = target, TargetFolder = target == storageId ? string.Empty : settings.ImportFolder, Language = Languages.Current,
         }).Entity;
         await db.SaveChangesAsync(ct);
         return Outcome<ImportStart>.Success(new ImportStart(session.Token));
@@ -845,6 +846,28 @@ public static class ImportService
     /// <summary>The rules of the inbox an import was analysed with (the copy it keeps), or none.</summary>
     public static IReadOnlyList<InboxRule> RulesOf(ImportSession session) => session.InboxRules is { } json ? InboxRules.Parse(json).Rules ?? [] : [];
 
+    /// <summary>
+    /// The language of the person an import is for, as the web speaks to them: the one of their account, else (the account follows the browser) the one they saw
+    /// when they started it (<see cref="ImportSession.Language"/>), else – the automatic sorting is started by nobody – the one of the last import they started,
+    /// else English. The worker writes the names it suggests ("Ohne Datum", "Bildschirmfotos") and the errors of the files in it, not in the server's.
+    /// </summary>
+    public static async Task<string> LanguageAsync(AppDbContext db, ImportSession session, CancellationToken ct = default)
+    {
+        var account = await db.Users.Where(u => u.Id == session.UserId).Select(u => u.Language).FirstOrDefaultAsync(ct);
+        if (Languages.IsSupported(account))
+        {
+            return Languages.Normalize(account);
+        }
+
+        if (Languages.IsSupported(session.Language))
+        {
+            return Languages.Normalize(session.Language);
+        }
+
+        return Languages.Normalize(await db.ImportSessions.Where(s => s.UserId == session.UserId && s.Language != string.Empty).OrderByDescending(s => s.CreateDate)
+            .Select(s => s.Language).FirstOrDefaultAsync(ct));
+    }
+
     /// <summary>A change of the review keeps it alive: its <see cref="Entity.UpdateDate"/> becomes now (the housekeeping cancels a review a week after it).</summary>
     private static void Touch(AppDbContext db, ImportSession session) => db.Entry(session).Property(s => s.UpdateDate).IsModified = true;
 
@@ -1086,13 +1109,13 @@ public static class ImportService
                 // a new group of these files, right after the group of the first one
                 var suggested = Describe(moving, "time", options);
                 var cleaned = AlbumNames.Clean(name ?? string.Empty);
-                target = new ImportGroup
-                {
-                    ImportSessionId = session.Id, Name = cleaned.Length > 0 ? cleaned
-                        : suggested.Name.Length > 0 ? suggested.Name
-                        : AlbumNames.Compose(DateOnly.FromDateTime(DateTime.Now), Text.T("Import.Undated"), options.AlbumDateFormat),
-                    Reason = suggested.Reason, Include = true, Fate = ImportFate.Import,
-                };
+
+                // files without a date or a place: named as the analysis names them, in the person's language (the API for apps speaks German)
+                var named = cleaned.Length > 0 ? cleaned
+                    : suggested.Name.Length > 0 ? suggested.Name
+                    : AlbumNames.Compose(DateOnly.FromDateTime(DateTime.Now), Languages.In(await LanguageAsync(db, session, ct), () => Text.T("Import.Undated")),
+                        options.AlbumDateFormat);
+                target = new ImportGroup { ImportSessionId = session.Id, Name = named, Reason = suggested.Reason, Include = true, Fate = ImportFate.Import };
                 db.ImportGroups.Add(target);
                 await db.SaveChangesAsync(ct);
                 groups.Insert(groups.FindIndex(g => g.Id == moving[0].ImportGroupId) + 1, target);

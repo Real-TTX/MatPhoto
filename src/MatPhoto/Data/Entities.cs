@@ -958,6 +958,12 @@ public sealed class ImportSession : Entity
     /// <summary>Started by the automatic sorting of a device: its suggestions are imported unchanged.</summary>
     public bool Automatic { get; set; }
 
+    /// <summary>
+    /// The language the person saw when they started it (<c>en</c>, <c>de</c>; empty: started by nobody – the automatic sorting –, or before 16.12.2026): the
+    /// worker names its albums in it when the person's account follows the browser (<see cref="ImportService.LanguageAsync"/>).
+    /// </summary>
+    public string Language { get; set; } = string.Empty;
+
     /// <summary>The rules of the inbox the analysis applied (their JSON, a copy: the reasons of the review stay what they were when the library's rules change).</summary>
     public string? InboxRules { get; set; }
 

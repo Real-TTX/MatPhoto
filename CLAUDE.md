@@ -124,7 +124,9 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   the album chosen offered, duplicates alone finished, no skip into the data volume; an automatic run failing halfway leaves what it did not reach to the
   next automatic sorting (only the unreadable file to the person), a discard the trash refuses (a locked share) waits for the person, a review skipping
   every album of an import folder runs ("0 importiert"; nothing chosen of another folder still refused) and a photo imported out of an album skipped is
-  imported (its album named), a decision waits for a cancel or a merge holding the import and a cancel for a start – none overwrites the other, no 500.
+  imported (its album named), a decision waits for a cancel or a merge holding the import and a cancel for a start – none overwrites the other, no 500;
+  the analysis names its albums in the language of the person ("Ohne Datum" for a person with German from a server that speaks English; an account that
+  follows the browser: the web's when the import started, the automatic sorting: the last import's; a new album of a move the same, whatever the request speaks).
   The host of these tests runs no background service (they scan,
   analyse and import when they mean to).
   `StorageProviderTests`: the local folder as a location, an empty folder removed alone (one with a hidden file stays), the pool, the words of every error, a lock (SMB, WebDAV) is `Locked`, an FTP 550 is AccessDenied
@@ -388,7 +390,10 @@ a file a fate of its own (null: as its group, `ImportService.FateOf`). The run (
 storage (`ImportFolders.TrashFileAsync`), its backup item `Discarded`; copied or in the data volume just left out; `ImportItemState.Discarded`, also of a
 switched-off group – and writes the flag reject with the moment of the run into the sidecar of a file imported with the fate reject
 (`MarkService.RejectFileAsync`; the scan reads it). `RejectedCount`/`DiscardedCount` of the session. The automatic sorting decides with the fates the rules
-gave. The review page (`Pages/Import/Review`, 15.12.2026): the summary "{n} Dateien · {m} Alben" under the title; *Ziel* (Bibliothek – named, not
+gave. The worker works in the language of the person an import is for (`ImportService.LanguageAsync`: the account's, else `ImportSession.Language` – the
+web's when it was started –, else that of the person's last import – the automatic sorting –, else English): the names it suggests ("Ohne Datum",
+"Bildschirmfotos"; the places stay those of GeoNames), the errors of the files and why it failed; a new album of a move is named so too.
+The review page (`Pages/Import/Review`, 15.12.2026): the summary "{n} Dateien · {m} Alben" under the title; *Ziel* (Bibliothek – named, not
 chosen, when there is one –, Neue Alben in); a card per album – its name as the heading (the album chosen instead, when there is one), dates · place · count
 (each part on one line, never "2" and "Dateien" apart), the strip of every file (a box selects, Shift a range, Ctrl/Cmd on the picture one more; on a touch
 screen the box is the 44 px corner of the tile, and once photos are selected a tap selects – `pointer: coarse`; a tile's name says its own action:
