@@ -83,8 +83,9 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   today – Liberec, Esztergom, Olomouc, Pskow, "Kastilien und León", "Niedersachsen" –, never one in plain letters – Lanús, Mayagüez – and the stored name with
   the letters it lacks – Meißen, Ibbenbüren, Ukmergė, Québec –, the fixes – Holubivka, Haltern am See, Sankt Augustin, Nouvelle-Aquitaine –; no word of an
   administration – Rødovre, Iloilo, Macerata, Ibiza, East Brunswick, "Mexiko-Stadt" kept; the regions Wien, Lissabon, Berlin, Aichi, Antioquia, Thimphu,
-  Machakos, Nghệ An, "Karlsbader Region", "Oblast Kiew" beside "Stadt Kiew", "Oblast Moskau" –; Bludenz and Vitebsk kept from the older dump;
-  the line of the viewer – "Wien, Österreich", "Vienna, Austria", "Warna, Bulgarien", "Luxemburg" –) and the import
+  Machakos, Nghệ An, "Karlsbader Region", "Oblast Kiew" beside "Stadt Kiew", "Oblast Moskau" –, no ancient name or other place – Akhisar, Aydın, Xincheng,
+  Qingnian, Gubin, Siwa –; Bludenz and Vitebsk kept from the older dump; the line of the viewer – "Wien, Österreich", "Vienna, Austria", "Warna, Bulgarien",
+  "Luxemburg" –) and the import
   naming its albums in German ("2026.05.03 München", the country when no town is near; the place stored as GeoNames names it), the edit page moves an album only when "Liegt in" was changed, a save keeps the name of the folder while its date and title stay, a path of the apps of any length a dated title makes and no part too long for a file system (more than 255 characters, or more than 120 and 255 bytes in UTF-8: 400, not the storage's 500), the line of an album in the suggestions of the search ("in Urlaube"), the card of an album says the number before the dates, a scan keeps the places changes touched while it runs however long it reads (`LibraryChanges`; a folder whose album record a change made covers only that record), names, dates, places, scopes, the import suggestion, dHash,
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German,
   and that every text with a number (`Text.N`, `L.N`, `tn`) has its singular `.One` ("1 Datei"; the number written as the language writes it).
@@ -239,7 +240,8 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   "Machakos District", else it says which: "Karlsbader Region"), none where that is the stored one ("Präfektur Aichi", "Kanton Bern"), the stored one with the
   letters it lacks ("Nghệ An"), the word kept where another region of the country has that plain name ("Oblast Kiew" and "Stadt Kiew", "Oblast Moskau");
   `scripts/geonames-de-fixes.tsv` corrects the rest (kind, code, stored name, German name or empty, why: "Kirowsk", "Haltern in Westfalen", "Neuguitanien",
-  "Federal" of "Distrito Federal" …). Without the German names the columns stay empty.
+  an ancient name – "Thyatira" of Akhisar, "Tralleis" –, another place – "Kuqa" of Xincheng, "Linqing" of Qingnian, "Guben" of Gubin –, a name given up –
+  "Allahabad", "Port Elizabeth" – …). Without the German names the columns stay empty.
   ThixPhoto keeps a copy of both files (`src/MatPhoto.Core/Resources/Geo`, the same towns): its `GeoPlaces` reads the first columns and shows the names as
   stored until it has `CityName`/`RegionName`/`CountryName` too – copy the files there with that port.
 - **Logo:** the ONE mark of the photo family (ThixPhoto, MatPhoto, the MatPhoto iOS app): the iris of a lens on a tile from evening orange to orchid – `scripts/logo.js` is a port of ThixPhoto's `tools/logo.js` (change both together). `node scripts/logo.js` writes the SVGs (mark, favicon, maskable, mono, logo, logo-dark), `cd scripts && npm install` once, then `node scripts/icons.js` the PNGs with resvg (never a browser: a headless Edge with a fresh profile locks the Windows account). The app's line glyph `mat-i-matphoto` in `wwwroot/img/app-icons.svg` is the aperture too; a new icon raises `VERSION` of `sw.js` (the shell cache holds them).

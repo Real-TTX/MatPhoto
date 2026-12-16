@@ -26,3 +26,49 @@ region	NP	Gandaki Pradesh		GeoNames: "Province 4", the number it had before its 
 region	VN	Điện Biên Province	Điện Biên	GeoNames: "Provinz GJien Bien"
 region	BW	Ngwaketsi		GeoNames: "Southern District", English
 region	BW	North-West		GeoNames: "North West District", English
+# an ancient name
+town	TR	Akhisar		GeoNames: "Thyatira", the ancient city
+town	TR	Aydın		GeoNames: "Tralleis", the ancient city
+town	JO	Jarash		GeoNames: "Gerasa", the ancient city
+town	EG	Şān al Ḩajar al Qiblīyah		GeoNames: "Tanis", the ancient city
+town	PS	Al ‘Ayzarīyah		GeoNames: "Bethanien (Lazarus)", the biblical name
+# another place: the town or district the stored place is a part of, a town beside it, a part of it
+town	CN	Xincheng		GeoNames: "Kuqa", the town it is a part of
+town	CN	Qingnian		GeoNames: "Linqing", the town it is a part of
+town	CN	Tongshan		GeoNames: "Xuzhou", the city it is a district of (a town of its own in Resources/Geo)
+town	CN	Gujangbagh		GeoNames: "Hotan", the town it is a part of
+town	CN	Gutao		GeoNames: "Pingyao", the county it is the seat of
+town	CN	Daliang		GeoNames: "Shunde", the district it is the seat of
+town	ES	Sama		GeoNames: "Langreo", the municipality it is the seat of
+town	EC	Eloy Alfaro		GeoNames: "Durán", the town of the parish
+town	PH	Magugpo Poblacion		GeoNames: "Tagum City", the city it is the centre of
+town	PH	NIA Valencia		GeoNames: "Valencia City", the city it is a part of
+town	ES	San Lorenzo de El Escorial		GeoNames: "El Escorial", the town beside it
+town	PL	Gubin		GeoNames: "Guben", the German town across the Neisse
+town	US	Jurupa Valley		GeoNames: "Mira Loma", a part of it
+town	CZ	Karviná		GeoNames: "Fryštát", a part of it
+town	FR	Paris 06 Luxembourg		GeoNames: "St. Sulpice", a church and quarter in it
+town	VN	Hoa Lư		GeoNames: "Ninh Binh", the city merged into it
+town	KE	Malaba		GeoNames: "Singapur"
+town	KG	Manas		GeoNames: "Dschalalabat", another town
+town	IN	Vellore		GeoNames: "Velur", the name of another town
+town	EG	Sīwah	Siwa	GeoNames: "Oase Siwa", the oasis
+# a name given up or of another language
+town	UA	Sokolohirsk		GeoNames: "Perwomajsk", the Soviet name, given up in 2024
+town	UA	Khrestivka		GeoNames: "Kirowske", the Soviet name, given up in 2016
+town	UA	Yany Kapu		GeoNames: "Krasnoperekopsk", the Soviet name, given up in 2016
+town	IN	Medininagar		GeoNames: "Daltonganj", the name before 2004
+town	IN	Narmadapuram		GeoNames: "Hoshangabad", the name before 2022
+town	IN	Kalaburagi		GeoNames: "Gulbarga", the name before 2014
+town	IN	Prayagraj		GeoNames: "Allahabad", the name before 2018
+town	IN	Puducherry		GeoNames: "Pondicherry", the name before 2006
+town	IN	Guwahati		GeoNames: "Gauhati", the spelling before 1983
+town	ZA	Gqeberha		GeoNames: "Port Elizabeth", the name before 2021
+town	NZ	Whanganui		GeoNames: "Wanganui", the spelling before 2015
+town	IL	Daliyat al Karmel		GeoNames: "Ir haKarmel", the town it formed with Isfiya from 2003 to 2008
+town	MM	Myeik		GeoNames: "Mergui", the name before 1989
+town	MM	Dawei		GeoNames: "Tavoy", the name before 1989
+town	MD	Bender		GeoNames: "Tighina", the Romanian name
+town	ES	Elche		GeoNames: "Elx", the Valencian name; German uses Elche
+town	AL	Peqin		GeoNames: "Pekin"
+town	GH	Kasoa		GeoNames: "Oduponkpehe", the old name of the place

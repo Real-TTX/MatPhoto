@@ -361,6 +361,22 @@ public sealed class LibraryTests
     }
 
     [Fact]
+    public void A_German_name_is_no_ancient_name_and_no_other_place()
+    {
+        // scripts/geonames-de-fixes.tsv: what GeoNames lists as German but is the ancient city, the town a place is a part of or one beside it
+        Localization.Languages.In("de", () =>
+        {
+            Assert.Equal("Akhisar", GeoPlaces.CityName("TR", "Akhisar")); // not "Thyatira"
+            Assert.Equal("Aydın", GeoPlaces.CityName("TR", "Aydın")); // not "Tralleis"
+            Assert.Equal("Xincheng", GeoPlaces.CityName("CN", "Xincheng")); // not "Kuqa"
+            Assert.Equal("Qingnian", GeoPlaces.CityName("CN", "Qingnian")); // not "Linqing"
+            Assert.Equal("Gubin", GeoPlaces.CityName("PL", "Gubin")); // not "Guben", the German town across the Neisse
+            Assert.Equal("Siwa", GeoPlaces.CityName("EG", "Sīwah")); // not "Oase Siwa"
+            return true;
+        });
+    }
+
+    [Fact]
     public void A_newer_dump_of_GeoNames_changes_none_of_the_towns_MatPhoto_stores()
     {
         // Bludenz has fewer than 15,000 people in the dump of 16.12.2026, Vitebsk is "Viciebsk" there: both stay as before, Vitebsk with its German name
