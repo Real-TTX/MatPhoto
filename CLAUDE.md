@@ -76,7 +76,8 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   the files (copied; moved: the sidecars leave the source; an upload with a sidecar of its folder and the time of the device), people (grouping – a person of two people and a person twice grouped anew once, the larger part keeping its number, a named one as it is –, naming, joining, "not this person", forgetting; names through the
   sidecars both ways: regions ThixPhoto wrote read by the scan, a face the grouping puts to a named person named in its sidecar, a name given in MatPhoto in
   every sidecar of the person with the regions of others kept, a star of the web keeping them, a name another app took away leaving the face without it). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: the edit page moves an album only when "Liegt in" was changed, a save keeps the name of the folder while its date and title stay, a path of the apps of any length a dated title makes and no part too long for a file system (more than 255 characters, or more than 120 and 255 bytes in UTF-8: 400, not the storage's 500), the line of an album in the suggestions of the search ("in Urlaube"), the card of an album says the number before the dates, a scan keeps the places changes touched while it runs however long it reads (`LibraryChanges`; a folder whose album record a change made covers only that record), names, dates, places, scopes, the import suggestion, dHash,
-  the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German.
+  the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German,
+  and that every text with a number (`Text.N`, `L.N`, `tn`) has its singular `.One` ("1 Datei"; the number written as the language writes it).
   `StorageRemoteTests` run against real SFTP/SMB/FTP/WebDAV servers when `MATPHOTO_TEST_STORAGES` is set (see the class).
   `AppApiTests`: every endpoint of the API for apps against its contract (MatPhoto in memory, answers read with the shapes and JSON options of ThixPhoto's
   client), the sign-in of a device, 401/403/404, sidecars written and read by the scan, the trash, uploads (`contentHash` = SHA-256 of the
@@ -117,7 +118,8 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   skipped or its album switched off or unreadable stays in the device folder, `waiting` (backup/waiting, import/waiting), with `SkippedDate` – the automatic
   sorting leaves it, a person's sort takes it –, an unreadable file of an automatic import once; `move`/`merge` (dates, place and reason anew, names kept, a
   new album after the album of the first file, empty albums gone, positions, own fates kept, the refusals on `items`/`group`/`into`, 404, 409), the preview,
-  `reopened` (backup/sort, POST import) and `review`/`held`; the fixes – a cancel during the analysis wins, *Alle verwerfen* leaves a file kept or skipped in the same
+  `reopened` (backup/sort, POST import) and `review`/`held` (`LibraryDbTests`: an upload left unfinished is listed with its state and analysed by itself half
+  an hour after its last file, not before); the fixes – a cancel during the analysis wins, *Alle verwerfen* leaves a file kept or skipped in the same
   request, a run failing halfway settles what it moved, an album of another library on the backup item and in `FileAsync`, a refused decision saves nothing,
   the album chosen offered, duplicates alone finished, no skip into the data volume; an automatic run failing halfway leaves what it did not reach to the
   next automatic sorting (only the unreadable file to the person), a discard the trash refuses (a locked share) waits for the person, a review skipping
@@ -193,9 +195,11 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   The local compose mounts `./sample-data` as `/storage/sample` (Administration → Storages → New → Local folder `/storage/sample`). `sample-data/` is not committed.
 - **Test account (always):** `admin@example.com` / `Start12345` – the first account of a fresh stack (it becomes the administrator).
 - **Real tests are end to end in a browser** (Playwright's own headless shell via `__launchTarget()`): scan, grid, viewer (keys, swipe), favourites, lists, import
-  (`tests/e2e/walk.js`: the samples' `Inbox` moved into `Imports/Kamera` before the first scan, *Einsortieren* from *Wartet auf dich*, the review – an album
-  skipped, the viewer's X, a photo moved, a new album of a Shift range, a merge, *Weiter prüfen*, the warning before leaving – the run with "… warten weiter"
-  and the folder waiting again; screenshots of the review light/dark, wide and 390 px), duplicates, a phone (390 px), dark mode. `MATPHOTO_URL`,
+  (`tests/e2e/walk.js`: the samples' `Inbox` moved into `Imports/Kamera` before the first scan, *Einsortieren* from *Wartet auf dich*, the review – Enter
+  in a field sends nothing, an album skipped, the viewer's X, Ablehnen of a selection and *Wie das Album*, a photo moved, a new album of a Shift range, a
+  merge, a move refused and the form still posting to the page itself, *Weiter prüfen*, the 44 px box and the tap that selects on a phone, the warning before
+  leaving – the run with "… warten weiter", the card named by its album, and the folder waiting again; screenshots of the review light/dark, wide and 390
+  px), duplicates, a phone (390 px), dark mode. `MATPHOTO_URL`,
   `MATPHOTO_STORAGE` (the sample folder as the server sees it) and `MATPHOTO_SAMPLE` (on this disk) let it run against MatPhoto started natively.
 - **Migrations:** `dotnet ef migrations add <Name> -p src/MatPhoto -o Data/Migrations` (local tool in `dotnet-tools.json`; a design-time factory exists). Applied at start-up.
 - **Updating MatUi:** take the release of MatDesign (`origin/main`): the CSS is the parts of `src/MatUi/wwwroot/css` joined in the order of the first line of `matui.css`;
@@ -385,18 +389,27 @@ storage (`ImportFolders.TrashFileAsync`), its backup item `Discarded`; copied or
 switched-off group – and writes the flag reject with the moment of the run into the sidecar of a file imported with the fate reject
 (`MarkService.RejectFileAsync`; the scan reads it). `RejectedCount`/`DiscardedCount` of the session. The automatic sorting decides with the fates the rules
 gave. The review page (`Pages/Import/Review`, 15.12.2026): the summary "{n} Dateien · {m} Alben" under the title; *Ziel* (Bibliothek – named, not
-chosen, when there is one –, Neue Alben in); a card per album – its name as the heading (the album chosen instead, when there is one), dates · place · count,
-the strip of every file (a box selects, Shift a range, Ctrl/Cmd on the picture one more), *Albumname* (hidden for an album chosen), *Album* (Neues Album =
+chosen, when there is one –, Neue Alben in); a card per album – its name as the heading (the album chosen instead, when there is one), dates · place · count
+(each part on one line, never "2" and "Dateien" apart), the strip of every file (a box selects, Shift a range, Ctrl/Cmd on the picture one more; on a touch
+screen the box is the 44 px corner of the tile, and once photos are selected a tap selects – `pointer: coarse`; a tile's name says its own action:
+"IMG.jpg · Abgelehnt"), *Albumname* (hidden for an album chosen), *Album* (Neues Album =
 `new`, the albums within a week of its photos – `AlbumLabels` with the path where names repeat), *Aktion* (Importieren, Importieren und ablehnen,
 Verwerfen, Überspringen = `Include` false; "Nicht importieren" where `CanSkip` is false), a menu *Zusammenführen mit …*; the bar of the selection at the
-bottom ("{n} ausgewählt", *Verschieben nach …* with *Neues Album aus Auswahl*, Überspringen, Ablehnen, Verwerfen, Importieren, Auswahl aufheben); *Verschieben*
-and *Zusammenführen* post the whole form (`OnPostMove`/`OnPostMerge`: decide with start false, then `MoveItemsAsync`/`MergeGroupsAsync`, back to the
-album's anchor, errors on the page). The viewer steps through the files of the albums only (a duplicate through the duplicates) with Importieren (U), Ablehnen
-(X), Verwerfen (Delete), Überspringen (S) and *Verschieben nach …*; a file's own action is pressed, its album's marked. Leaving with changes asks first
+bottom ("{n} ausgewählt", *Verschieben nach …* with *Neues Album aus Auswahl*, Überspringen, Ablehnen – the icon `x-circle` of Abgelehnt, `x` only closes –,
+Verwerfen, Importieren, *Wie das Album*, Auswahl aufheben; on a phone two rows of 44 px buttons); *Verschieben* and *Zusammenführen* post the whole form (`OnPostMove`/`OnPostMerge`: decide with
+start false, then `MoveItemsAsync`/`MergeGroupsAsync`, back to the album's anchor, errors on the page). The form posts to the page itself (`asp-page`, never the
+handler a refused move, merge or save was rendered at), and its first submit button is a disabled one: Enter in a field submits nothing (it would press the
+first item of a menu, a merge). The viewer steps through the files of the albums only (a duplicate through the duplicates) with Importieren (U), Ablehnen
+(X), Verwerfen (Delete), Überspringen (S), *Wie das Album* and *Verschieben nach …*; a file's own action is pressed, its album's marked (*Wie das Album*: a
+file a rule gave an action leaves *Aussortieren*, `keep`, as in MatPhoto Desktop). An upload not finished (collecting: the page that sent it was closed)
+shows "{n} Dateien hochgeladen" with *Hochgeladene Dateien prüfen* (`OnPostAnalyze`) and *Import abbrechen*; the worker analyses it by itself 30 minutes
+after its last file (`ImportService.StartAbandonedUploadsAsync`). Counts say "1 Datei", never "1 Dateien" (`L.N`/`Text.N`/`tn`: the key `.One` for one, a
+test checks every key used so). Leaving with changes asks first
 (`beforeunload`, not when the form is sent). The folded *Aussortieren · {n}* by reason with *Alle verwerfen / ablehnen / behalten*
 (`ImportDecision.Cleanup`: after the fates of the same request, leaving every file whose fate or dismissal that request changed; saved, not started), the
-folded "{n} schon vorhanden". Done: "{n} importiert · {n} warten weiter" (link to Import) and the other counts. Cancel while it runs says so (no 404); the
-analysis can be cancelled from its progress.
+folded "{n} schon vorhanden". Done: "{n} importiert · {n} warten weiter" (link to Import) and the other counts, a card per album named by the folder its files
+went into (an album chosen too). Cancel while it runs says so (no 404); the analysis can be cancelled from its progress. *Wartet auf dich* says of a folder
+with an open import only "Wird hochgeladen" or "Wird analysiert" (`WaitingFolder.ReviewState`), never "Wartet auf dich" again.
 **Sorting in the review** (15.12.2026): `ImportFate.Skip` is a file's own fate (a group is skipped with `Include` false): the run neither imports
 nor discards it (`ImportService.Imports`/`Discards` decide for the worker and the checks; in a group switched off a file's own Importieren or Ablehnen
 imports it all the same – never a fate its rule gave, `RuleGave`), it stays where it is; not where it would be lost (`ImportService.CanSkip`: an upload
