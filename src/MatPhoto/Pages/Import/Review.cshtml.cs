@@ -80,6 +80,14 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
     public static string FateName(ImportFate fate) => fate switch { ImportFate.Reject => "reject", ImportFate.Discard => "discard", ImportFate.Skip => "skip", _ => "import" };
 
+    /// <summary>
+    /// The name of a group once the import ran: the album its files went into – the folder they lie in, an album chosen as much as a new one –, else the name of
+    /// the review.
+    /// </summary>
+    public static string DoneTitle(ImportGroupView group)
+        => group.Items.Where(i => i.State == ImportItemState.Imported && i.TargetPath is not null).Select(i => AlbumNames.FolderName(AlbumNames.ParentOf(i.TargetPath!)))
+            .FirstOrDefault(name => name.Length > 0) ?? group.Name;
+
     /// <summary>The fate a file has of its own as import.js keeps it (<c>keep</c>: taken out of *Aussortieren*, as its album), empty: as its album.</summary>
     public static string OwnFate(ImportItemView item) => item.Fate is { } own && !(item.RuleDismissed && own == ImportFate.Import) ? FateName(own) : item.RuleDismissed ? "keep" : string.Empty;
 

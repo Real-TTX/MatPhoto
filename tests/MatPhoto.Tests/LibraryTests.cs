@@ -291,6 +291,22 @@ public sealed class LibraryTests
     }
 
     [Fact]
+    public void The_card_of_a_done_import_names_the_album_its_files_went_into()
+    {
+        ImportItemView File(long id, ImportItemState state, string? target) => new(id, $"IMG_{id}.JPG", $"Imports/Kamera/IMG_{id}.JPG", 1, MediaType.Photo, MediaTraits.None,
+            null, DateSource.None, null, null, null, string.Empty, false, null, null, state, null, target, 0, 0);
+        ImportGroupView Group(params ImportItemView[] items) => new(1, 1, "2026.05.03 Munich", null, null, null, "time", true, null, items);
+
+        // an album chosen in the review: the folder the files went into, not the name the analysis suggested
+        Assert.Equal("2026.05 Urlaub", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Failed, null), File(2, ImportItemState.Imported, "Reisen/2026.05 Urlaub/IMG_2.JPG"))));
+        Assert.Equal("2026.05.03 Ausflug", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Imported, "2026.05.03 Ausflug/IMG_1.JPG"))));
+
+        // nothing imported, or into the top of the library (no folder to name): the name of the review
+        Assert.Equal("2026.05.03 Munich", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Discarded, null))));
+        Assert.Equal("2026.05.03 Munich", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Imported, "IMG_1.JPG"))));
+    }
+
+    [Fact]
     public void The_import_suggests_albums_by_time_place_and_type()
     {
         var options = new LibraryOptions(null, ".cache", 480, 2048, 82, "yyyy.MM.dd", 8, 50, 6, 0);

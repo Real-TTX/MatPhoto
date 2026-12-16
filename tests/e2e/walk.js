@@ -281,6 +281,7 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   const result = (await page.locator('.mat-alert--success .md-done').textContent()).replace(/\s+/g, ' ').trim();
   log('import', result);
   check(result.includes(`${berlin.files} warten weiter`), 'the result counts the files still waiting');
+  check(await page.locator('.md-card__title', { hasText: '2026.05.03 Ausflug München' }).count() === 1, 'the card of the result names the album the files went into');
   await shot('web-review-done');
   await page.goto(BASE + '/Import');
   check(await page.locator('section[aria-labelledby="import-waiting"] tr', { hasText: 'Kamera' }).locator('td.mat-num').textContent().then(s => s.trim().startsWith(String(berlin.files))),

@@ -113,7 +113,7 @@ else if (v.State == ImportState.Done)
             var first = g.Items.FirstOrDefault(i => i.HasThumb && i.State == ImportItemState.Imported);
             <div class="md-card">
                 <span class="md-card__media">@if (first is not null) { <img src="/import/@token/thumb/@first.Id" alt="" loading="lazy" /> } else { @Ui.Icon("album", "md-card__placeholder") }</span>
-                <span class="md-card__body"><span class="md-card__title">@g.Name</span><span class="md-card__meta">@L["Import.Files", g.Items.Count(i => i.State == ImportItemState.Imported)]@(AlbumText.Places(g.Items.Select(i => (i.City, i.Country))) is { } where ? " · " + where : "")</span></span>
+                <span class="md-card__body"><span class="md-card__title">@ReviewModel.DoneTitle(g)</span><span class="md-card__meta">@L.N("Import.Files", g.Items.Count(i => i.State == ImportItemState.Imported))@(AlbumText.Places(g.Items.Select(i => (i.City, i.Country))) is { } where ? " · " + where : "")</span></span>
             </div>
         }
     </div>
