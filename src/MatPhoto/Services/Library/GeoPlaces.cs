@@ -116,8 +116,8 @@ public static class GeoPlaces
 
     /// <summary>
     /// The line of a stored place in the UI language: town, region, country ("München, Bayern, Deutschland"; the country only with its code). A part named as
-    /// one before it is left out by the names STORED, not by those shown, so both languages show as many parts: "Vienna, Austria" and "Wien, Österreich" –
-    /// not "Wien, Bundesland Wien, Österreich", the German name of the region Vienna.
+    /// one before it is left out by the names STORED, not by those shown, so both languages show as many parts: "Vienna, Austria" and "Wien, Österreich",
+    /// "Varna, Bulgaria" and "Warna, Bulgarien" – not "Warna, Varna, Bulgarien", the region Varna having no German name of its own.
     /// </summary>
     public static string Line(string? countryCode, string? city, string? region, string? country)
     {

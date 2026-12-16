@@ -12,5 +12,17 @@ town	IQ	Sulaymaniyah	Sulaimaniyya	GeoNames: "Slemani", the Kurdish name
 town	SY	Al Qāmishlī	Qamischli	GeoNames: "Kamischli" beside "Qamischli"
 town	RO	Sighișoara	Schäßburg	GeoNames: "Schässburg" beside "Schäßburg"
 town	IT	Bressanone	Brixen	GeoNames: "Brixen in Südtirol" beside "Brixen"
-region	UA	Zakarpattia	Oblast Transkarpatien	GeoNames: "Oblast Sakarpattja" beside "Oblast Transkarpatien"
-region	SY	Deir ez-Zor	Gouvernement Deir ez-Zor	GeoNames: "Gouvernement Deir-es-Sor"; the town is "Deir ez-Zor"
+region	UA	Zakarpattia	Transkarpatien	GeoNames: "Oblast Sakarpattja" beside "Oblast Transkarpatien"
+region	SY	Deir ez-Zor		GeoNames: "Gouvernement Deir-es-Sor"; the town is "Deir ez-Zor" as stored
+# the word of an administration: what is left without it, or the place it names
+town	CD	Bandundu Province	Bandundu	GeoNames: "Provinz Bandundu", the province
+town	MX	Atlacomulco de Fabela		GeoNames: "Municipio Atlacomulco", the municipality
+town	CZ	Třebíč	Trebitsch	GeoNames: "Trebitsch-Stadt"
+region	BR	Federal District	Distrito Federal	GeoNames: "Distrito Federal"; without its word only "Federal"
+region	DO	Nacional	Distrito Nacional	GeoNames: "Distrito Nacional"; without its word only "Nacional"
+region	NI	North Caribbean Coast	Región Autónoma del Atlántico Norte	GeoNames: "Región Autónoma del Atlántico Norte"; without its word "Autónoma …"
+region	NI	South Caribbean Coast	Región Autónoma del Atlántico Sur	GeoNames: "Región Autónoma del Atlántico Sur"; without its word "Autónoma …"
+region	NP	Gandaki Pradesh		GeoNames: "Province 4", the number it had before its name
+region	VN	Điện Biên Province	Điện Biên	GeoNames: "Provinz GJien Bien"
+region	BW	Ngwaketsi		GeoNames: "Southern District", English
+region	BW	North-West		GeoNames: "North West District", English

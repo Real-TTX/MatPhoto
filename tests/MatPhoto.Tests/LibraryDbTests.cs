@@ -203,7 +203,7 @@ public sealed class LibraryDbTests : IAsyncLifetime
         await ScanAsync(storage.Id);
         var db = _database!.Db;
 
-        // as the scan stores them: the wedding in Milan, the lake in Vienna – a region named as its town, "Bundesland Wien" in German
+        // as the scan stores them: the wedding in Milan, the lake in Vienna – a region named as its town, "Wien" in German too
         await db.Media.Where(m => m.FileName.StartsWith("IMG_")).ExecuteUpdateAsync(u => u.SetProperty(m => m.City, "Milan").SetProperty(m => m.Region, "Lombardy")
             .SetProperty(m => m.Country, "Italy").SetProperty(m => m.CountryCode, "IT"));
         await db.Media.Where(m => m.FileName == "PXL_1.jpg").ExecuteUpdateAsync(u => u.SetProperty(m => m.City, "Vienna").SetProperty(m => m.Region, "Vienna")

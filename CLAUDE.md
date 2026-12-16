@@ -81,8 +81,10 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   every sidecar of the person with the regions of others kept, a star of the web keeping them, a name another app took away leaving the face without it). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: the places with their German names (`GeoPlaces`: München/Munich, Bayern, Deutschland, a town without one – Bussolengo –, a stored name
   two towns share with two German names as stored, English unchanged, a name GeoNames does not know as stored, the German names to search; the German name of
   today – Liberec, Esztergom, Olomouc, Pskow, "Kastilien und León", "Niedersachsen" –, never one in plain letters – Lanús, Mayagüez – and the stored name with
-  the letters it lacks – Meißen, Ibbenbüren, Ukmergė, Québec –, the fixes – Holubivka, Haltern am See, Sankt Augustin, Nouvelle-Aquitaine –; Bludenz and
-  Vitebsk kept from the older dump; the line of the viewer – "Wien, Österreich", "Vienna, Austria", "Luxemburg" –) and the import
+  the letters it lacks – Meißen, Ibbenbüren, Ukmergė, Québec –, the fixes – Holubivka, Haltern am See, Sankt Augustin, Nouvelle-Aquitaine –; no word of an
+  administration – Rødovre, Iloilo, Macerata, Ibiza, East Brunswick, "Mexiko-Stadt" kept; the regions Wien, Lissabon, Berlin, Aichi, Antioquia, Thimphu,
+  Machakos, Nghệ An, "Karlsbader Region", "Oblast Kiew" beside "Stadt Kiew", "Oblast Moskau" –; Bludenz and Vitebsk kept from the older dump;
+  the line of the viewer – "Wien, Österreich", "Vienna, Austria", "Warna, Bulgarien", "Luxemburg" –) and the import
   naming its albums in German ("2026.05.03 München", the country when no town is near; the place stored as GeoNames names it), the edit page moves an album only when "Liegt in" was changed, a save keeps the name of the folder while its date and title stay, a path of the apps of any length a dated title makes and no part too long for a file system (more than 255 characters, or more than 120 and 255 bytes in UTF-8: 400, not the storage's 500), the line of an album in the suggestions of the search ("in Urlaube"), the card of an album says the number before the dates, a scan keeps the places changes touched while it runs however long it reads (`LibraryChanges`; a folder whose album record a change made covers only that record), names, dates, places, scopes, the import suggestion, dHash,
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German,
   and that every text with a number (`Text.N`, `L.N`, `tn`) has its singular `.One` ("1 Datei"; the number written as the language writes it).
@@ -229,9 +231,15 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   name, else by its town); `--renew` takes the towns of the dump instead (15,000+, without the parts of a town and the records GeoNames marks as duplicates),
   which changes what MatPhoto stores of a new photo – note it here. The German name beside a stored name (`germanOf`): none where the stored name is one of
   those of the best rank (GeoNames lists it as German, the others are older exonyms: "Liberec", not "Reichenberg"), the stored name with the letters it lacks
-  ("Ukmergė", "Meißen" for "Meissen"), none where one is the stored name in plain letters ("Lanus" for "Lanús") or with a word in brackets ("Naples (Florida)"),
-  else the latest that is not another one with a word in front ("Niedersachsen", not "Land Niedersachsen"); `scripts/geonames-de-fixes.tsv` corrects the rest
-  (kind, code, stored name, German name or empty, why: "Kirowsk", "Haltern in Westfalen", "Neuguitanien" …). Without the German names the columns stay empty.
+  ("Ukmergė", "Meißen" for "Meissen"), none where one is the stored name in plain letters ("Lanus" for "Lanús"), with a word in brackets ("Naples (Florida)")
+  or with the word of an administration before or after it, any case (`offices`: "Rødovre Kommune", "Iloilo City", "Provinz Macerata", "Ibiza-Stadt",
+  "Municipio Tequila"; "Mexiko-Stadt" of Mexico City stays), else the latest that is not another one with a word in front ("Niedersachsen", not "Land
+  Niedersachsen"); a region's is its plain name – the word before it or after a hyphen goes ("Wien", not "Bundesland Wien"; "Lissabon", "Thimphu" of
+  "Thimphu-Distrikt", "Antioquia" of "Departamento de Antioquia"; one after a space only where the rest is the stored name without its own word, "Machakos" of
+  "Machakos District", else it says which: "Karlsbader Region"), none where that is the stored one ("Präfektur Aichi", "Kanton Bern"), the stored one with the
+  letters it lacks ("Nghệ An"), the word kept where another region of the country has that plain name ("Oblast Kiew" and "Stadt Kiew", "Oblast Moskau");
+  `scripts/geonames-de-fixes.tsv` corrects the rest (kind, code, stored name, German name or empty, why: "Kirowsk", "Haltern in Westfalen", "Neuguitanien",
+  "Federal" of "Distrito Federal" …). Without the German names the columns stay empty.
   ThixPhoto keeps a copy of both files (`src/MatPhoto.Core/Resources/Geo`, the same towns): its `GeoPlaces` reads the first columns and shows the names as
   stored until it has `CityName`/`RegionName`/`CountryName` too – copy the files there with that port.
 - **Logo:** the ONE mark of the photo family (ThixPhoto, MatPhoto, the MatPhoto iOS app): the iris of a lens on a tile from evening orange to orchid – `scripts/logo.js` is a port of ThixPhoto's `tools/logo.js` (change both together). `node scripts/logo.js` writes the SVGs (mark, favicon, maskable, mono, logo, logo-dark), `cd scripts && npm install` once, then `node scripts/icons.js` the PNGs with resvg (never a browser: a headless Edge with a fresh profile locks the Windows account). The app's line glyph `mat-i-matphoto` in `wwwroot/img/app-icons.svg` is the aperture too; a new icon raises `VERSION` of `sw.js` (the shell cache holds them).
@@ -634,7 +642,7 @@ language when it is shown: the German one of GeoNames for German, the stored one
 name two towns of one country share with two German names shows as stored –, `CountryName` by the code: the data, never the culture of the system, whose
 `RegionInfo` says "Germany" in a German UI; `Shown` for a town and country without a code, the files of an import: the country by its name). Shown so: the
 viewer's info (`GeoPlaces.Line`: "München, Bayern, Deutschland"; a part named as one before it left out by the stored names, so "Vienna, Austria" is "Wien,
-Österreich", never "Wien, Bundesland Wien, Österreich"), Explore's cards and the title of a place, the suggestions of the search
+Österreich" and "Varna, Bulgaria" is "Warna, Bulgarien", never "Warna, Varna, Bulgarien"), Explore's cards and the title of a place, the suggestions of the search
 (`LibraryService.SuggestPlacesAsync`: "Mailand" suggests Milan, `place:IT/Milan`), the review (a tile, the line of an
 album, the done cards: `AlbumText.Places`) and the API (the titles and subtitles of Explore, an import file's `city`, an album's `place`: German, the API's
 language). The import names its albums in the language it works in (`ImportService.Describe`/`PlaceName`: "2026.05.03 München" for a person with German).

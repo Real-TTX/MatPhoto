@@ -50,15 +50,41 @@ const bare = text => text.normalize('NFD').replace(marks, '').toLowerCase(); // 
 const spelt = text => text.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').normalize('NFD').replace(marks, ''); // "Meißen" → "meissen"
 // a spelling of the other name in plain letters ("Lanus" of "Lanús", "Meissen" of "Meißen", "Novo mesto" of "Novo Mesto")
 const plainOf = (text, other) => /^[\x20-\x7e]*$/.test(text) && (bare(text) === bare(other) || spelt(text) === spelt(other));
-// the German name is the stored name: the same, or the same with a word in brackets that only tells it apart ("Naples (Florida)", "Winsen (Luhe)")
-const named = (de, name) => de === name || (de.startsWith(name + ' (') && de.endsWith(')'));
+// the words of an administration a name carries before or after it ("Rødovre Kommune", "Iloilo City", "Provinz Macerata", "Bundesland Wien", "Timaru-Distrikt",
+// "Departamento del Cauca"): German, English and those of other languages GeoNames lists as German
+const offices = ['Bundesland', 'Land', 'Bundesstaat', 'Staat', 'State', 'Republik', 'Provinz', 'Province', 'Provincia', 'Region', 'Región', 'Distrikt', 'District',
+  'Distrito', 'Departement', 'Département', 'Departamento', 'Department', 'Kanton', 'Bezirk', 'Landkreis', 'Kreis', 'County', 'Parish', 'Division', 'Stadt', 'City',
+  'Township', 'Gemeinde', 'Kommune', 'Municipality', 'Municipio', 'Munizip', 'Munizipalität', 'Opština', 'Oblast', 'Gebiet', 'Rajon', 'Gouvernement', 'Gouvernorat',
+  'Governorate', 'Präfektur', 'Prefecture', 'Woiwodschaft', 'Gespanschaft', 'Komitat', 'Emirat', 'Aimag', 'Aymag', 'welaýaty'];
+const regionWords = offices.filter(o => !['Stadt', 'City', 'Township'].includes(o)).join('|'); // a town's word after a name is part of a region's name: "Basel-Stadt", "Kowloon City"
+const officeBefore = new RegExp(`^(?:${offices.join('|')})(?: (?:of|de|del|do|da|di|du))? (.+)$`, 'iu'); // "Provinz Macerata", "Parish of Saint George"
+const officeAfter = new RegExp(`^(.+?)[ -](?:${offices.join('|')})$`, 'iu'); // "Rødovre Kommune", "Ibiza-Stadt"
+const officeHyphen = new RegExp(`^(.+?)-(?:${regionWords})$`, 'iu'); // "Thimphu-Distrikt", "Kachin-Staat"
+const officeSpace = new RegExp(`^(.+?) (?:${regionWords})$`, 'iu'); // "Machakos District"
+// the name without the word of its administration before or after it, null without one ("Rødovre" of "Rødovre Kommune", "Wien" of "Bundesland Wien")
+const withoutOffice = text => { const m = officeBefore.exec(text) || officeAfter.exec(text); return m ? m[1].trim() : null; };
+// the plain name of a region: without the word of its administration before it or after a hyphen ("Wien" of "Bundesland Wien", "Lissabon" of "Distrikt
+// Lissabon", "Thimphu" of "Thimphu-Distrikt"); one after a space only where the rest is the stored name without its own word ("Machakos District" of Machakos
+// County), else it follows a word that says which ("Karlsbader Region", "Nördliches Gouvernement")
+const plainRegion = (text, core) => {
+  const after = officeSpace.exec(text);
+  const m = officeBefore.exec(text) || officeHyphen.exec(text) || (after && core && (after[1] === core || plainOf(after[1], core)) ? after : null);
+  return m ? m[1].trim() : text;
+};
+// the German name is the stored name: the same, the same with a word in brackets that only tells it apart ("Naples (Florida)", "Winsen (Luhe)"), or the same
+// – also in plain letters – with the word of its administration before or after it ("Rødovre Kommune", "Iloilo City", "Provinz Macerata", "Bezirk Wufeng")
+const named = (de, name) => de === name || (de.startsWith(name + ' (') && de.endsWith(')'))
+  || ((rest => rest !== null && (rest === name || plainOf(rest, name)))(withoutOffice(de)));
 // it says the stored name: that, or the same in plain letters ("Lanus" for "Lanús": the German UI would spell it worse than the English one)
 const says = (de, name) => named(de, name) || plainOf(de, name);
 
 // The German name to show for a stored name, empty where there is none or it says the same (shown as stored). Of the names of the best rank: none where the
-// stored name is one of them – GeoNames knows it as German, the others are older exonyms ("Liberec", not "Reichenberg"; "Esztergom", not "Gran"); the stored
-// name with the letters it lacks ("Ukmergė" for "Ukmerge", "Meißen" for "Meissen"); none where one is the stored name in plain letters ("Pecs" for "Pécs",
-// not "Fünfkirchen"); else the latest that is not another one with a word in front ("Niedersachsen", not "Land Niedersachsen").
+// stored name is one of them, also with the word of its administration ("Rødovre Kommune", "Iloilo City") – GeoNames knows it as German, the others are older
+// exonyms ("Liberec", not "Reichenberg"; "Esztergom", not "Gran"); the stored name with the letters it lacks ("Ukmergė" for "Ukmerge", "Meißen" for
+// "Meissen"); none where one is the stored name in plain letters ("Pecs" for "Pécs", not "Fünfkirchen"); else the latest that is not another one with a word in
+// front ("Niedersachsen", not "Land Niedersachsen"). A region's is its plain name ("Wien", not "Bundesland Wien"; none for "Präfektur Aichi" of Aichi; the
+// stored one with the letters it lacks: "Nghệ An" of "Nghệ An Province" for "Provinz Nghe An"), unless another region of the country has that plain name too
+// ("Oblast Kiew" and "Stadt Kiew", "Gespanschaft Zagreb" beside the city Zagreb).
 const germanOf = (kind, code, id, stored) => {
   const name = clean(stored);
   if (!name) return '';
@@ -69,7 +95,14 @@ const germanOf = (kind, code, id, stored) => {
   const fuller = names.find(de => !says(de, name) && plainOf(name, de));
   if (fuller) return fuller;
   if (names.some(de => says(de, name))) return '';
-  return names.find(de => !names.some(other => other !== de && de.endsWith(' ' + other))) || names[0];
+  const de = names.find(de => !names.some(other => other !== de && de.endsWith(' ' + other))) || names[0];
+  if (kind !== 'region') return de;
+  const core = withoutOffice(name) || name;
+  const plain = plainRegion(de, core);
+  if (plain === de) return de;
+  if (says(plain, name)) return '';
+  if ([...(plainRegions.get(code + '/' + plain.toLowerCase()) || [])].some(other => other !== (id || '').trim())) return de;
+  return plain !== core && plainOf(plain, core) ? core : plain;
 };
 
 // ---- the dumps ------------------------------------------------------------------------------------------------------------------------------------------
@@ -83,6 +116,16 @@ for (const line of lines(path.join(source, 'admin1CodesASCII.txt'))) {
   for (const n of new Set([name, clean(p[2])])) {
     const key = p[0].split('.')[0] + '/' + n;
     regionIds.set(key, regionIds.has(key) && regionIds.get(key) !== id ? null : id);
+  }
+}
+// the regions of a country by their plain names, stored and German ("UA/kiew": Kyiv City and Kyiv Oblast; "PE/lima": Lima Province and Lima region)
+const plainRegions = new Map(); // CC/plain name in lower case → Set of ids
+for (const [key, region] of regions) {
+  const plains = [withoutOffice(region.name) || region.name, ...(german.region.get(region.id) || []).map(n => plainRegion(n, withoutOffice(region.name) || region.name))];
+  for (const plain of plains) {
+    const k = key.split('.')[0] + '/' + plain.toLowerCase();
+    if (!plainRegions.has(k)) plainRegions.set(k, new Set());
+    plainRegions.get(k).add(region.id);
   }
 }
 

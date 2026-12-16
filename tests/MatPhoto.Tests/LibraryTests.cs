@@ -331,6 +331,36 @@ public sealed class LibraryTests
     }
 
     [Fact]
+    public void A_German_name_is_no_word_of_an_administration()
+    {
+        Localization.Languages.In("de", () =>
+        {
+            // the stored name with the word of its administration before or after it is the stored name
+            Assert.Equal("Rødovre", GeoPlaces.CityName("DK", "Rødovre")); // not "Rødovre Kommune"
+            Assert.Equal("Iloilo", GeoPlaces.CityName("PH", "Iloilo")); // not "Iloilo City"
+            Assert.Equal("Macerata", GeoPlaces.CityName("IT", "Macerata")); // not "Provinz Macerata"
+            Assert.Equal("Ibiza", GeoPlaces.CityName("ES", "Ibiza")); // not "Ibiza-Stadt"
+            Assert.Equal("East Brunswick", GeoPlaces.CityName("US", "East Brunswick")); // not "East Brunswick Township"
+            Assert.Equal("Mexiko-Stadt", GeoPlaces.CityName("MX", "Mexico City")); // a German name of its own
+
+            // a region by its plain name, none where that is the stored one; the word kept where another region of the country has that plain name
+            Assert.Equal("Wien", GeoPlaces.RegionName("AT", "Vienna")); // not "Bundesland Wien"
+            Assert.Equal("Lissabon", GeoPlaces.RegionName("PT", "Lisbon")); // not "Distrikt Lissabon"
+            Assert.Equal("Berlin", GeoPlaces.RegionName("DE", "State of Berlin")); // not "Land Berlin"
+            Assert.Equal("Aichi", GeoPlaces.RegionName("JP", "Aichi")); // not "Präfektur Aichi"
+            Assert.Equal("Antioquia", GeoPlaces.RegionName("CO", "Antioquia")); // not "Departamento de Antioquia"
+            Assert.Equal("Thimphu", GeoPlaces.RegionName("BT", "Thimphu District")); // not "Thimphu-Distrikt"
+            Assert.Equal("Machakos", GeoPlaces.RegionName("KE", "Machakos County")); // not "Machakos District"
+            Assert.Equal("Nghệ An", GeoPlaces.RegionName("VN", "Nghệ An Province")); // not "Nghe An"
+            Assert.Equal("Karlsbader Region", GeoPlaces.RegionName("CZ", "Carlsbad Region")); // a word that says which before it
+            Assert.Equal("Oblast Kiew", GeoPlaces.RegionName("UA", "Kyiv Oblast"));
+            Assert.Equal("Stadt Kiew", GeoPlaces.RegionName("UA", "Kyiv City"));
+            Assert.Equal("Oblast Moskau", GeoPlaces.RegionName("RU", "Moscow Oblast")); // beside the city Moscow, "Moskau"
+            return true;
+        });
+    }
+
+    [Fact]
     public void A_newer_dump_of_GeoNames_changes_none_of_the_towns_MatPhoto_stores()
     {
         // Bludenz has fewer than 15,000 people in the dump of 16.12.2026, Vitebsk is "Viciebsk" there: both stay as before, Vitebsk with its German name
@@ -346,9 +376,10 @@ public sealed class LibraryTests
     {
         string In(string language, string? code, string? city, string? region, string? country) => Localization.Languages.In(language, () => GeoPlaces.Line(code, city, region, country));
 
-        // the region Vienna is "Bundesland Wien" in German: left out all the same, as the stored names are the same
+        // a region named as its town is left out by the stored names, whatever their German names: Varna is "Warna" as a town and has none as a region
         Assert.Equal("Vienna, Austria", In("en", "AT", "Vienna", "Vienna", "Austria"));
         Assert.Equal("Wien, Österreich", In("de", "AT", "Vienna", "Vienna", "Austria"));
+        Assert.Equal("Warna, Bulgarien", In("de", "BG", "Varna", "Varna", "Bulgaria"));
         Assert.Equal("Genf, Schweiz", In("de", "CH", "Geneva", "Geneva", "Switzerland"));
         Assert.Equal("Luxemburg", In("de", "LU", "Luxembourg", "Luxembourg", "Luxembourg"));
         Assert.Equal("Luxembourg", In("en", "LU", "Luxembourg", "Luxembourg", "Luxembourg"));
