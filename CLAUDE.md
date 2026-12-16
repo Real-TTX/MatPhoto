@@ -81,10 +81,17 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   every sidecar of the person with the regions of others kept, a star of the web keeping them, a name another app took away leaving the face without it). `RawTests`: every RAW extension is handed to LibRaw by its name; `Probe` with `MATPHOTO_RAW_PROBE=<folder of RAW files>` writes their previews into `out/` (size, time, brightness). `LibraryTests`: the places with their German names (`GeoPlaces`: München/Munich, Bayern, Deutschland, a town without one – Bussolengo –, a stored name
   two towns share with two German names as stored, English unchanged, a name GeoNames does not know as stored, the German names to search; the German name of
   today – Liberec, Esztergom, Olomouc, Pskow, "Kastilien und León", "Niedersachsen" –, never one in plain letters – Lanús, Mayagüez – and the stored name with
-  the letters it lacks – Meißen, Ibbenbüren, Ukmergė, Québec –, the fixes – Holubivka, Haltern am See, Sankt Augustin, Nouvelle-Aquitaine –; no word of an
-  administration – Rødovre, Iloilo, Macerata, Ibiza, East Brunswick, "Mexiko-Stadt" kept; the regions Wien, Lissabon, Berlin, Aichi, Antioquia, Thimphu,
-  Machakos, Nghệ An, "Karlsbader Region", "Oblast Kiew" beside "Stadt Kiew", "Oblast Moskau" –, no ancient name or other place – Akhisar, Aydın, Xincheng,
-  Qingnian, Gubin, Siwa –; Bludenz and Vitebsk kept from the older dump; the line of the viewer – "Wien, Österreich", "Vienna, Austria", "Warna, Bulgarien",
+  the letters it lacks only where they are German – Meißen, Ibbenbüren; Ukmerge, Quebec as stored –, the fixes – Holubivka, Haltern am See, Sankt Augustin,
+  Nouvelle-Aquitaine –; no word of an administration – Rødovre, Iloilo, Macerata, Ibiza, East Brunswick, "Mexiko-Stadt" kept; the regions Wien, Lissabon,
+  Berlin, Aichi, Antioquia, Thimphu, Machakos, "Nghệ An Province" as stored, "Karlsbader Region", "Oblast Kiew" beside "Stadt Kiew", "Oblast Moskau" –, no
+  ancient name or other place – Akhisar, Aydın, Xincheng, Qingnian, Gubin, Siwa –; no other spelling of the stored name, a test per rule – punctuation
+  (Saint-Louis, King's Lynn, Lee's Summit, Sharm el-Sheikh, Montecatini-Terme; Sankt Petersburg, St. Pölten, St. Gallen kept), more words (Sutton Coldfield,
+  Uccle, Wil, Montreuil, Palma, Mestre, Kushiro, the region Hamburg; Biel, Vitoria kept), marks (Osaka, Kyoto, Cadiz, Lankaran, Ciriè, Chisinau; Brügge,
+  Namür, Meißen kept), the countries German renames no towns of (Meerut, Hoi An, Kaneohe, Acapulco de Juárez, Kalgoorlie, Waikato Region; Neu-Delhi,
+  Mexiko-Stadt, Ho-Chi-Minh-Stadt, Kalifornien, Schottland, Neufundland und Labrador of the fixes), the doubtful ones fixed (Oświęcim – "Auschwitz" finds no
+  town –, Baltiysk, Zelenogradsk, Lüshun, Samarkand, Bengasi, the regions of Gomel, Nairobi and Zhetysu as stored, Zentraljava) –, the German names German
+  really says (München, Mailand, Rom, Lüttich, Brügge, Genf, Neuenburg, Siders, Straßburg, Nizza, Teheran, Täbris, Tokio, Kairo, Bagdad, Jaroslawl,
+  Schytomyr, Petach Tikwa, Sankt Petersburg, Mexiko-Stadt, Neu-Delhi, Ho-Chi-Minh-Stadt, Etschmiadsin, Palmyra, Gallipoli); Bludenz and Vitebsk kept from the older dump; the line of the viewer – "Wien, Österreich", "Vienna, Austria", "Warna, Bulgarien",
   "Luxemburg" –) and the import
   naming its albums in German ("2026.05.03 München", the country when no town is near; the place stored as GeoNames names it), the edit page moves an album only when "Liegt in" was changed, a save keeps the name of the folder while its date and title stay, a path of the apps of any length a dated title makes and no part too long for a file system (more than 255 characters, or more than 120 and 255 bytes in UTF-8: 400, not the storage's 500), the line of an album in the suggestions of the search ("in Urlaube"), the card of an album says the number before the dates, a scan keeps the places changes touched while it runs however long it reads (`LibraryChanges`; a folder whose album record a change made covers only that record), names, dates, places, scopes, the import suggestion, dHash,
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German,
@@ -232,16 +239,27 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   name, else by its town); `--renew` takes the towns of the dump instead (15,000+, without the parts of a town and the records GeoNames marks as duplicates),
   which changes what MatPhoto stores of a new photo – note it here. The German name beside a stored name (`germanOf`): none where the stored name is one of
   those of the best rank (GeoNames lists it as German, the others are older exonyms: "Liberec", not "Reichenberg"), the stored name with the letters it lacks
-  ("Ukmergė", "Meißen" for "Meissen"), none where one is the stored name in plain letters ("Lanus" for "Lanús"), with a word in brackets ("Naples (Florida)")
+  only where they are German ones ("Meißen" for "Meissen"; "Ukmerge" stays, not "Ukmergė"), none where one is the stored name in plain letters ("Lanus" for "Lanús"), with a word in brackets ("Naples (Florida)")
   or with the word of an administration before or after it, any case (`offices`: "Rødovre Kommune", "Iloilo City", "Provinz Macerata", "Ibiza-Stadt",
   "Municipio Tequila"; "Mexiko-Stadt" of Mexico City stays), else the latest that is not another one with a word in front ("Niedersachsen", not "Land
   Niedersachsen"); a region's is its plain name – the word before it or after a hyphen goes ("Wien", not "Bundesland Wien"; "Lissabon", "Thimphu" of
   "Thimphu-Distrikt", "Antioquia" of "Departamento de Antioquia"; one after a space only where the rest is the stored name without its own word, "Machakos" of
   "Machakos District", else it says which: "Karlsbader Region"), none where that is the stored one ("Präfektur Aichi", "Kanton Bern"), the stored one with the
   letters it lacks ("Nghệ An"), the word kept where another region of the country has that plain name ("Oblast Kiew" and "Stadt Kiew", "Oblast Moskau");
-  `scripts/geonames-de-fixes.tsv` corrects the rest (kind, code, stored name, German name or empty, why: "Kirowsk", "Haltern in Westfalen", "Neuguitanien",
-  an ancient name – "Thyatira" of Akhisar, "Tralleis" –, another place – "Kuqa" of Xincheng, "Linqing" of Qingnian, "Guben" of Gubin –, a name given up –
-  "Allahabad", "Port Elizabeth" – …). Without the German names the columns stay empty.
+  then none for a town or region where it only spells the stored name otherwise (the countries' German names are real ones): **1.** only punctuation or an
+  abbreviation differs – apostrophes, a hyphen or a space, "St."/"St"/"Saint"/"Ste." ("Saint-Louis", not "St. Louis"; "King's Lynn", "Sharm el-Sheikh";
+  "Sankt" is German: "Sankt Petersburg" of Saint Petersburg stays), **2.** it holds the stored name and more, whole words without case and marks ("Royal
+  Sutton Coldfield", "Uccle/Ukkel", "Wil SG", "Palma de Mallorca", "Mestre bei Venedig", "Kushiro-shi"; a shorter one the stored name holds stays: "Biel" of
+  Biel/Bienne, "Vitoria"), **3.** only the marks of its letters differ and it adds more than ä ö ü ß ("Ōsaka", "Cádiz", "Québec", "Lənkəran", "Chișinău";
+  "Brügge", "Meißen", "Namür" stay), **4.** a town or region of US, GB, IN, VN, MX, CA, AU, NZ, IE – German renames none of their towns, GeoNames' German names
+  there are transliterations and spellings ("Merath" of Meerut, "Hội An", "Acapulco" of Acapulco de Juárez) – but for a real German name the fixes give
+  ("Neu-Delhi", "Mexiko-Stadt", "Ho-Chi-Minh-Stadt", "Kalifornien", "Schottland", "Neufundland und Labrador"); `geonames.js` prints how many each rule left out.
+  `scripts/geonames-de-fixes.tsv` corrects the rest before all rules (kind, code, stored name, German name or empty, why: "Kirowsk", "Haltern in Westfalen",
+  "Neuguitanien", an ancient name – "Thyatira" of Akhisar, "Tralleis", "Nisibis" –, another place – "Kuqa" of Xincheng, "Linqing" of Qingnian, "Guben" of
+  Gubin –, a name given up – "Allahabad", "Port Elizabeth" –, the name of a German camp or of a time before 1946 – never "Auschwitz" for Oświęcim, "Pillau",
+  "Cranz" –, a spelling of another language or a romanization – "Qazax", "Samarqand", "Chainat", "Bur Sudan" –, a region with an English word – "Gomel
+  Oblast", "Nairobi City County" – or in Indonesian – "Jawa Tengah": "Zentraljava" – …; found by reading every German name left). Without the German names the
+  columns stay empty.
   ThixPhoto keeps a copy of both files (`src/MatPhoto.Core/Resources/Geo`, the same towns): its `GeoPlaces` reads the first columns and shows the names as
   stored until it has `CityName`/`RegionName`/`CountryName` too – copy the files there with that port.
 - **Logo:** the ONE mark of the photo family (ThixPhoto, MatPhoto, the MatPhoto iOS app): the iris of a lens on a tile from evening orange to orchid – `scripts/logo.js` is a port of ThixPhoto's `tools/logo.js` (change both together). `node scripts/logo.js` writes the SVGs (mark, favicon, maskable, mono, logo, logo-dark), `cd scripts && npm install` once, then `node scripts/icons.js` the PNGs with resvg (never a browser: a headless Edge with a fresh profile locks the Windows account). The app's line glyph `mat-i-matphoto` in `wwwroot/img/app-icons.svg` is the aperture too; a new icon raises `VERSION` of `sw.js` (the shell cache holds them).
