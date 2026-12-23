@@ -238,7 +238,7 @@ public sealed class AppVideoApiTests : IAsyncLifetime
         play = await api.GetAsync($"libraries/{Library}/media/{mov.Id}/play");
         Assert.Equal((HttpStatusCode.OK, "original"), (play.StatusCode, Assert.Single(play.Headers.GetValues(VideoEndpoints.PlayHeader))));
         Assert.Equal(HttpStatusCode.Accepted, (await api.GetAsync($"libraries/{Library}/media/{mov.Id}/play?r=1")).StatusCode);
-        await _factory!.Services.GetRequiredService<VideoWorker>().MakeAsync(long.Parse(mov.Id, System.Globalization.CultureInfo.InvariantCulture), CacheKind.Play, CancellationToken.None);
+        await _factory!.Services.GetRequiredService<VideoWorker>().MakeAsync(long.Parse(mov.Id, System.Globalization.CultureInfo.InvariantCulture), forced: true, CancellationToken.None);
         play = await api.GetAsync($"libraries/{Library}/media/{mov.Id}/play?r=1");
         Assert.Equal((HttpStatusCode.OK, "rendition"), (play.StatusCode, Assert.Single(play.Headers.GetValues(VideoEndpoints.PlayHeader))));
 

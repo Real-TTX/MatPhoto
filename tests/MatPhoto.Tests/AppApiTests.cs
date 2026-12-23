@@ -340,7 +340,10 @@ public sealed partial class AppApiTests : IAsyncLifetime
         exif.SetValue(ExifTag.Make, "Canon");
         exif.SetValue(ExifTag.Model, "Canon EOS R6");
         image.SetProfile(exif);
-        image.Write(file);
+        // (under a plain path first: ImageMagick takes a colon in a path for the end of the name of a format)
+        var plain = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("n") + Path.GetExtension(file));
+        image.Write(plain);
+        File.Move(plain, file, overwrite: true);
     }
 
     private async Task ScanAsync()
