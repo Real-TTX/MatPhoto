@@ -49,7 +49,7 @@ public sealed record AlbumInput(long StorageId, string? ParentFolder, DateOnly? 
 /// by their paths alone (<c>Urlaube/2023 Italien</c> lies in <c>Urlaube</c>); the top of a storage (the album with the path "") is nobody's parent. Seeing needs the
 /// role Viewer on the storage, every change Editor.
 /// </summary>
-public static class AlbumService
+public static partial class AlbumService
 {
     /// <summary>The field of a failed <see cref="MoveAsync"/>: the folder the album should go into.</summary>
     private const string ParentPart = "parent";
@@ -62,7 +62,8 @@ public static class AlbumService
 
     /// <summary>
     /// The album list. Without a search only the albums that lie in no other album (each card says how many albums are inside it); with one every album that matches,
-    /// wherever it lies (a card says which album it lies in). An album without photos is left out unless an album below it has photos. The dates and the number of
+    /// wherever it lies (a card says which album it lies in). An album without photos is there too (a new one waits for its photos, an emptied one can be filled or
+    /// deleted), only the top of a storage without photos of its own is left out. An empty album stands at its own date. The dates and the number of
     /// photos – the card, the order – are those of the album with everything below it; a year matches an album when it or an album below it has a photo of that
     /// year, and the years offered are the years of the photos of the albums with photos (each one lies in an album shown). All in the query: the totals, the years
     /// and the pages count what is shown.
@@ -73,10 +74,7 @@ public static class AlbumService
         var visible = grants.Select(g => g.Id).ToArray();
         var albums = db.Albums.AsNoTracking();
 
-        // (the albums below an album: see Dated)
-        var shown = albums.Where(a => visible.Contains(a.StorageId)
-            && (a.MediaCount > 0 || albums.Any(c => c.StorageId == a.StorageId && c.MediaCount > 0
-                && string.Compare(EF.Functions.Collate(c.Path, Bytes), a.Path + "/") > 0 && string.Compare(EF.Functions.Collate(c.Path, Bytes), a.Path + "0") < 0)));
+        var shown = albums.Where(a => visible.Contains(a.StorageId) && (a.MediaCount > 0 || a.Path != string.Empty));
         var searching = !string.IsNullOrWhiteSpace(criteria.Search);
         if (!searching)
         {
@@ -112,7 +110,7 @@ public static class AlbumService
             // a photo of that year in the album or in one below it (see Dated): "Urlaube" with Rom 2019 and Gardasee 2024 is found under both years, an album of
             // scans from 1962 and photos up to 2024 not under 1975; the first and the last day of an album only narrow down where to look (a year no date has: none)
             var (from, until) = year is >= 1 and <= 9998 ? (new DateTime(year, 1, 1), new DateTime(year + 1, 1, 1)) : (DateTime.MinValue, DateTime.MinValue);
-            query = query.Where(r => albums.Any(c => c.StorageId == r.Album.StorageId && c.StartDate != null && c.EndDate != null
+            query = query.Where(r => (r.Count == 0 && r.Album.AlbumDate != null && r.Album.AlbumDate.Value.Year == year) || albums.Any(c => c.StorageId == r.Album.StorageId && c.StartDate != null && c.EndDate != null
                 && c.StartDate < until && c.EndDate >= from
                 && string.Compare(EF.Functions.Collate(c.Path, Bytes), r.Album.Path) >= 0 && string.Compare(EF.Functions.Collate(c.Path, Bytes), r.Album.Path + "0") < 0
                 && (c.Id == r.Album.Id || string.Compare(EF.Functions.Collate(c.Path, Bytes), r.Album.Path + "/") > 0)
@@ -125,8 +123,8 @@ public static class AlbumService
             ("name", true) => query.OrderByDescending(r => r.Album.Name).ThenBy(r => r.Album.Id),
             ("count", false) => query.OrderBy(r => r.Count).ThenBy(r => r.Album.Name).ThenBy(r => r.Album.Id),
             ("count", true) => query.OrderByDescending(r => r.Count).ThenBy(r => r.Album.Name).ThenBy(r => r.Album.Id),
-            ("date", false) => query.OrderBy(r => r.Start).ThenBy(r => r.Album.Name).ThenBy(r => r.Album.Id),
-            _ => query.OrderByDescending(r => r.Start).ThenByDescending(r => r.Album.Name).ThenBy(r => r.Album.Id),
+            ("date", false) => query.OrderBy(r => r.Start ?? (r.Album.AlbumDate == null ? null : r.Album.AlbumDate.Value.ToDateTime(TimeOnly.MinValue))).ThenBy(r => r.Album.Name).ThenBy(r => r.Album.Id),
+            _ => query.OrderByDescending(r => r.Start ?? (r.Album.AlbumDate == null ? null : r.Album.AlbumDate.Value.ToDateTime(TimeOnly.MinValue))).ThenByDescending(r => r.Album.Name).ThenBy(r => r.Album.Id),
         };
 
         var matching = await query.CountAsync(ct);
@@ -524,6 +522,40 @@ public static class AlbumService
     }
 
     /// <summary>
+    /// The folder an app names, where it may be one that is there: as <see cref="CleanPath"/> takes it, else as it stands when the library has it. A scan makes an
+    /// album of every folder with photos, also of one MatPhoto would never name so (<c>Urlaub 24.12.</c> with its dot, two spaces, a colon on a Linux share); the
+    /// apps list it and send that very name back. The part of the path that is there – an album, or a folder albums lie in – is taken as the records spell it, what
+    /// comes after it is new and must be a name every file system takes. Never a folder a scan skips. Null when it is none of that.
+    /// </summary>
+    public static async Task<string?> ResolvePathAsync(AppDbContext db, long storageId, string? path, IReadOnlySet<string>? excluded = null, CancellationToken ct = default)
+    {
+        var clean = CleanPath(path, excluded);
+        var given = PathGuard.Normalize(path);
+        if (given == clean || given.Length is 0 or > 1000 || !PathGuard.IsSafe(given))
+        {
+            return clean;
+        }
+
+        var parts = given.Split('/');
+        if (!parts.All(p => MediaFormats.IsScanned(p, excluded)))
+        {
+            return clean;
+        }
+
+        for (var there = parts.Length; there > 0; there--)
+        {
+            var folder = string.Join('/', parts[..there]);
+            var below = folder + "/";
+            if (await db.Albums.AnyAsync(a => a.StorageId == storageId && (a.Path == folder || a.Path.StartsWith(below)), ct))
+            {
+                return parts[there..].All(p => AlbumNames.Clean(p, AlbumNames.MaxFileName) == p && ShortEnough(p)) ? given : clean;
+            }
+        }
+
+        return clean;
+    }
+
+    /// <summary>
     /// Whether a part of a path of the apps is short enough: at most 255 bytes in UTF-8 – what every file system takes (ext4, ZFS and Btrfs count bytes, NTFS,
     /// SMB and APFS 255 characters), as a date and a title of 110 characters make it –, or at most 120 characters of any letters, as the apps' paths have always
     /// been taken (a storage that counts characters takes them; the album of such a name stays reachable by its path). Longer, it is refused (400) as it always
@@ -705,7 +737,8 @@ public static class AlbumService
     /// <summary>The album of a folder of a library (for the app API, which names albums by their path); null when there is none or the person may not see it.</summary>
     public static async Task<(Album Album, AccessRole Role)?> FindByPathAsync(AppDbContext db, long userId, long storageId, string? path, CancellationToken ct = default)
     {
-        if (CleanPath(path) is not { } folder || await StorageAccess.FindAsync(db, userId, storageId, ct: ct) is not { Storage.IsLibrary: true } found)
+        if (await StorageAccess.FindAsync(db, userId, storageId, ct: ct) is not { Storage.IsLibrary: true } found
+            || await ResolvePathAsync(db, storageId, path, ct: ct) is not { } folder)
         {
             return null;
         }
@@ -728,7 +761,7 @@ public static class AlbumService
             return LibraryChange<Album>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
         }
 
-        if (CleanPath(path, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { Length: > 0 } folder || ImportFolders.Holds(found.Value.Storage, folder))
+        if (await ResolvePathAsync(db, storageId, path, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders), ct) is not { Length: > 0 } folder || ImportFolders.Holds(found.Value.Storage, folder))
         {
             return LibraryChange<Album>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "path");
         }
@@ -789,7 +822,7 @@ public static class AlbumService
             return LibraryChange<Album>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.RootMove"), "path");
         }
 
-        if (CleanPath(newPath) is not { Length: > 0 } target)
+        if (await ResolvePathAsync(db, storageId, newPath, ct: ct) is not { Length: > 0 } target)
         {
             return LibraryChange<Album>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "newPath");
         }

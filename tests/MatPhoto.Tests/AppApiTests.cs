@@ -22,7 +22,7 @@ namespace MatPhoto.Tests;
 /// The API for apps against its contract (ThixPhoto's docs/MATPHOTO-API.md): MatPhoto in memory with a real PostgreSQL and a folder of photos; every answer is read
 /// with the shapes and the JSON options of ThixPhoto's client (<c>MatPhotoClient.cs</c>, copied below), so a change that would break ThixPhoto breaks a test.
 /// </summary>
-public sealed class AppApiTests : IAsyncLifetime
+public sealed partial class AppApiTests : IAsyncLifetime
 {
     // ---- the client's side of the contract (ThixPhoto.Core/Sources/MatPhotoClient.cs, Models/Develop.cs, Models/Query.cs) ------------------------------------
 
@@ -212,7 +212,8 @@ public sealed class AppApiTests : IAsyncLifetime
 
     private sealed record MediaPage(IReadOnlyList<MediaDto> Items, string? Next, long Revision);
 
-    private sealed record Changes(IReadOnlyList<MediaDto> Items, IReadOnlyList<string> Deleted, IReadOnlyList<string> Albums, long Revision, bool CollectionsChanged);
+    private sealed record Changes(IReadOnlyList<MediaDto> Items, IReadOnlyList<string> Deleted, IReadOnlyList<string> Albums, long Revision, bool CollectionsChanged,
+        bool AlbumsChanged);
 
     private sealed record AlbumDto(string Path, int PhotoCount);
 
@@ -478,7 +479,7 @@ public sealed class AppApiTests : IAsyncLifetime
     /// A storage where listing a folder or opening a file fails as <paramref name="fault"/> says (it gets the path and answers the error, or null: as the storage
     /// does it), and moving a file as <paramref name="move"/> says (it gets the path moved). Everything else as the storage does it.
     /// </summary>
-    private sealed class Faulty(IStorageProvider inner, Func<string, Exception?> fault, Func<string, Exception?>? move = null) : IStorageProvider
+    private sealed class Faulty(IStorageProvider inner, Func<string, Exception?> fault, Func<string, Exception?>? move = null, Action<string>? deleting = null) : IStorageProvider
     {
         public StorageKind Kind => inner.Kind;
 
@@ -498,7 +499,11 @@ public sealed class AppApiTests : IAsyncLifetime
 
         public Task MoveAsync(string from, string to, bool overwrite, CancellationToken ct) => move?.Invoke(from) is { } error ? throw error : inner.MoveAsync(from, to, overwrite, ct);
 
-        public Task DeleteAsync(string path, CancellationToken ct) => inner.DeleteAsync(path, ct);
+        public Task DeleteAsync(string path, CancellationToken ct)
+        {
+            deleting?.Invoke(path);
+            return inner.DeleteAsync(path, ct);
+        }
 
         public Task<StorageSpace?> SpaceAsync(CancellationToken ct) => inner.SpaceAsync(ct);
     }
@@ -1851,6 +1856,74 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal("Neu", (await AllMediaAsync(api)).Single(m => m.Id == photo.Id).AlbumPath);
     }
 
+    /// <summary>A scan makes an album of every folder with photos, also of one MatPhoto would never name so; the apps list it and send that name back.</summary>
+    [DbFact]
+    public async Task An_album_a_scan_made_is_filled_renamed_and_trashed_whatever_its_name()
+    {
+        // two spaces, as a person typed them on the NAS; elsewhere than on Windows, which takes them off, a dot at the end and a colon
+        var odd = OperatingSystem.IsWindows() ? "2019/Reisen  2019" : "2019/Urlaub 24.12.";
+        var other = OperatingSystem.IsWindows() ? "2018/Oma  80" : "2018/Oma: 80";
+        Picture(Path.Combine(Photos, odd, "DSC_0100.JPG"), "#ff2040-#20ffa0", new DateTime(2019, 12, 24, 12, 0, 0));
+        Picture(Path.Combine(Photos, other, "DSC_0080.JPG"), "#20ff40-#a020ff", new DateTime(2018, 3, 1, 12, 0, 0));
+        await ScanAsync();
+        using var api = Client(await SignInAsync(_anna));
+        Assert.Contains(new AlbumDto(odd, 1), await ReadAsync<List<AlbumDto>>(await api.GetAsync($"libraries/{Library}/albums")));
+
+        // a photo moved into it, one uploaded into it
+        var photo = await MediaAsync(api, "IMG_2041.JPG");
+        var moved = Assert.Single(await ReadAsync<List<MediaDto>>(await api.PostAsJsonAsync($"libraries/{Library}/media/move", new { ids = new[] { photo.Id }, albumPath = odd }, Json)));
+        Assert.Equal((photo.Id, odd), (moved.Id, moved.AlbumPath));
+        Assert.True(File.Exists(Path.Combine(Photos, odd, "IMG_2041.JPG")));
+        var source = Path.Combine(_root, "card", "DSC_0101.JPG");
+        Picture(source, "#101010-#f0f0f0", new DateTime(2019, 12, 25, 9, 0, 0));
+        await using (var stream = File.OpenRead(source))
+        {
+            using var content = new MultipartFormDataContent
+            {
+                { new StringContent(odd), "albumPath" },
+                { new StringContent("2019-12-25T09:00:00.0000000Z"), "modified" },
+                { new StreamContent(stream), "file", "DSC_0101.JPG" },
+            };
+            Assert.Equal(odd, (await ReadAsync<MediaDto>(await api.PostAsync($"libraries/{Library}/media", content))).AlbumPath);
+        }
+
+        // an album inside it is made and renamed
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums", new { path = odd + "/Tag 1" }, Json)).IsSuccessStatusCode);
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = odd + "/Tag 1", newPath = odd + "/Tag eins" }, Json)).IsSuccessStatusCode);
+        Assert.True(Directory.Exists(Path.Combine(Photos, odd, "Tag eins")));
+
+        // a new album still gets no such name, also not inside it, and no path leaves the library
+        Assert.Equal("path", (await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/albums", new { path = "2019/Ostern  2019" }, Json), HttpStatusCode.BadRequest)).Field);
+        Assert.Equal("albumPath", (await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/media/move",
+            new { ids = new[] { photo.Id }, albumPath = odd + "/Tag  2" }, Json), HttpStatusCode.BadRequest)).Field);
+        await ErrorAsync(await api.PostAsJsonAsync($"libraries/{Library}/media/move", new { ids = new[] { photo.Id }, albumPath = odd + "/../../../aus" }, Json), HttpStatusCode.BadRequest);
+
+        // renamed to a name of MatPhoto's; the other one goes into the trash
+        const string renamed = "2019/2019.12.24 Weihnachtsurlaub";
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums/rename", new { path = odd, newPath = renamed }, Json)).IsSuccessStatusCode);
+        Assert.True(File.Exists(Path.Combine(Photos, renamed, "DSC_0100.JPG")));
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums/trash", new { path = other }, Json)).IsSuccessStatusCode);
+        Assert.False(File.Exists(Path.Combine(Photos, other, "DSC_0080.JPG")));
+        Assert.DoesNotContain(await ReadAsync<List<AlbumDto>>(await api.GetAsync($"libraries/{Library}/albums")), a => a.Path == other || a.Path == odd);
+    }
+
+    /// <summary>An empty album that is gone has no photo and no name in the change feed: the feed says that the albums changed.</summary>
+    [DbFact]
+    public async Task The_change_feed_says_that_an_empty_album_is_gone()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums", new { path = "Leer" }, Json)).IsSuccessStatusCode);
+        var revision = (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+        Assert.False((await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"))).AlbumsChanged);
+
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/albums/trash", new { path = "Leer" }, Json)).IsSuccessStatusCode);
+        var changes = await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={revision}"));
+        Assert.True(changes.AlbumsChanged);
+        Assert.Empty(changes.Items);
+        Assert.Empty(changes.Albums);
+        Assert.DoesNotContain(await ReadAsync<List<AlbumDto>>(await api.GetAsync($"libraries/{Library}/albums")), a => a.Path == "Leer");
+    }
+
     [DbFact]
     public async Task The_trash_lists_restores_and_empties()
     {
@@ -1874,6 +1947,29 @@ public sealed class AppApiTests : IAsyncLifetime
         // emptied: the files are gone for good
         await api.PostAsJsonAsync($"libraries/{Library}/media/trash", new { ids = new[] { photo.Id } }, Json);
         Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/trash/empty", new { }, Json)).IsSuccessStatusCode);
+        Assert.Empty(await ReadAsync<List<TrashDto>>(await api.GetAsync($"libraries/{Library}/trash")));
+        var trashFolder = Path.Combine(Photos, MediaFormats.TrashFolder);
+        Assert.True(!Directory.Exists(trashFolder) || Directory.GetFiles(trashFolder, "*", SearchOption.AllDirectories).Length == 0);
+    }
+
+    /// <summary>An app that stops waiting while a trash is emptied (a locked phone): the rest goes all the same, nothing stays listed whose file is gone.</summary>
+    [DbFact]
+    public async Task The_trash_is_emptied_to_its_end_also_when_the_app_no_longer_waits()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photos = await AllMediaAsync(api);
+        Assert.True((await api.PostAsJsonAsync($"libraries/{Library}/media/trash", new { ids = photos.Select(p => p.Id) }, Json)).IsSuccessStatusCode);
+        Assert.Equal(photos.Count, (await ReadAsync<List<TrashDto>>(await api.GetAsync($"libraries/{Library}/trash"))).Count);
+
+        using var left = new CancellationTokenSource();
+        using (Wrap(inner => new Faulty(inner, _ => null, deleting: _ => left.Cancel())))
+        {
+            var connections = _factory!.Services.GetRequiredService<StorageConnections>();
+            var emptied = await WithDbAsync(db => TrashService.EmptyAsync(db, connections, _anna.Id, _storage.Id, left.Token));
+            Assert.Equal((true, photos.Count), (emptied.Ok, emptied.Value));
+        }
+
+        Assert.True(left.IsCancellationRequested);
         Assert.Empty(await ReadAsync<List<TrashDto>>(await api.GetAsync($"libraries/{Library}/trash")));
         var trashFolder = Path.Combine(Photos, MediaFormats.TrashFolder);
         Assert.True(!Directory.Exists(trashFolder) || Directory.GetFiles(trashFolder, "*", SearchOption.AllDirectories).Length == 0);
@@ -2055,6 +2151,68 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.DoesNotContain(await ReadAsync<List<CollectionDto>>(await api.GetAsync($"libraries/{Library}/collections")), c => c.Id == book);
         await ErrorAsync(await api.DeleteAsync($"libraries/{Library}/collections/{book}"), HttpStatusCode.NotFound);
         Assert.Equal("id", (await ErrorAsync(await api.PutAsJsonAsync($"libraries/{Library}/collections/abc", collection, Json), HttpStatusCode.BadRequest)).Field);
+    }
+
+    /// <summary>A list made in the web belongs to no library: the apps have it with the photos of theirs, change only those and learn of every change of it.</summary>
+    [DbFact]
+    public async Task A_list_made_in_the_web_is_there_in_the_apps()
+    {
+        using var api = Client(await SignInAsync(_anna));
+        var photos = await AllMediaAsync(api);
+        long Number(string id) => long.Parse(id, System.Globalization.CultureInfo.InvariantCulture);
+        async Task<long> RevisionAsync() => (await ReadAsync<MediaPage>(await api.GetAsync($"libraries/{Library}/media"))).Revision;
+        async Task<bool> ListsChangedAsync(long since) => (await ReadAsync<Changes>(await api.GetAsync($"libraries/{Library}/changes?since={since}"))).CollectionsChanged;
+        async Task<List<CollectionDto>> ListsAsync(HttpClient client) => await ReadAsync<List<CollectionDto>>(await client.GetAsync($"libraries/{Library}/collections"));
+
+        // a second library of Anna's with one photo
+        var garden = Path.Combine(_root, "garten");
+        Picture(Path.Combine(garden, "Beete", "G_0001.JPG"), "#10ff40-#401080", new DateTime(2025, 6, 1, 8, 0, 0));
+        var second = await WithDbAsync(async db =>
+        {
+            var storage = new Storage { Name = "Garten", Kind = StorageKind.Local, RootPath = garden, ForEveryone = false, IsLibrary = true };
+            db.Storages.Add(storage);
+            await db.SaveChangesAsync();
+            db.StorageAccess.Add(new StorageAccessEntry { StorageId = storage.Id, UserId = _anna.Id, Role = AccessRole.Editor });
+            await db.SaveChangesAsync();
+            return storage.Id;
+        });
+        Assert.Equal("done", (await _factory!.Services.GetRequiredService<LibraryScanner>().ScanAsync(second, CancellationToken.None)).Phase);
+        var elsewhere = await WithDbAsync(db => db.Media.Where(m => m.StorageId == second).Select(m => m.Id).SingleAsync());
+
+        // made in the web and still empty: it is there
+        var revision = await RevisionAsync();
+        var (list, errors) = await WithDbAsync(db => CollectionService.SaveAsync(db, _anna.Id, null, new CollectionInput("Fotobuch", null, null, false, null)));
+        Assert.Empty(errors);
+        Assert.True(await ListsChangedAsync(revision));
+        var made = Assert.Single(await ListsAsync(api));
+        Assert.Equal(("Fotobuch", 0), (made.Name, made.MediaIds.Count));
+
+        // photos of both libraries put on it in the web: the app hears of it and gets those of its library
+        revision = await RevisionAsync();
+        Assert.Equal(2, await WithDbAsync(db => CollectionService.AddAsync(db, _anna.Id, list!.Value, [Number(photos[0].Id), elsewhere])));
+        Assert.True(await ListsChangedAsync(revision));
+        Assert.Equal([photos[0].Id], Assert.Single(await ListsAsync(api)).MediaIds);
+
+        // replaced by the app: the photo of the other library stays on it
+        Assert.True((await api.PutAsJsonAsync($"libraries/{Library}/collections/{made.Id}", made with { MediaIds = [photos[1].Id] }, Json)).IsSuccessStatusCode);
+        var items = await WithDbAsync(db => db.CollectionItems.Where(i => i.CollectionId == list!.Value).Select(i => i.MediaId).ToListAsync());
+        Assert.Equal(new[] { Number(photos[1].Id), elsewhere }.Order(), items.Order());
+
+        // nobody else sees a list that is not shared; shared and no longer shared, both are told
+        using var ben = Client(await SignInAsync(_ben));
+        Assert.Empty(await ListsAsync(ben));
+        await WithDbAsync(db => CollectionService.SaveAsync(db, _anna.Id, list, new CollectionInput("Fotobuch", null, null, true, null)));
+        Assert.Single(await ListsAsync(ben));
+        revision = await RevisionAsync();
+        await WithDbAsync(db => CollectionService.SaveAsync(db, _anna.Id, list, new CollectionInput("Fotobuch", null, null, false, null)));
+        Assert.True((await ReadAsync<Changes>(await ben.GetAsync($"libraries/{Library}/changes?since={revision}"))).CollectionsChanged);
+        Assert.Empty(await ListsAsync(ben));
+
+        // taken off in the web: only a photo of the other library is left on it, so this library has no such list
+        revision = await RevisionAsync();
+        Assert.Equal(1, await WithDbAsync(db => CollectionService.RemoveAsync(db, _anna.Id, list!.Value, [Number(photos[1].Id)])));
+        Assert.True(await ListsChangedAsync(revision));
+        Assert.Empty(await ListsAsync(api));
     }
 
     // ---- permissions -------------------------------------------------------------------------------------------------------------------
@@ -2395,7 +2553,7 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal(("IMG_A.JPG", "photo", new DateTime(2024, 7, 15, 12, 0, 0), false, "ready"), (a.FileName, a.Kind, a.TakenDate!.Value, a.Duplicate, a.State));
         Assert.Equal(1, summer.ItemCount);
         Assert.Equal("IMG_B.JPG", Assert.Single(christmas.Items).FileName);
-        Assert.Equal(("time", "Zeitlich nah"), (summer.Reason, summer.ReasonText));
+        Assert.Equal(("month", "Rest des Monats"), (summer.Reason, summer.ReasonText));
         Assert.Equal(new DateTime(2024, 7, 15, 12, 0, 0), summer.StartDate);
         Assert.Null(summer.ExistingAlbum);
         var duplicate = Assert.Single(review.Duplicates!);
@@ -2714,19 +2872,20 @@ public sealed class AppApiTests : IAsyncLifetime
             Assert.Equal("device", (await ErrorAsync(await spaces.GetAsync("backup/device"), HttpStatusCode.BadRequest)).Field);
         }
 
-        // made at its first call, named as its connection named itself, without a library
+        // made at its first call, named as its connection named itself, without a library, sorted by itself
         using var api = Device(token, "6F1C2A80-anna-iphone");
         var made = await ReadAsync<DeviceDto>(await api.GetAsync("backup/device"));
-        Assert.Equal(("ThixPhoto auf ANNA-PC", "thixphoto", null, null, new BackupCountsDto(0, 0, 0), null, false, true),
+        Assert.Equal(("ThixPhoto auf ANNA-PC", "thixphoto", null, null, new BackupCountsDto(0, 0, 0), null, true, true),
             (made.Name, made.App, made.Library, made.Folder, made.Counts, made.LastBackup, made.AutoSort, made.Current));
 
         // it names itself, its library (its folder there) and what it backs up
         var put = await ReadAsync<DeviceDto>(await api.PutAsync("backup/device", JsonBody($$$"""
             {"name":"iPhone","app":"matmobile","library":"{{{Library}}}","selection":{"albums":null,"videos":true,"screenshots":false,"since":"2024-01-01","wifiOnly":true}}
             """)));
-        Assert.Equal((made.Id, "iPhone", "matmobile", Library, "Imports/Backup Anna iPhone", false), (put.Id, put.Name, put.App, put.Library, put.Folder, put.AutoSort));
+        Assert.Equal((made.Id, "iPhone", "matmobile", Library, "Imports/Backup Anna iPhone", true), (put.Id, put.Name, put.App, put.Library, put.Folder, put.AutoSort));
         Assert.False(put.Selection!.Value.GetProperty("screenshots").GetBoolean());
         Assert.Equal("2024-01-01", put.Selection.Value.GetProperty("since").GetString());
+        Assert.False((await ReadAsync<DeviceDto>(await api.PatchAsync("backup/device", JsonBody("""{"autoSort":false}""")))).AutoSort);
         var patched = await ReadAsync<DeviceDto>(await api.PatchAsync("backup/device", JsonBody("""{"autoSort":true}""")));
         Assert.Equal(("iPhone", Library, "Imports/Backup Anna iPhone", true), (patched.Name, patched.Library, patched.Folder, patched.AutoSort));
         Assert.True((await ReadAsync<DeviceDto>(await api.GetAsync("backup/device"))).Selection!.Value.GetProperty("wifiOnly").GetBoolean());
@@ -2913,7 +3072,7 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal("discarded", (await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files", BackupFile("asset-2", "photo", two, "IMG_0001.JPG")))).State);
         Assert.Equal(["IMG_0001.JPG"], Directory.GetFiles(december).Select(Path.GetFileName));
         var device = await ReadAsync<DeviceDto>(await api.GetAsync("backup/device"));
-        Assert.Equal(new BackupCountsDto(3, 1, 0), device.Counts);
+        Assert.Equal(new BackupCountsDto(4, 1, 0), device.Counts); // with "elsewhere", which it never sent: it was told "there" and relies on it
         Assert.NotNull(device.LastBackup);
 
         // never in the library: the import folder is not scanned
@@ -2938,7 +3097,7 @@ public sealed class AppApiTests : IAsyncLifetime
         _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
         using var api = Device(await SignInAsync(_anna), "anna-iphone");
         using var carl = Device(await SignInAsync(_carl), "carl-phone");
-        await ReadAsync<DeviceDto>(await api.PutAsync("backup/device", JsonBody($$"""{"name":"iPhone","app":"matmobile","library":"{{Library}}"}""")));
+        await ReadAsync<DeviceDto>(await api.PutAsync("backup/device", JsonBody($$"""{"name":"iPhone","app":"matmobile","library":"{{Library}}","autoSort":false}""")));
         var folder = Path.Combine(Photos, "Imports", "Backup Anna iPhone");
         var item = await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files",
             BackupFile("asset-1", "photo", Jpeg("#e08020-#2080e0", new DateTime(2026, 12, 1, 11, 0, 0)), "IMG_0001.JPG", "2026-12-01T10:00:00Z")));
@@ -2968,15 +3127,15 @@ public sealed class AppApiTests : IAsyncLifetime
         var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
         Assert.Equal(("review", 1, "Imports/Backup Anna iPhone", true, Library), (review.State, review.Total, review.Source.Path, review.Source.Move, review.Target.Library));
         var group = Assert.Single(review.Groups);
-        Assert.Equal("time", group.Reason);
+        Assert.Equal("month", group.Reason);
         Assert.Equal((true, true, 0, true), (review.Inbox, review.CanSkip, review.Waiting, Assert.Single(group.Items).HasThumb));
         var importing = await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new { target = new { library = Library, folder = "" }, start = true }, Json));
         Assert.Equal("importing", importing.State);
         await worker.RunAsync(session, CancellationToken.None);
         Assert.Equal(("done", 1), ((await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).State, (await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).Imported));
 
-        // moved within the storage into its album; the folder of the device stays, its month folders left empty go
-        Assert.True(File.Exists(Path.Combine(Photos, group.Name, "IMG_0001.JPG")));
+        // moved within the storage into its album, in the folder of its year as the other albums of the library; the folder of the device stays, its month folders left empty go
+        Assert.True(File.Exists(Path.Combine(Photos, "2026", group.Name, "IMG_0001.JPG")));
         Assert.True(Directory.Exists(folder));
         Assert.False(Directory.Exists(Path.Combine(folder, "2026")));
 
@@ -2988,7 +3147,7 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal(new BackupCountsDto(1, 0, 1), (await ReadAsync<DeviceDto>(await api.GetAsync("backup/device"))).Counts);
         Assert.Equal("items", (await ErrorAsync(await api.PostAsync("backup/sort", null), HttpStatusCode.Conflict)).Field);
 
-        // by itself: 30 minutes after the last upload, at most hourly, with the suggestions as they are – an import of the history marked automatic
+        // by itself: 30 minutes after the last upload of its month, with the suggestions as they are – an import of the history marked automatic
         await ReadAsync<DeviceDto>(await api.PatchAsync("backup/device", JsonBody("""{"autoSort":true}""")));
         await ReadAsync<BackupItemDto>(await api.PostAsync("backup/files",
             BackupFile("asset-5", "photo", Jpeg("#20e0e0-#e02020", new DateTime(2026, 12, 3, 9, 0, 0)), "IMG_0005.JPG", "2026-12-03T08:00:00Z")));
@@ -3137,6 +3296,83 @@ public sealed class AppApiTests : IAsyncLifetime
     }
 
     [DbFact]
+    public async Task A_backup_of_two_years_is_sorted_year_by_year_over_the_api_and_on_the_page()
+    {
+        using var api = await DeviceOfAnnaAsync();
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2025, 11, 5, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 2, 1, 9, 0, 0), "IMG_0002.JPG");
+        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 11, 5, 9, 0, 0), "IMG_0003.JPG");
+
+        // the years wait each for itself, the newest first; what an older app reads is as before
+        async Task<JsonElement> WaitingAsync() => Assert.Single((await api.GetFromJsonAsync<JsonElement>("import/waiting")).EnumerateArray().ToList());
+        static List<(int, int, string?, int)> Periods(JsonElement row) =>
+            [.. row.GetProperty("periods").EnumerateArray().Select(p => (p.GetProperty("year").GetInt32(), p.GetProperty("count").GetInt32(), p.GetProperty("review").GetString(), p.GetProperty("held").GetInt32()))];
+        var row = await WaitingAsync();
+        Assert.Equal((3, false, JsonValueKind.Null), (row.GetProperty("count").GetInt32(), row.GetProperty("autoSort").GetBoolean(), row.GetProperty("review").ValueKind));
+        Assert.Equal([(2026, 2, null, 0), (2025, 1, null, 0)], Periods(row));
+
+        // a year that is none, a year beside chosen files, a year with nothing in it
+        var item = (await BackupItemsAsync())["IMG_0001.JPG"].Id;
+        foreach (var wrong in new[] { """{"year":"2026"}""", """{"year":20260}""", """{"year":2026.5}""", $$"""{"year":2026,"items":[{{item}}]}""" })
+        {
+            Assert.Equal("year", (await ErrorAsync(await api.PostAsync("backup/sort", JsonBody(wrong)), HttpStatusCode.BadRequest)).Field);
+        }
+
+        Assert.Equal("items", (await ErrorAsync(await api.PostAsync("backup/sort", JsonBody("""{"year":2019}""")), HttpStatusCode.Conflict)).Field);
+
+        // the review of 2026 holds only its files; asked again it opens the same one, 2025 goes beside it
+        var sorted = await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", JsonBody("""{"year":2026}""")));
+        Assert.Equal([(2026, 0, sorted.Token, 2), (2025, 1, null, 0)], Periods(await WaitingAsync()));
+        Assert.Equal(sorted.Token, (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", JsonBody("""{"year":2026}""")))).Token);
+        var other = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", JsonBody("""{"year":2025}""")))).Token;
+        Assert.NotEqual(sorted.Token, other);
+
+        // the page: what waits in one line with the button for all of it, a line per year
+        using var web = await WebAsync(_anna);
+        var page = WebUtility.HtmlDecode(await web.GetStringAsync("/Import"));
+        Assert.Contains("handler=Auto", page, StringComparison.Ordinal);
+        Assert.Contains($"/Import/Review/{sorted.Token}", page, StringComparison.Ordinal);
+        Assert.Contains($"/Import/Review/{other}", page, StringComparison.Ordinal);
+
+        // the review: two months, two albums; into the folders of their years, as the library has one already
+        var worker = _factory!.Services.GetRequiredService<ImportWorker>();
+        await worker.RunAsync(await SessionIdAsync(sorted.Token), CancellationToken.None);
+        var review = await api.GetFromJsonAsync<JsonElement>($"import/{sorted.Token}");
+        Assert.True(review.GetProperty("target").GetProperty("yearFolders").GetBoolean());
+        Assert.Equal(["month", "month"], review.GetProperty("groups").EnumerateArray().Select(g => g.GetProperty("reason").GetString()));
+        Assert.Contains("name=\"YearFolders\"", await web.GetStringAsync($"/Import/Review/{sorted.Token}"), StringComparison.Ordinal);
+
+        // an app that knows nothing of it leaves it as it is; one that says no gets the albums at the top
+        var kept = await (await api.PostAsync($"import/{sorted.Token}/decide", JsonBody("""{"target":{"folder":""}}"""))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(kept.GetProperty("target").GetProperty("yearFolders").GetBoolean());
+        await ReadAsync<ImportDto>(await api.PostAsync($"import/{sorted.Token}/decide", JsonBody("""{"target":{"yearFolders":false},"start":true}""")));
+        await worker.RunAsync(await SessionIdAsync(sorted.Token), CancellationToken.None);
+        foreach (var group in review.GetProperty("groups").EnumerateArray())
+        {
+            Assert.Single(Directory.GetFiles(Path.Combine(Photos, group.GetProperty("name").GetString()!), "*.JPG"));
+        }
+
+        // the button for all of it: the device sorts by itself from now on
+        var form = System.Text.RegularExpressions.Regex.Match(page, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value;
+        var device = await WithDbAsync(db => db.Devices.Where(d => d.UserId == _anna.Id).Select(d => d.Id).SingleAsync());
+        Assert.Equal(HttpStatusCode.Redirect, (await web.PostAsync("/Import?handler=Auto", new FormUrlEncodedContent([new("id", $"{device}"), new("__RequestVerificationToken", form)]))).StatusCode);
+        Assert.True((await WaitingAsync()).GetProperty("autoSort").GetBoolean());
+        Assert.DoesNotContain("handler=Auto", await web.GetStringAsync("/Import"), StringComparison.Ordinal);
+    }
+
+    /// <summary>A person signed in to the web by the page itself.</summary>
+    private async Task<HttpClient> WebAsync(User user)
+    {
+        await WithDbAsync(db => db.Users.Where(u => u.Id == user.Id)
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.PasswordHash, _factory!.Services.GetRequiredService<MatPhoto.Services.PasswordService>().Hash("Start12345"))));
+        var web = _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var form = System.Text.RegularExpressions.Regex.Match(await web.GetStringAsync("/Account/Login"), "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"").Groups[1].Value;
+        var answer = await web.PostAsync("/Account/Login", new FormUrlEncodedContent([new("Email", user.Email), new("Password", "Start12345"), new("__RequestVerificationToken", form)]));
+        Assert.Equal(HttpStatusCode.Redirect, answer.StatusCode);
+        return web;
+    }
+
+    [DbFact]
     public async Task A_device_tells_what_it_never_backs_up_and_the_web_says_so()
     {
         using var api = Device(await SignInAsync(_anna), "anna-iphone");
@@ -3275,12 +3511,12 @@ public sealed class AppApiTests : IAsyncLifetime
         var worker = _factory!.Services.GetRequiredService<ImportWorker>();
         _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
         using var api = await DeviceOfAnnaAsync(autoSort: true);
-        var month = Path.Combine(Photos, "Imports", "Backup Anna iPhone", "2026", "2026.12");
+        var month = Path.Combine(Photos, "Imports", "Backup Anna iPhone", "2026");
 
-        // two photos of the 1st, one of the 5th, one of the 10th and one the analysis cannot read
-        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
-        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 12, 1, 10, 0, 0), "IMG_0002.JPG");
-        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
+        // two photos of the 1st of February, one of the 5th of November, one of the 10th of December (an album per month) and one the analysis cannot read
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 2, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 2, 1, 10, 0, 0), "IMG_0002.JPG");
+        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 11, 5, 9, 0, 0), "IMG_0003.JPG");
         await BackUpAsync(api, "asset-d", "#e0e040-#40e0e0", new DateTime(2026, 12, 10, 9, 0, 0), "IMG_0004.JPG");
         await BackUpAsync(api, "asset-x", "#202020-#e0e0e0", new DateTime(2026, 12, 11, 9, 0, 0), "IMG_0005.JPG");
         string token;
@@ -3320,9 +3556,9 @@ public sealed class AppApiTests : IAsyncLifetime
         var done = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
         Assert.Equal(("done", 1, 4), (done.State, done.Imported, done.Waiting));
         Assert.Equal("skip", done.Groups[0].Items.Single(i => i.Id == skipped.Id).Fate);
-        Assert.Equal(["IMG_0002.JPG", "IMG_0003.JPG", "IMG_0004.JPG", "IMG_0005.JPG"], Directory.GetFiles(month).Select(Path.GetFileName).Order(StringComparer.Ordinal));
-        Assert.True(File.Exists(Path.Combine(Photos, first.Name, "IMG_0001.JPG")));
-        Assert.False(Directory.Exists(Path.Combine(Photos, fifth.Name)));
+        Assert.Equal(["IMG_0002.JPG", "IMG_0003.JPG", "IMG_0004.JPG", "IMG_0005.JPG"], Directory.GetFiles(month, "*", SearchOption.AllDirectories).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.True(File.Exists(Path.Combine(Photos, "2026", first.Name, "IMG_0001.JPG")));
+        Assert.False(Directory.Exists(Path.Combine(Photos, "2026", fifth.Name)));
         Assert.Equal(4, (await ReadAsync<BackupPageDto>(await api.GetAsync("backup/waiting"))).Total);
         var waiting = Assert.Single(await ReadAsync<List<WaitingFolderDto>>(await api.GetAsync("import/waiting")));
         Assert.Equal((4, 0, (string?)null), (waiting.Count, waiting.Held, waiting.Review));
@@ -3367,10 +3603,10 @@ public sealed class AppApiTests : IAsyncLifetime
         _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
         using var api = await DeviceOfAnnaAsync();
         using var carl = Client(await SignInAsync(_carl));
-        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_A.JPG");
-        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 12, 1, 10, 0, 0), "IMG_B.JPG");
-        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_C.JPG");
-        await BackUpAsync(api, "asset-d", "#e0e040-#40e0e0", new DateTime(2026, 12, 5, 10, 0, 0), "IMG_D.JPG");
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 2, 1, 9, 0, 0), "IMG_A.JPG");
+        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 2, 1, 10, 0, 0), "IMG_B.JPG");
+        await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 11, 5, 9, 0, 0), "IMG_C.JPG");
+        await BackUpAsync(api, "asset-d", "#e0e040-#40e0e0", new DateTime(2026, 11, 5, 10, 0, 0), "IMG_D.JPG");
         await BackUpAsync(api, "asset-e", "#40e0e0-#e040e0", new DateTime(2026, 12, 10, 9, 0, 0), "IMG_E.JPG");
         await BackUpAsync(api, "asset-x", "#202020-#e0e0e0", new DateTime(2026, 12, 11, 9, 0, 0), "IMG_X.JPG");
         string token;
@@ -3416,9 +3652,9 @@ public sealed class AppApiTests : IAsyncLifetime
         await WithDbAsync(db => db.ImportSessions.Where(s => s.Id == session).ExecuteUpdateAsync(u => u.SetProperty(s => s.UpdateDate, weekAgo)));
         var moved = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(move, new { items = new[] { file["IMG_B.JPG"] }, group = fifth.Id }, Json));
         Assert.Equal([(first.Id, 1, first.Name), (fifth.Id, 2, fifth.Name), (tenth.Id, 3, tenth.Name)], moved.Groups.Select(g => (g.Id, g.Position, g.Name)));
-        Assert.Equal((new DateTime(2026, 12, 1, 10, 0, 0), new DateTime(2026, 12, 1, 10, 0, 0), (string?)null, "time"),
+        Assert.Equal((new DateTime(2026, 2, 1, 10, 0, 0), new DateTime(2026, 2, 1, 10, 0, 0), (string?)null, "month"),
             (moved.Groups[0].StartDate!.Value, moved.Groups[0].EndDate!.Value, moved.Groups[0].Place, moved.Groups[0].Reason));
-        Assert.Equal((new DateTime(2026, 12, 1, 11, 0, 0), new DateTime(2026, 12, 5, 11, 0, 0), "München", "place", 3),
+        Assert.Equal((new DateTime(2026, 2, 1, 11, 0, 0), new DateTime(2026, 11, 5, 11, 0, 0), "München", "month", 3),
             (moved.Groups[1].StartDate!.Value, moved.Groups[1].EndDate!.Value, moved.Groups[1].Place, moved.Groups[1].Reason, moved.Groups[1].ItemCount));
         Assert.True(await ChangedAsync() > DateTime.UtcNow.AddMinutes(-5));
 
@@ -3427,7 +3663,7 @@ public sealed class AppApiTests : IAsyncLifetime
         Assert.Equal([first.Name, fifth.Name, "Oma 80", tenth.Name], created.Groups.Select(g => g.Name));
         Assert.Equal([1, 2, 3, 4], created.Groups.Select(g => g.Position));
         var oma = created.Groups[2];
-        Assert.Equal(("place", "München", new DateTime(2026, 12, 5, 10, 0, 0), true, "import"), (oma.Reason, oma.Place, oma.StartDate!.Value, oma.Include, oma.Fate));
+        Assert.Equal(("place", "München", new DateTime(2026, 11, 5, 10, 0, 0), true, "import"), (oma.Reason, oma.Place, oma.StartDate!.Value, oma.Include, oma.Fate));
         Assert.Equal(["Munich"], await WithDbAsync(db => db.ImportGroups.Where(g => g.Name == "Oma 80").Select(g => g.Place!).ToListAsync())); // stored as GeoNames names it
         Assert.Equal(new (string, string?)[] { ("IMG_C.JPG", null), ("IMG_D.JPG", "reject") }, oma.Items.Select(i => (i.FileName, i.Fate)).OrderBy(x => x.FileName));
         Assert.Equal(["IMG_B.JPG"], created.Groups[1].Items.Select(i => i.FileName));
@@ -3435,15 +3671,15 @@ public sealed class AppApiTests : IAsyncLifetime
         // A (in Munich too) into a new album without a name: named as the analysis would, in the person's language; its album is left empty and goes
         await WithDbAsync(db => db.ImportItems.Where(i => i.FileName == "IMG_A.JPG").ExecuteUpdateAsync(u => u.SetProperty(i => i.City, "Munich").SetProperty(i => i.Country, "Germany")));
         var named = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(move, new { items = new[] { file["IMG_A.JPG"] } }, Json));
-        Assert.Equal(["2026.12.01 München", fifth.Name, "Oma 80", tenth.Name], named.Groups.Select(g => g.Name));
+        Assert.Equal(["2026.02.01 München", fifth.Name, "Oma 80", tenth.Name], named.Groups.Select(g => g.Name));
         Assert.DoesNotContain(named.Groups, g => g.Id == first.Id);
         Assert.Equal([1, 2, 3, 4], named.Groups.Select(g => g.Position));
 
         // the album of B merged into the 10th: B goes there, the album is gone
         var merged = await ReadAsync<ImportDto>(await api.PostAsJsonAsync(merge, new { group = fifth.Id, into = tenth.Id }, Json));
-        Assert.Equal(["2026.12.01 München", "Oma 80", tenth.Name], merged.Groups.Select(g => g.Name));
+        Assert.Equal(["2026.02.01 München", "Oma 80", tenth.Name], merged.Groups.Select(g => g.Name));
         Assert.Equal([1, 2, 3], merged.Groups.Select(g => g.Position));
-        Assert.Equal((new DateTime(2026, 12, 1, 11, 0, 0), new DateTime(2026, 12, 10, 10, 0, 0), 2), (merged.Groups[2].StartDate!.Value, merged.Groups[2].EndDate!.Value,
+        Assert.Equal((new DateTime(2026, 2, 1, 11, 0, 0), new DateTime(2026, 12, 10, 10, 0, 0), 2), (merged.Groups[2].StartDate!.Value, merged.Groups[2].EndDate!.Value,
             merged.Groups[2].ItemCount));
 
         // the picture of a file large (the viewer of the apps); none of a file that could not be read, nothing for another account
@@ -3471,10 +3707,10 @@ public sealed class AppApiTests : IAsyncLifetime
         await ErrorAsync(await api.PostAsJsonAsync(merge, new { group = tenth.Id, into = oma.Id }, Json), HttpStatusCode.Conflict);
         await worker.RunAsync(session, CancellationToken.None);
         Assert.Equal(("done", 5), ((await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).State, (await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"))).Imported));
-        Assert.Equal(["IMG_C.JPG", "IMG_D.JPG"], Directory.GetFiles(Path.Combine(Photos, "Oma 80"), "*.JPG").Select(Path.GetFileName).Order(StringComparer.Ordinal));
-        Assert.True(File.Exists(Path.Combine(Photos, "2026.12.01 München", "IMG_A.JPG")));
-        Assert.Equal(["IMG_B.JPG", "IMG_E.JPG"], Directory.GetFiles(Path.Combine(Photos, tenth.Name), "*.JPG").Select(Path.GetFileName).Order(StringComparer.Ordinal));
-        Assert.Equal(PhotoFlag.Reject, XmpSidecar.Read(await File.ReadAllTextAsync(Path.Combine(Photos, "Oma 80", "IMG_D.JPG.xmp")))!.Marks.Flag);
+        Assert.Equal(["IMG_C.JPG", "IMG_D.JPG"], Directory.GetFiles(Path.Combine(Photos, "2026", "Oma 80"), "*.JPG").Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.True(File.Exists(Path.Combine(Photos, "2026", "2026.02.01 München", "IMG_A.JPG")));
+        Assert.Equal(["IMG_B.JPG", "IMG_E.JPG"], Directory.GetFiles(Path.Combine(Photos, "2026", tenth.Name), "*.JPG").Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(PhotoFlag.Reject, XmpSidecar.Read(await File.ReadAllTextAsync(Path.Combine(Photos, "2026", "Oma 80", "IMG_D.JPG.xmp")))!.Marks.Flag);
     }
 
     [DbFact]
@@ -3548,7 +3784,7 @@ public sealed class AppApiTests : IAsyncLifetime
 
         // a second library with an album
         var archive = Path.Combine(_root, "archive");
-        Picture(Path.Combine(archive, "2026.12.01 Nikolaus", "ALT.JPG"), "#a0a0a0-#2020a0", new DateTime(2026, 12, 1, 8, 0, 0));
+        Picture(Path.Combine(archive, "2026.02.01 Fasching", "ALT.JPG"), "#a0a0a0-#2020a0", new DateTime(2026, 2, 1, 8, 0, 0));
         var other = await WithDbAsync(async db =>
         {
             var storage = new Storage { Name = "Archiv", Kind = StorageKind.Local, RootPath = archive, ForEveryone = false, IsLibrary = true };
@@ -3559,23 +3795,23 @@ public sealed class AppApiTests : IAsyncLifetime
             return storage.Id;
         });
         Assert.Equal("done", (await _factory.Services.GetRequiredService<LibraryScanner>().ScanAsync(other, CancellationToken.None)).Phase);
-        var nikolaus = await WithDbAsync(db => db.Albums.Where(a => a.StorageId == other && a.Path == "2026.12.01 Nikolaus").Select(a => a.Id).SingleAsync());
+        var fasching = await WithDbAsync(db => db.Albums.Where(a => a.StorageId == other && a.Path == "2026.02.01 Fasching").Select(a => a.Id).SingleAsync());
 
         // the photo of the 1st into the album of the archive, the photo of the 5th into a new album – whose library is gone when it runs
         using var api = await DeviceOfAnnaAsync();
-        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 2, 1, 9, 0, 0), "IMG_0001.JPG");
         await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
         var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
         var session = await SessionIdAsync(token);
         await worker.RunAsync(session, CancellationToken.None);
         var review = await ReadAsync<ImportDto>(await api.GetAsync($"import/{token}"));
-        Assert.Contains(review.AlbumChoices, c => c.Id == nikolaus.ToString(System.Globalization.CultureInfo.InvariantCulture) && c.Library == other.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Contains(review.AlbumChoices, c => c.Id == fasching.ToString(System.Globalization.CultureInfo.InvariantCulture) && c.Library == other.ToString(System.Globalization.CultureInfo.InvariantCulture));
         await ReadAsync<ImportDto>(await api.PostAsJsonAsync($"import/{token}/decide", new
         {
             target = new { library = Library, folder = "" },
             groups = new object[]
             {
-                new { id = review.Groups[0].Id, include = true, existingAlbum = nikolaus.ToString(System.Globalization.CultureInfo.InvariantCulture) },
+                new { id = review.Groups[0].Id, include = true, existingAlbum = fasching.ToString(System.Globalization.CultureInfo.InvariantCulture) },
                 new { id = review.Groups[1].Id, include = true },
             },
             start = true,
@@ -3584,9 +3820,9 @@ public sealed class AppApiTests : IAsyncLifetime
         await Assert.ThrowsAsync<StorageException>(() => worker.RunAsync(session, CancellationToken.None));
 
         // the file it moved is imported – in the archive, where it lies now; the other one waits where it was (no skip: the automatic sorting may take it)
-        Assert.True(File.Exists(Path.Combine(archive, "2026.12.01 Nikolaus", "IMG_0001.JPG")));
+        Assert.True(File.Exists(Path.Combine(archive, "2026.02.01 Fasching", "IMG_0001.JPG")));
         var items = await BackupItemsAsync();
-        Assert.Equal((BackupState.Imported, other, "2026.12.01 Nikolaus/IMG_0001.JPG"), (items["IMG_0001.JPG"].State, items["IMG_0001.JPG"].StorageId, items["IMG_0001.JPG"].Path));
+        Assert.Equal((BackupState.Imported, other, "2026.02.01 Fasching/IMG_0001.JPG"), (items["IMG_0001.JPG"].State, items["IMG_0001.JPG"].StorageId, items["IMG_0001.JPG"].Path));
         Assert.Equal((BackupState.Waiting, (DateTime?)null), (items["IMG_0003.JPG"].State, items["IMG_0003.JPG"].SkippedDate));
         Assert.True(File.Exists(Path.Combine(Photos, items["IMG_0003.JPG"].Path!)));
 
@@ -3594,7 +3830,7 @@ public sealed class AppApiTests : IAsyncLifetime
         var imported = await WithDbAsync(db => db.ImportItems.Where(i => i.ImportSessionId == session && i.FileName == "IMG_0001.JPG").Select(i => new { i.Id, i.TargetStorageId }).SingleAsync());
         Assert.Equal(other, imported.TargetStorageId);
         var original = await WithDbAsync(db => ImportService.FileAsync(db, _anna.Id, Guid.Parse(token), imported.Id, Path.Combine(_root, "data")));
-        Assert.Equal((other, "2026.12.01 Nikolaus/IMG_0001.JPG"), (original!.Storage!.Id, original.Path));
+        Assert.Equal((other, "2026.02.01 Fasching/IMG_0001.JPG"), (original!.Storage!.Id, original.Path));
     }
 
     [DbFact]
@@ -3637,8 +3873,8 @@ public sealed class AppApiTests : IAsyncLifetime
         var worker = _factory!.Services.GetRequiredService<ImportWorker>();
         _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
         using var api = await DeviceOfAnnaAsync(autoSort: true);
-        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
-        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 12, 1, 10, 0, 0), "IMG_0002.JPG");
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 2, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 2, 1, 10, 0, 0), "IMG_0002.JPG");
         await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
         var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
         await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
@@ -3673,8 +3909,8 @@ public sealed class AppApiTests : IAsyncLifetime
         var worker = _factory!.Services.GetRequiredService<ImportWorker>();
         _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
         using var api = await DeviceOfAnnaAsync(autoSort: true);
-        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
-        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 12, 1, 10, 0, 0), "IMG_0002.JPG");
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 2, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-b", "#40e040-#e0e040", new DateTime(2026, 2, 1, 10, 0, 0), "IMG_0002.JPG");
         await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
         var token = (await ReadAsync<ImportTokenDto>(await api.PostAsync("backup/sort", null))).Token;
         await worker.RunAsync(await SessionIdAsync(token), CancellationToken.None);
@@ -3718,7 +3954,7 @@ public sealed class AppApiTests : IAsyncLifetime
         await worker.RunAsync(await SessionIdAsync(again.Token), CancellationToken.None);
         done = await ReadAsync<ImportDto>(await api.GetAsync($"import/{again.Token}"));
         Assert.Equal(("done", 1, 2), (done.State, done.Imported, done.Waiting));
-        Assert.True(File.Exists(Path.Combine(Photos, "2026.12.01 Nikolaus", "IMG_0001.JPG")));
+        Assert.True(File.Exists(Path.Combine(Photos, "2026", "2026.12.01 Nikolaus", "IMG_0001.JPG")));
         var items = await BackupItemsAsync();
         Assert.Equal(BackupState.Imported, items["IMG_0001.JPG"].State);
         Assert.All(new[] { "IMG_0002.JPG", "IMG_0003.JPG" }, name => Assert.Equal((BackupState.Waiting, true), (items[name].State, items[name].SkippedDate is not null)));
@@ -3730,7 +3966,7 @@ public sealed class AppApiTests : IAsyncLifetime
         var worker = _factory!.Services.GetRequiredService<ImportWorker>();
         _factory.Services.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
         using var api = await DeviceOfAnnaAsync();
-        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 12, 1, 9, 0, 0), "IMG_0001.JPG");
+        await BackUpAsync(api, "asset-a", "#e04040-#4040e0", new DateTime(2026, 2, 1, 9, 0, 0), "IMG_0001.JPG");
         await BackUpAsync(api, "asset-c", "#4040e0-#e04040", new DateTime(2026, 12, 5, 9, 0, 0), "IMG_0003.JPG");
         async Task<(string Token, long Session, ImportDto Review)> ReviewAsync()
         {

@@ -152,7 +152,8 @@ public static partial class MetadataReader
             result.DateSource = DateSource.Exif;
         }
 
-        if (gps is not null && gps.TryGetGeoLocation(out var location) && !location.IsZero)
+        if (gps is not null && gps.TryGetGeoLocation(out var location) && !location.IsZero
+            && location.Latitude is >= -90 and <= 90 && location.Longitude is >= -180 and <= 180) // a broken position is none (NaN too): a map cannot show it
         {
             result.Latitude = Math.Round(location.Latitude, 6);
             result.Longitude = Math.Round(location.Longitude, 6);

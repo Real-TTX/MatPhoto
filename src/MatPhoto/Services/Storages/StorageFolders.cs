@@ -120,6 +120,14 @@ public static class StorageFolders
                 {
                     // made at the same moment by another request
                 }
+                catch (StorageException ex) when (ex.Code is not (StorageError.Unreachable or StorageError.Timeout))
+                {
+                    // the same in the words of another server: SFTP knows only "Failure", FTP says 550, WebDAV 405 – fine once the folder is there, else it is the error
+                    if (await provider.GetAsync(current, ct) is not { IsFolder: true })
+                    {
+                        throw;
+                    }
+                }
             }
             else if (!entry.IsFolder)
             {

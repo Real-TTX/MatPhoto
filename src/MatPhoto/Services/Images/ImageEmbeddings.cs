@@ -117,7 +117,7 @@ public sealed class ImageEmbeddingWorker(IServiceScopeFactory scopes, ImageModel
                 {
                     looked = await RunOnceAsync(stoppingToken);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
                 {
                     log.LogWarning(ex, "The image model failed for a moment; it tries again.");
                 }

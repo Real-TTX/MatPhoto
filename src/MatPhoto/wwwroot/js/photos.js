@@ -3,9 +3,10 @@
    near the screen hold their tiles (a library of 100,000 photos is a few hundred elements in the page). Inside a month the days have their head, the photos lie in
    justified rows (the height of a row follows its photos, so nothing is cropped more than needed). The selection: a tick on a tile, Shift for a range, a long press
    on a touch screen. The viewer: the preview of the cache, the original of a video (with ranges), the next and the previous photo loaded ahead, swipe, keys, zoom,
-   the info panel, favourites, lists, the trash. On the page of a link (/s/{token}) the same grid and viewer read from the link, without selection, favourites,
+   the info panel, favourites, lists, "Verschieben nach …" (album-picker.js), the trash. On the page of a link (/s/{token}) the same grid and viewer read from the link, without selection, favourites,
    lists and the trash, and download only when the link allows it. */
-import { t, el, icon, request, toast } from './util.js';
+import { t, tn, el, icon, request, toast } from './util.js';
+import { moveToAlbum, moveToTrash } from './album-picker.js';
 import { VideoPlayer, VideoEditor, downloadRendered } from './video.js';
 
 const GAP = 4;
@@ -149,7 +150,7 @@ class PhotoGrid {
   }
 
   /** Shows the grid with another filter: the months are read again. */
-  async setFilter(filter) {
+  async setFilter(filter, height) {
     this.filter = filter;
     const url = new URL(location.href);
     for (const key of ['r', 'flag', 'label']) {
@@ -165,16 +166,29 @@ class PhotoGrid {
     this.status.replaceChildren(el('span', { class: 'mat-spinner mat-spinner--sm', 'aria-hidden': 'true' }), el('span', { text: t('Grid.Loading') }));
     this.status.hidden = false;
     this.measure();
+    if (height) this.canvas.style.height = height;
     await this.start();
   }
 
-  /** Changes the marks of photos in the grid (after the viewer or the selection set them). */
+  /** Reads the grid again where it stands (photos came back into it or went): the place on the page stays. */
+  async reload() {
+    const top = this.scroller.scrollTop;
+    const part = this.root.closest('[data-grid-part]');
+    if (part) part.hidden = false;
+    const height = this.canvas.style.height;
+    await this.setFilter(this.filter, height);
+    if (!this.sections.length) this.canvas.style.height = '0px';
+    this.scroller.scrollTop = top;
+    this.render();
+  }
+
   /** A tile changed (an edited video: its poster, its shape, its length). */
   setItem(id, change) {
     for (const item of this.flat()) if (item.i === id) Object.assign(item, change);
     this.redraw();
   }
 
+  /** Changes the marks of photos in the grid (after the viewer or the selection set them). */
   setMarks(ids, change) {
     const set = new Set(ids);
     const gone = [];
@@ -242,13 +256,14 @@ class PhotoGrid {
     this.canvas.addEventListener('keydown', e => {
       if (e.key === ' ' && e.target.closest('.md-tile')) { e.preventDefault(); this.toggle(Number(e.target.closest('.md-tile').dataset.id), e.shiftKey); }
     });
-    // P, X, U (Lightroom's keys) on the selection or the tile with the focus – not while the viewer, a dialog or a field has them
+    // P, X, U (Lightroom's keys) and M (Verschieben nach …) on the selection or the tile with the focus – not while the viewer, a dialog or a field has them
     document.addEventListener('keydown', e => {
       if (this.share || e.ctrlKey || e.metaKey || e.altKey || this.viewer?.isOpen || document.querySelector('dialog[open]')) return;
-      if (e.target.closest?.('input, textarea, select, [contenteditable="true"]') || !/^[pxu]$/i.test(e.key)) return;
+      if (e.target.closest?.('input, textarea, select, [contenteditable="true"]') || !/^[pxum]$/i.test(e.key)) return;
       if (!this.selected.size && !e.target.closest?.('.md-tile')) return;
       e.preventDefault();
-      this.flagKey(e.key);
+      if (/m/i.test(e.key)) this.move(this.selected.size ? [...this.selected] : [Number(e.target.closest('.md-tile').dataset.id)]);
+      else this.flagKey(e.key);
     });
     // a long press selects on a touch screen
     let timer = 0, pressed = null;
@@ -289,9 +304,30 @@ class PhotoGrid {
     this.open(id);
   }
 
-  toggle(id, range) {
+  /** "Verschieben nach …": the photos leave the grid of the album they were in, every other grid shows them as before. Answers the album, or null. */
+  async move(ids) {
+    const done = await moveToAlbum(ids, () => this.reload());
+    if (!done) return null;
+    if (this.scope.startsWith('album:') && this.scope !== `album:${done.album.id}`) this.remove(done.ids);
+    this.clearSelection();
+    return done;
+  }
+
+  /** Every photo between two months is loaded, so a range leaves none out. Answers false when some could not be. */
+  async loadBetween(from, to) {
+    const at = id => this.sections.findIndex(s => s.items?.some(x => x.i === id));
+    const a = at(from), b = at(to);
+    if (a < 0 || b < 0) return false;
+    const missing = this.sections.slice(Math.min(a, b), Math.max(a, b) + 1).filter(s => !s.items);
+    if (missing.length) this.selectionBar.loading();
+    for (const s of missing) await (s.loading || this.load(s));
+    return missing.every(s => s.items);
+  }
+
+  async toggle(id, range) {
     if (this.share) return;
     if (range && this.anchor !== null) {
+      if (!(await this.loadBetween(this.anchor, id))) toast(t('Grid.RangeMissing'), 'warning');
       const flat = this.flat();
       const a = flat.findIndex(x => x.i === this.anchor), b = flat.findIndex(x => x.i === id);
       if (a >= 0 && b >= 0) {
@@ -654,6 +690,11 @@ class SelectionBar {
     this.bar.querySelector('[data-sel-count]').textContent = n === 1 ? t('Grid.SelectedOne') : t('Grid.Selected', n);
   }
 
+  /** While the months of a range are read. */
+  loading() {
+    if (this.bar) this.bar.querySelector('[data-sel-count]').textContent = t('Grid.Loading');
+  }
+
   async run(action) {
     const ids = [...this.grid.selected];
     if (!ids.length) return;
@@ -663,6 +704,8 @@ class SelectionBar {
         await request('POST', '/live/media/favorite', { ids, on: !allFavorites });
         this.grid.setFavorite(ids, !allFavorites);
         toast(allFavorites ? t('Grid.Unfavorited', ids.length) : t('Grid.Favorited', ids.length), 'success');
+      } else if (action === 'move') {
+        await this.grid.move(ids);
       } else if (action === 'list') {
         if (await addToList(ids)) this.grid.clearSelection();
       } else if (action === 'marks') {
@@ -672,18 +715,11 @@ class SelectionBar {
         toast(data.message, 'success');
         this.grid.remove(ids);
       } else if (action === 'trash') {
-        const ok = await window.MatUi.confirm(ids.length === 1 ? t('Grid.TrashOne') : t('Grid.TrashMany', ids.length), { danger: true, ok: t('Grid.Trash'), title: t('Grid.Trash') });
+        const ok = await window.MatUi.confirm(tn('Grid.TrashAsk', ids.length), { danger: true, ok: t('Grid.Trash'), title: t('Grid.Trash') });
         if (!ok) return;
-        const data = await request('POST', '/live/media/trash', { ids });
-        toast(data.message, data.refused ? 'warning' : 'success');
-        if (data.errors?.length) window.MatUi.alert(data.errors.join('\n'), { title: t('Grid.TrashErrors') });
-        const refused = new Set();
-        if (data.refused || data.errors?.length) {
-          // what could not be moved stays; reload to know exactly
-          location.reload();
-          return;
-        }
-        this.grid.remove(ids.filter(id => !refused.has(id)));
+        const done = await moveToTrash(ids, () => this.grid.reload());
+        // what could not be moved stays: read the grid again to know exactly
+        if (done.complete) this.grid.remove(ids); else if (done.moved) this.grid.reload();
       }
     } catch (e) {
       toast(e.body?.error || (e.status === 0 ? t('Grid.Offline') : t('Grid.Failed')), 'danger');
@@ -829,6 +865,7 @@ class Viewer {
     this.title = el('div', { class: 'md-viewer__title' }, el('strong', { 'data-v-title': '' }), el('small', { 'data-v-sub': '' }));
     this.favButton = button('favorite', t('Viewer.Favorite'), 'heart', { 'aria-pressed': 'false' });
     this.infoButton = button('info', t('Viewer.Info'), 'info', { 'aria-pressed': 'false' });
+    this.moveButton = button('move', t('Grid.Move'), 'folder', { hidden: true });
     this.trashButton = button('trash', t('Grid.Trash'), 'trash');
     this.editedButton = button('edited', t('Viewer.DownloadEdited'), 'sliders', { hidden: true });
     this.videoEditButton = button('videoedit', t('Viewer.EditVideo'), 'edit', { hidden: true });
@@ -847,6 +884,7 @@ class Viewer {
           this.zoomButton = button('zoom', t('Viewer.Zoom'), 'zoom-in'),
           // a visitor of a link marks nothing, puts nothing on a list and moves nothing; downloads only when the link allows them
           share ? null : this.favButton,
+          share ? null : this.moveButton,
           share ? null : button('list', t('Grid.AddToList'), 'list-plus'),
           this.grid.canDownload ? button('download', t('Viewer.Download'), 'download') : null,
           share ? null : this.editedButton,
@@ -961,7 +999,7 @@ class Viewer {
     this.node.querySelector('[data-v-sub]').textContent = d.name;
     this.favButton.setAttribute('aria-pressed', d.favorite ? 'true' : 'false');
     this.favButton.classList.toggle('is-on', d.favorite);
-    this.trashButton.hidden = !d.canEdit;
+    this.trashButton.hidden = this.moveButton.hidden = !d.canEdit;
     // a video: its edits are made in the edit mode, its downloads are in the menu of the download
     this.editedButton.hidden = !d.developed || d.type === 'video';
     this.videoEditButton.hidden = !d.video?.canEdit;
@@ -1052,7 +1090,7 @@ class Viewer {
         const next = (await this.grid.neighbour(id, 1)) || (await this.grid.neighbour(id, -1));
         this.grid.setMarks([id], marks);
         toast(data.marks.flag === 'reject' ? t('Grid.RejectedGone') : t('Grid.UnrejectedGone'), 'success');
-        if (next) { history.replaceState({ viewer: next.i }, '', `#m${next.i}`); this.show(next.i); } else this.close();
+        this.leave(next);
         return;
       }
       this.grid.setMarks([id], marks);
@@ -1167,22 +1205,31 @@ class Viewer {
       }
       case 'videoedit': this.openEditor(); break;
       case 'trash': {
-        const ok = await window.MatUi.confirm(t('Grid.TrashOne'), { danger: true, ok: t('Grid.Trash'), title: t('Grid.Trash') });
-        if (!ok) return;
-        try {
-          const data = await request('POST', '/live/media/trash', { ids: [id] });
-          if (!data.moved) { toast(data.errors?.[0] || data.message, 'danger'); return; }
-          toast(data.message, 'success');
-          const next = (await this.grid.neighbour(id, 1)) || (await this.grid.neighbour(id, -1));
-          this.grid.remove([id]);
-          if (next) { history.replaceState({ viewer: next.i }, '', `#m${next.i}`); this.show(next.i); } else this.close();
-        } catch (e) { toast(e.body?.error || t('Grid.Failed'), 'danger'); }
+        const ok = await window.MatUi.confirm(t('Grid.TrashAsk.One'), { danger: true, ok: t('Grid.Trash'), title: t('Grid.Trash') });
+        if (!ok || !(await moveToTrash([id], () => this.grid.reload())).moved) return;
+        const next = (await this.grid.neighbour(id, 1)) || (await this.grid.neighbour(id, -1));
+        this.grid.remove([id]);
+        this.leave(next);
+        break;
+      }
+      case 'move': {
+        if (!this.detail?.canEdit) return;
+        // read before the photo leaves the grid of its album
+        const next = (await this.grid.neighbour(id, 1)) || (await this.grid.neighbour(id, -1));
+        const done = await this.grid.move([id]);
+        if (!done || this.id !== id) return;
+        if (this.grid.item(id)) this.show(id); else this.leave(next);
         break;
       }
       case 'zoom': this.toggleZoom(); break;
       case 'live': this.playLive(); break;
       case 'slideshow': this.toggleSlideshow(); break;
     }
+  }
+
+  /** The photo shown left the grid: on to <next>, or the viewer closes. */
+  leave(next) {
+    if (next) { history.replaceState({ viewer: next.i }, '', `#m${next.i}`); this.show(next.i); } else this.close();
   }
 
   async go(direction) {
@@ -1289,6 +1336,7 @@ class Viewer {
     else if (e.key === 'ArrowLeft') { e.preventDefault(); this.go(-1); }
     else if (e.key === 'i') this.action('info');
     else if (e.key === 'f' && !this.grid.share) this.action('favorite');
+    else if (/^m$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { if (!this.grid.share) { e.preventDefault(); this.action('move'); } }
     else if (this.detail?.canEdit && this.detail.marks && !e.ctrlKey && !e.metaKey && !e.altKey && this.markKey(e.key)) e.preventDefault();
     else if (e.key === 'z') this.toggleZoom();
     else if (e.key === ' ' && !this.stage.querySelector('video')) { e.preventDefault(); this.toggleSlideshow(); }

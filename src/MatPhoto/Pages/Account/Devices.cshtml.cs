@@ -35,7 +35,7 @@ public sealed class DevicesModel(AppDbContext db, ImportWorker worker) : AppPage
 
     public async Task<IActionResult> OnPostSortAsync(long id)
     {
-        var sorted = await BackupService.SortAsync(db, UserId, id, HttpContext.RequestAborted);
+        var sorted = await BackupService.SortAsync(db, UserId, id, ct: HttpContext.RequestAborted);
         if (sorted.Status == ChangeStatus.NotFound)
         {
             return NotFound();

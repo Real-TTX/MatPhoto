@@ -28,33 +28,73 @@
                             ImportFolderKind.Web => L["Import.WaitingFor.Web"].Value,
                             _ => L["Import.WaitingFor.Other"].Value,
                         };
+                        // a backup of several years: a row each below, sorted one by one; the first row sorts them all by itself
+                        var years = w.Periods is { Count: > 1 } periods ? periods : [];
+                        var whole = w.Review is { } open && years.All(y => y.Review != open) ? w.Review : null;
                         <tr>
                             <td data-label="@L["Devices.Col.Folder"]" class="mat-table__primary">
                                 <div class="mat-table__name">
                                     <span class="md-thumb">@Ui.Icon(w.Kind == ImportFolderKind.Device ? "smartphone" : w.Kind == ImportFolderKind.Web ? "upload" : "folder")</span>
                                     @* under "Wartet auf dich" a review waiting says nothing more; an upload not finished or an analysis says so *@
-                                    <span><strong>@w.Name</strong><small class="md-muted">@what@if (w.ReviewState is ImportState.Collecting or ImportState.Analyzing) { @(" · ")@L["Import.State." + w.ReviewState] }</small></span>
+                                    <span><strong>@w.Name</strong><small class="md-muted">@what@if (w.ReviewState is ImportState.Collecting or ImportState.Analyzing) { @(" · ")@L["Import.State." + w.ReviewState] }@if (w.AutoSort == true) { @(" · ")@L["Import.WaitingFor.AutoOn"] }</small></span>
                                 </div>
                             </td>
                             <td data-label="@L["Devices.Col.Library"]" class="mat-hide-sm">@w.StorageName</td>
-                            <td data-label="@L["Devices.Col.Files"]" class="mat-num mat-table__keep-label">@(w.Review is null ? w.Count : w.Count + w.Held)@if (w.Review is null && w.Bytes > 0) { <small class="md-muted"> · @Ui.Bytes(w.Bytes)</small> }</td>
+                            <td data-label="@L["Devices.Col.Files"]" class="mat-num mat-table__keep-label">@(w.Review is null && years.Count == 0 ? w.Count : w.Count + w.Held)@if (w.Review is null && w.Bytes > 0) { <small class="md-muted"> · @Ui.Bytes(w.Bytes)</small> }</td>
                             <td class="mat-table__cell-actions">
                                 <div class="mat-table__actions">
-                                    @if (w.Review is { } review)
+                                    @if (w.DeviceId is { } device && w.AutoSort == false)
+                                    {
+                                        <form method="post" asp-page-handler="Auto" class="md-loc-inline">
+                                            <input type="hidden" name="id" value="@device" />
+                                            <button type="submit" class="mat-btn mat-btn--@(whole is null ? "primary" : "secondary") mat-btn--sm" aria-label="@L["Import.WaitingFor.AutoNamed", w.Name]">@Ui.Icon("import")<span>@L["Import.WaitingFor.Auto"]</span></button>
+                                        </form>
+                                    }
+                                    @if (whole is { } review)
                                     {
                                         <a class="mat-btn mat-btn--primary mat-btn--sm" href="/Import/Review/@review.ToString("n")" aria-label="@L["Import.WaitingFor.ContinueNamed", w.Name]">@Ui.Icon("arrow-right")<span>@L["Import.WaitingFor.Continue"]</span></a>
                                     }
-                                    else
+                                    else if (years.Count == 0)
                                     {
                                         <form method="post" asp-page-handler="Waiting" class="md-loc-inline">
                                             <input type="hidden" name="storage" value="@w.StorageId" />
                                             <input type="hidden" name="path" value="@w.Path" />
-                                            <button type="submit" class="mat-btn mat-btn--primary mat-btn--sm" aria-label="@L["Import.WaitingFor.StartNamed", w.Name]">@Ui.Icon("import")<span>@L["Import.WaitingFor.Start"]</span></button>
+                                            <button type="submit" class="mat-btn mat-btn--@(w.AutoSort == false ? "secondary" : "primary") mat-btn--sm" aria-label="@L["Import.WaitingFor.StartNamed", w.Name]">@Ui.Icon("import")<span>@L["Import.WaitingFor.Start"]</span></button>
                                         </form>
                                     }
                                 </div>
                             </td>
                         </tr>
+                        @foreach (var y in years)
+                        {
+                            var named = L["Import.WaitingFor.Year", w.Name, y.Year].Value;
+                            <tr>
+                                <td data-label="@L["Devices.Col.Folder"]" class="mat-table__primary">
+                                    <div class="mat-table__name">
+                                        <span class="md-thumb">@Ui.Icon("calendar")</span>
+                                        <span><strong>@y.Year</strong>@if (y.ReviewState is ImportState.Analyzing) { <small class="md-muted">@L["Import.State." + y.ReviewState]</small> }</span>
+                                    </div>
+                                </td>
+                                <td data-label="@L["Devices.Col.Library"]" class="mat-hide-sm"></td>
+                                <td data-label="@L["Devices.Col.Files"]" class="mat-num mat-table__keep-label">@(y.Count + y.Held)</td>
+                                <td class="mat-table__cell-actions">
+                                    <div class="mat-table__actions">
+                                        @if (y.Review is { } own)
+                                        {
+                                            <a class="mat-btn mat-btn--secondary mat-btn--sm" href="/Import/Review/@own.ToString("n")" aria-label="@L["Import.WaitingFor.ContinueNamed", named]">@Ui.Icon("arrow-right")<span>@L["Import.WaitingFor.Continue"]</span></a>
+                                        }
+                                        else if (y.Count > 0)
+                                        {
+                                            <form method="post" asp-page-handler="Device" class="md-loc-inline">
+                                                <input type="hidden" name="id" value="@w.DeviceId" />
+                                                <input type="hidden" name="year" value="@y.Year" />
+                                                <button type="submit" class="mat-btn mat-btn--secondary mat-btn--sm" aria-label="@L["Import.WaitingFor.StartNamed", named]">@Ui.Icon("import")<span>@L["Import.WaitingFor.Start"]</span></button>
+                                            </form>
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
                     }
                     @foreach (var o in Model.Open)
                     {

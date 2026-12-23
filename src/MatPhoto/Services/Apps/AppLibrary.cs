@@ -23,7 +23,7 @@ public sealed record ApiLibrary(string Id, string Name, int PhotoCount, bool Can
 public sealed record ApiMarks(int Rating, string Flag, string Label, IReadOnlyList<string> Keywords, string Title, string Caption, string Creator, string Copyright,
     IReadOnlyList<FaceRegion>? Faces = null, string? RejectedAt = null);
 
-public sealed record ApiMedia(
+public record ApiMedia(
     string Id,
     string AlbumPath,
     string FileName,
@@ -66,7 +66,8 @@ public sealed record AppUpload(Media Media, bool Duplicate);
 
 public sealed record ApiMediaPage(IReadOnlyList<ApiMedia> Items, string? Next, long Revision);
 
-public sealed record ApiChanges(IReadOnlyList<ApiMedia> Items, IReadOnlyList<string> Deleted, IReadOnlyList<string> Albums, long Revision, bool CollectionsChanged);
+public sealed record ApiChanges(IReadOnlyList<ApiMedia> Items, IReadOnlyList<string> Deleted, IReadOnlyList<string> Albums, long Revision, bool CollectionsChanged,
+    bool AlbumsChanged);
 
 public sealed record ApiAlbum(string Path, int PhotoCount);
 
@@ -122,7 +123,7 @@ public static partial class AppLibrary
     {
         var media = await db.Media.IgnoreQueryFilters().Where(m => m.StorageId == storageId).MaxAsync(m => (long?)m.Revision, ct) ?? 0;
         var albums = await db.Albums.IgnoreQueryFilters().Where(a => a.StorageId == storageId).MaxAsync(a => (long?)a.Revision, ct) ?? 0;
-        var lists = await db.Collections.IgnoreQueryFilters().Where(c => c.StorageId == storageId).MaxAsync(c => (long?)c.Revision, ct) ?? 0;
+        var lists = await db.Collections.IgnoreQueryFilters().Where(c => c.StorageId == storageId || c.StorageId == null).MaxAsync(c => (long?)c.Revision, ct) ?? 0;
         return Math.Max(media, Math.Max(albums, lists));
     }
 
@@ -162,8 +163,8 @@ public static partial class AppLibrary
     }
 
     /// <summary>
-    /// What changed in a library since a revision: photos changed or moved, photos gone, albums new or renamed, whether the lists changed. The records as they
-    /// are (no file is read): what the scan reads from a sidecar comes with a revision of its own.
+    /// What changed in a library since a revision: photos changed or moved, photos gone, albums new or renamed, whether the lists changed and whether any
+    /// album did – also one that is gone, which no name tells: the app reads its albums again. The records as they are (no file is read): what the scan reads from a sidecar comes with a revision of its own.
     /// </summary>
     public static async Task<ApiChanges> ChangesAsync(AppDbContext db, long userId, long storageId, long since, CancellationToken ct = default)
     {
@@ -174,8 +175,10 @@ public static partial class AppLibrary
             .OrderBy(m => m.Id).Select(m => m.Id).ToListAsync(ct);
         var albums = await db.Albums.AsNoTracking().Where(a => a.StorageId == storageId && a.Revision > since).OrderBy(a => a.Path).Select(a => a.Path).ToListAsync(ct);
         var lists = await db.Collections.IgnoreQueryFilters()
-            .AnyAsync(c => c.StorageId == storageId && c.Revision > since && (c.OwnerId == userId || c.IsShared), ct);
-        return new ApiChanges(await ToApiAsync(db, userId, items, ct), deleted.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToList(), albums, revision, lists);
+            .AnyAsync(c => (c.StorageId == storageId || c.StorageId == null) && c.Revision > since, ct); // whoever's: one no longer shared must go, too
+        var albumsChanged = albums.Count > 0 || await db.Albums.IgnoreQueryFilters().AnyAsync(a => a.StorageId == storageId && a.Revision > since, ct);
+        return new ApiChanges(await ToApiAsync(db, userId, items, ct), deleted.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToList(), albums, revision, lists,
+            albumsChanged);
     }
 
     // ---- favourites (the heart of the web, per account) ------------------------------------------------------------------------------------
@@ -284,10 +287,16 @@ public static partial class AppLibrary
 
     // ---- collections ------------------------------------------------------------------------------------------------------------------
 
-    /// <summary>The lists of a library the person sees (theirs and the shared ones), with the photos of that library on them.</summary>
+    /// <summary>
+    /// The lists of a library the person sees (theirs and the shared ones), with the photos of that library on them. A list made in the web belongs to no library
+    /// (<see cref="Collection.StorageId"/> null) and may hold photos of several: it is there with those of this one, or while it is empty.
+    /// </summary>
     public static async Task<IReadOnlyList<ApiCollection>> CollectionsAsync(AppDbContext db, long userId, long storageId, CancellationToken ct = default)
     {
-        var rows = await db.Collections.AsNoTracking().Where(c => c.StorageId == storageId && (c.OwnerId == userId || c.IsShared)).OrderBy(c => c.Name)
+        var rows = await db.Collections.AsNoTracking().Where(c => c.OwnerId == userId || c.IsShared)
+            .Where(c => c.StorageId == storageId
+                || (c.StorageId == null && (!c.Items.Any() || c.Items.Any(i => i.Media!.StorageId == storageId && i.Media.UpdateState != SoftEntity.Deleted))))
+            .OrderBy(c => c.Name)
             .Select(c => new
             {
                 c.Uid, c.Name, c.Description, c.SmartFilter, c.UpdateDate,
@@ -332,7 +341,7 @@ public static partial class AppLibrary
 
         var collection = await db.Collections.IgnoreQueryFilters().FirstOrDefaultAsync(c => c.Uid == uid, ct);
         var owner = collection is null || collection.OwnerId == userId;
-        if (collection is not null && (collection.StorageId != storageId || (!owner && (!collection.IsShared || collection.UpdateState == SoftEntity.Deleted))))
+        if (collection is not null && ((collection.StorageId is not null && collection.StorageId != storageId) || (!owner && (!collection.IsShared || collection.UpdateState == SoftEntity.Deleted))))
         {
             return LibraryChange<Guid>.Fail(ChangeStatus.Conflict, Text.T("Api.Error.CollectionTaken"), "id");
         }
@@ -378,7 +387,7 @@ public static partial class AppLibrary
             return LibraryChange<string>.Fail(ChangeStatus.NotFound);
         }
 
-        var collection = await db.Collections.FirstOrDefaultAsync(c => c.Uid == uid && c.StorageId == storageId && (c.OwnerId == userId || c.IsShared), ct);
+        var collection = await db.Collections.FirstOrDefaultAsync(c => c.Uid == uid && (c.StorageId == storageId || c.StorageId == null) && (c.OwnerId == userId || c.IsShared), ct);
         if (collection is null)
         {
             return LibraryChange<string>.Fail(ChangeStatus.NotFound);
@@ -420,7 +429,7 @@ public static partial class AppLibrary
             return LibraryChange<AppUpload>.Fail(ChangeStatus.Forbidden, Text.T("Marks.Error.ReadOnly"));
         }
 
-        if (AlbumService.CleanPath(albumPath, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { } folder || ImportFolders.Holds(found.Value.Storage, folder))
+        if (await AlbumService.ResolvePathAsync(db, storageId, albumPath, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders), ct) is not { } folder || ImportFolders.Holds(found.Value.Storage, folder))
         {
             return LibraryChange<AppUpload>.Fail(ChangeStatus.Invalid, Text.T("Albums.Error.Folder"), "albumPath");
         }
@@ -466,14 +475,10 @@ public static partial class AppLibrary
                 change.Touch(target);
                 await using (var content = File.OpenRead(localFile))
                 {
-                    await provider.WriteAsync(target, content, content.Length, overwrite: false, ct);
+                    await ImportFolders.WriteWholeAsync(provider, target, content, content.Length, modified?.UtcDateTime, ct);
                 }
 
                 // written: from here it is finished, whoever stops waiting (a file without its record would be read again by the next scan, as a stranger)
-                if (modified is { } time && provider.LocalPathOf(target) is { } local)
-                {
-                    File.SetLastWriteTimeUtc(local, time.UtcDateTime);
-                }
 
                 var entry = await provider.GetAsync(target, CancellationToken.None) ?? throw new StorageException(StorageError.NotFound);
                 (media.AlbumId, media.Path, media.FileName) = (album.Id, target, AlbumNames.FolderName(target));
@@ -511,7 +516,7 @@ public static partial class AppLibrary
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return LibraryChange<AppUpload>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex), "file");
+            return LibraryChange<AppUpload>.Failed(ex, "file");
         }
     }
 

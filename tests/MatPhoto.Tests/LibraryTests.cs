@@ -616,22 +616,6 @@ public sealed class LibraryTests
     }
 
     [Fact]
-    public void The_card_of_a_done_import_names_the_album_its_files_went_into()
-    {
-        ImportItemView File(long id, ImportItemState state, string? target) => new(id, $"IMG_{id}.JPG", $"Imports/Kamera/IMG_{id}.JPG", 1, MediaType.Photo, MediaTraits.None,
-            null, DateSource.None, null, null, null, string.Empty, false, null, null, state, null, target, 0, 0);
-        ImportGroupView Group(params ImportItemView[] items) => new(1, 1, "2026.05.03 Munich", null, null, null, "time", true, null, items);
-
-        // an album chosen in the review: the folder the files went into, not the name the analysis suggested
-        Assert.Equal("2026.05 Urlaub", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Failed, null), File(2, ImportItemState.Imported, "Reisen/2026.05 Urlaub/IMG_2.JPG"))));
-        Assert.Equal("2026.05.03 Ausflug", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Imported, "2026.05.03 Ausflug/IMG_1.JPG"))));
-
-        // nothing imported, or into the top of the library (no folder to name): the name of the review
-        Assert.Equal("2026.05.03 Munich", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Discarded, null))));
-        Assert.Equal("2026.05.03 Munich", Pages.Import.ReviewModel.DoneTitle(Group(File(1, ImportItemState.Imported, "IMG_1.JPG"))));
-    }
-
-    [Fact]
     public void The_import_suggests_albums_by_time_place_and_type()
     {
         var options = new LibraryOptions(null, ".cache", 480, 2048, 82, "yyyy.MM.dd", 8, 50, 6, 0);
@@ -804,6 +788,30 @@ public sealed class LibraryTests
         var hc = ImageRenderer.DifferenceHash(c);
         Assert.True(ImageRenderer.Distance(ha, hb) <= 6, $"{ImageRenderer.Distance(ha, hb)}");
         Assert.True(ImageRenderer.Distance(ha, hc) > 12, $"{ImageRenderer.Distance(ha, hc)}");
+    }
+
+    [Theory]
+    [InlineData(53, 1, 9, 1, true)]
+    [InlineData(95, 1, 9, 1, false)]
+    [InlineData(53, 1, 200, 1, false)]
+    [InlineData(0, 0, 0, 0, false)]
+    public void A_position_that_is_nowhere_on_earth_is_none(uint latitude, uint latitudeBy, uint longitude, uint longitudeBy, bool there)
+    {
+        using var file = new MemoryStream();
+        using (var image = new MagickImage(MagickColors.Teal, 16, 16))
+        {
+            var exif = new ExifProfile();
+            exif.SetValue(ExifTag.GPSLatitudeRef, "N");
+            exif.SetValue(ExifTag.GPSLatitude, [new Rational(latitude, latitudeBy, false), new Rational(0, latitudeBy, false), new Rational(0, latitudeBy, false)]);
+            exif.SetValue(ExifTag.GPSLongitudeRef, "E");
+            exif.SetValue(ExifTag.GPSLongitude, [new Rational(longitude, longitudeBy, false), new Rational(0, longitudeBy, false), new Rational(0, longitudeBy, false)]);
+            image.SetProfile(exif);
+            image.Write(file, MagickFormat.Jpeg);
+        }
+
+        file.Position = 0;
+        var read = MetadataReader.Read(file, MediaFormats.Of("IMG_0001.jpg")!);
+        Assert.Equal((there, there), (read.Latitude is not null, read.Longitude is not null));
     }
 
     [Fact]

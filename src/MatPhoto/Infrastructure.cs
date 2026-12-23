@@ -33,6 +33,15 @@ public static partial class HealthCheck
     }
 }
 
+/// <summary>
+/// The end of the app, told from every other cancellation. A request that ran into its time limit (a WebDAV server, the database) is an
+/// <see cref="OperationCanceledException"/> too: a worker that takes it for the end of the app never works again, and one that lets it out ends the server.
+/// </summary>
+public static class AppStop
+{
+    public static bool IsEndOf(this Exception error, CancellationToken stopping) => error is OperationCanceledException && stopping.IsCancellationRequested;
+}
+
 public static class Database
 {
     /// <summary>
@@ -104,7 +113,7 @@ public sealed class MaintenanceService(IServiceScopeFactory scopes, ILogger<Main
                 {
                     await RunOnceAsync(stoppingToken);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
                 {
                     logger.LogWarning(ex, "The housekeeping failed; it tries again later.");
                 }

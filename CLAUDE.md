@@ -6,7 +6,7 @@ Guidance for working in this repository. Keep it in sync with the code: update i
 
 A photo library in the browser (like the photo apps people know) that leaves the photos where they are: on **storages** – folders of the server (bind mounts of a
 NAS below `/storage`) and shares over **SMB, WebDAV, SFTP, FTP** (the providers of MatFile/MatDrive). A storage that is a *library* is **scanned** (sync, every
-`ScanIntervalMinutes`): every folder with photos or videos is an **album** – the album IS the folder, its name is human readable (`2023.11.09 Hochzeit Julius`, the
+`ScanIntervalMinutes`, and after an import – its new files first, so its albums open at once; one of the size of a photo already known may be that photo, moved, and waits for the listing of all right after): every folder with photos or videos is an **album** – the album IS the folder, its name is human readable (`2023.11.09 Hochzeit Julius`, the
 pattern `AlbumDateFormat`), renaming the album renames the folder, and albums lie in albums by their folders (an album moves into another one). **Lists** (`Collection`) link photos of any album for a project, links only. **Shared links** (`Share`, `/s/{token}`) show one album or list to people without an account. Thumbnails and previews
 are made once (ImageMagick via Magick.NET: JPEG, HEIC, PNG, WebP, AVIF, TIFF, RAW; ffmpeg for videos) and kept in the **cache**: the data volume or a folder of a
 storage (the NAS), keyed by the content hash. **Explore** makes automatic albums: places (offline reverse geocoding with GeoNames, `Resources/Geo`), types
@@ -97,6 +97,8 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   the indexer with a real JPEG. `TextCatalogTests` checks every text key of the server code and of the scripts (`t('Grid.X')` → `Js.Grid.X`) in English and German,
   and that every text with a number (`Text.N`, `L.N`, `tn`) has its singular `.One` ("1 Datei"; the number written as the language writes it).
   `StorageRemoteTests` run against real SFTP/SMB/FTP/WebDAV servers when `MATPHOTO_TEST_STORAGES` is set (see the class).
+  `AppApiTests.Backup.cs`: no photo of a backup lost or called backed up when it is not (a file gone, a share not mounted, a library removed or only seen,
+  two devices, a copy that breaks off, a full disk, an import renamed, trashed or stopped underneath).
   `AppApiTests`: every endpoint of the API for apps against its contract (MatPhoto in memory, answers read with the shapes and JSON options of ThixPhoto's
   client), the sign-in of a device, 401/403/404, sidecars written and read by the scan, the trash, uploads (`contentHash` = SHA-256 of the
   file; a sidecar sent with it – Adobe's name – written as `<file>.xmp` with its marks and development in the answer and a scan agreeing; a duplicate answers
@@ -146,10 +148,18 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   imported (its album named), a decision waits for a cancel or a merge holding the import and a cancel for a start – none overwrites the other, no 500;
   the analysis names its albums in the language of the person ("Ohne Datum" for a person with German from a server that speaks English; an account that
   follows the browser: the web's when the import started, the automatic sorting: the last import's; a new album of a move the same, whatever the request speaks).
+  `BackupSortTests`: the backup of a phone on its way into albums – portions, years, a restart in the middle, never a photo lost, doubled or apart from its
+  video –, the review by the API and by its page (a Live Photo as one, a review changed elsewhere refused with nothing saved, any album by its path, a folder
+  that cannot be made, 400 albums with 7,000 files saved, merged and imported), a favourite and the albums of the phone.
   The host of these tests runs no background service (they scan,
   analyse and import when they mean to).
   `StorageProviderTests`: the local folder as a location, an empty folder removed alone (one with a hidden file stays), the pool, the words of every error, a lock (SMB, WebDAV) is `Locked`, an FTP 550 is AccessDenied
   only when it says so – and always to RETR of a file SIZE found (a small FTP server on the loopback, vsftpd's "Failed to open file.").
+  `AlbumStepTests` (PostgreSQL): photos into albums and back (two of one name, one moved on meanwhile, an album renamed or trashed meanwhile, a name a page made up),
+  a new album in the folder of its year and gone again, what the picker offers and in which order, a merge with albums inside, a sidecar, a rejected photo,
+  `@eaDir`, a foreign file and a photo no scan saw, its refusals, an empty album in the list and its year, the page of the trash; every one refused to a Viewer; a Live Photo
+  keeps its video and takes no clip of the album for one (both files get " (2)"), an album inside with two spaces merged, the emptying of what the page counted
+  only – not what was trashed or put back meanwhile –, a photo whose sidecar the storage refuses waits in the trash with its record.
   `RejectedTests` (PostgreSQL): the moment of a rejection in the sidecar and the record (kept by a star, read back by the scan, gone with the flag, a
   selection), what leaves the memories (timeline, its head, favourites, a type, a year, a person, the search unless filtered by reject, Explore, the people, the
   covers of albums and lists – a chosen one too –, a link: its pages, pictures and ZIP) and what keeps it (album and list, hidden by the switch), the view
@@ -276,7 +286,7 @@ src/MatPhoto
                              Activity, SystemSetting (+ DevelopKeys, VideoPrepare, VideoCacheGb, FaceGrouping), TrashItem, AppToken, DeviceLink, ImportFolder (a folder of the
                              import folder of a library and whose it is: web | device), Device (a phone of a person by its X-Mat-Device id: library, selection – a text, with `notBackedUp` (INBOX-RULES step 2) up to 400,000 characters –,
                              AutoSort), BackupItem (a file of a device: asset + resource, hash, size, path, Waiting | Imported | There | Discarded, MediaId,
-                             SkippedDate);
+                             SkippedDate, Favorite and Albums: what the phone said of it);
                              Storage.ImportPath (the import folder, `Imports`), ImportSession.Inbox/Automatic; Media's videos: AudioCodec,
                              FrameRate, PlayMode, PlayState, PlayCodecs, PlayError, PlayBytes, PlayUsedDate), AppDbContext.cs, Migrations/ (AppApi: the sequence LibraryRevision
                              and its triggers; SidecarReader: every sidecar read again once; MediaRevisionDevelopHash: the trigger of Media also counts DevelopHash;
@@ -288,7 +298,7 @@ src/MatPhoto
                              `Imports` for every library that is not read-only – not where albums lie in `Imports` or the default import folder is there; FaceQuality:
                              `Face.AlignError`, `SystemSetting.FaceGrouping`, every photo with faces looked at once more; RejectedAt: `Media.RejectedAt`,
                              `Storage.RejectedTrashDays`, the index of the rejected photos per library, the trigger also counts `RejectedAt`; InboxRules:
-                             `Storage.InboxRules`, `ImportSession.InboxRules/RejectedCount/DiscardedCount`, `ImportGroup.Fate`, `ImportItem.Fate/RuleIndex/RuleDismissed`; DeviceSelectionText: `Device.Selection` a text without a length; ImageModel: `Storage.ImageModel`, `Media.ImageEmbedding` real[] + `EmbeddingState`, `ImportItem.ImageEmbedding`; ImageModelSiglip2: `Media.EmbeddingModel`, CLIP's embeddings emptied; ImportSorting: `BackupItem.SkippedDate`, `ImportItem.TargetStorageId`)
+                             `Storage.InboxRules`, `ImportSession.InboxRules/RejectedCount/DiscardedCount`, `ImportGroup.Fate`, `ImportItem.Fate/RuleIndex/RuleDismissed`; DeviceSelectionText: `Device.Selection` a text without a length; ImageModel: `Storage.ImageModel`, `Media.ImageEmbedding` real[] + `EmbeddingState`, `ImportItem.ImageEmbedding`; ImageModelSiglip2: `Media.EmbeddingModel`, CLIP's embeddings emptied; ImportSorting: `BackupItem.SkippedDate`, `ImportItem.TargetStorageId`; BackupHints: `BackupItem.Favorite`, `BackupItem.Albums`)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
                              the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore/Backup: the iOS app's people, smart import,
                              Explore and the backup of a device – `backup/*` with the header X-Mat-Device, `import/waiting` – over PeopleService, ImportService,
@@ -302,7 +312,8 @@ src/MatPhoto
                              LibraryService (grids by MediaScope in month buckets, details, favourites, Explore, search, the towns the search suggests), AlbumService (folders: the list – the albums
                              at the top, a search of all –, the page of an album – its crumbs, the albums inside –, the folder suggestions, create, THE move – another
                              name and/or another folder or album, the web's save and the apps' rename –, trash; by path for the apps), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar,
-                             dismiss), MediaActions (trash, move), TrashService (recorded trash: list, restore, empty), RejectedService (the rejected photos: the view Abgelehnt, "Alle in den Papierkorb", the
+                             dismiss), MediaActions (trash, move), AlbumService.Choices (what the picker offers), AlbumService.Moves (a move, a new album of photos, "Rückgängig", a merge: the page
+                             asks step by step, the apps' `albums/merge` – `MergeAtAsync`, by the paths – does all steps), TrashService (recorded trash: list, the page, restore, empty), RejectedService (the rejected photos: the view Abgelehnt, "Alle in den Papierkorb", the
                              timer of a library), InboxRules + InboxRuleService (the rules of the inbox of a library: JSON, match, reason, read and save), MarkService (marks and development: sidecar first,
                              then the record; the scan's sync of sidecars), Marks (PhotoMarks, DevelopSettings with Merge, MarkFilter), XmpSidecar (FORMAT.md of
                              ThixPhoto; ReaderVersion), DevelopEngine (ThixPhoto's develop pipeline on Magick pixels, with its constants: geometry, noise reduction
@@ -311,7 +322,7 @@ src/MatPhoto
                              DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads – into the import folder of
                              the library chosen –, Suggest, decisions, the moves and merges of the review), ImportFolders (the import folder of a library: never scanned, `Holds`, the open review of a folder, its folders – the web
                              folder of a person and day, the folder of a device –, what waits for a person, the folders nobody owns, held files, the tab Import's
-                             rename), BackupService (devices, `known`, a file stored once – hashed, `there`, `YYYY/YYYY.MM`, Live Photo pairs –, the waiting files,
+                             rename), AlbumSuggestions + ImportAnalysis + ImportNames (which albums, home, names of Live Photos), AutoSorting (the portions), BackupService (devices, `known`, a file stored once – hashed, `there`, `YYYY/YYYY.MM`, Live Photo pairs –, the waiting files,
                              sort, discard, the automatic sorting, removing a device), ActivityLog, LibraryChanges (a change of files and records of a library and its scan kept apart: the
                              change holds the storage, the scan leaves out what a change touched while it listed – the places kept while a scan that watches them runs, however long it
                              reads, and not longer; `Touch` a file or folder with everything in it, `TouchAlbum` only the record of the album of a folder); the machinery: LibraryScanner (hosted: sync of the storages; from the start also every library with a
@@ -347,7 +358,7 @@ src/MatPhoto
   Platform/                  MatPhotoPlatform (tiles, settings, actions scanAll/checkStorages/cleanUp, launcher, widgets, health), MatPhotoIdentityUsers
   Controls/                  ONE code base per control: <md-field>, <md-buttons>, <md-table>, <md-tabs>/<md-tab>
   Pages/                     Photos (timeline), Explore (+View?scope=), People (Index, View/{id} with "who is this?", Edit/{id}), Albums (Index, View/{id}, Edit), Lists (Index, View/{id}, Edit), Shares (Index, Edit: the links of the person), Link (`/s/{token}`, anonymous, `_LayoutShare`), Favorites, Search,
-                             Duplicates, Rejected (the view Abgelehnt: the scope `rejected`, "Alle in den Papierkorb"), Import (Index with "Wartet auf dich" on top – the folders of the import folders with *Einsortieren*, open reviews with *Weiter prüfen* (`ImportService.OpenAsync`) – and the library of an upload, Review/{token}: the review, History, Rules/{id}: the import rules), Account (+ Devices: the
+                             Duplicates, Rejected (the view Abgelehnt: the scope `rejected`, "Alle in den Papierkorb"), Trash (the Papierkorb of all libraries: Wiederherstellen, Papierkorb leeren), Import (Index with "Wartet auf dich" on top – the folders of the import folders with *Einsortieren*, open reviews with *Weiter prüfen* (`ImportService.OpenAsync`) – and the library of an upload, Review/{token}: the review, History, Rules/{id}: the import rules), Account (+ Devices: the
                              phones that back up and the connected apps, Devices/Remove: what becomes of the folder, Apps: the old address, Apps/Link: the code of a
                              device), Admin (Users, Storages: Edit/Access/Import, Devices: every device and the folders nobody owns, Scans, System with tabs,
                              Connections, Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _AlbumCards (the album list, the albums inside an album) and _AlbumCard (one card, also of the search), _GridZoom
@@ -355,12 +366,15 @@ src/MatPhoto
                              is made –, the fallback to a rendition, its own bar and keys; the range held, the turn by CSS, the sound removed, the pictures of the
                              timeline over the seek bar; `VideoEditor`, the edit mode; `downloadRendered`, the edited MP4), photos.js (grid: buckets, justified rows, virtualisation, selection, the filter by marks, viewer with preload/swipe/zoom/slideshow and the marks;
                              where the year bar and a closed viewer scroll to is measured on the screen against the scroller and its sticky bar – never `offsetTop`, which
-                             counts from the grid and leaves out what lies above it), import.js (uploads, the review page – the actions of the files
-                             (`ItemFates`), the selection and its bar, the headings following the fields, the warning before leaving –, its viewer,
-                             folders, progress), scans.js, util.js, offline.js, pwa.js, album-folders.js (the folder field of an album: the suggestions of the
-                             storage chosen, the hint "Der Ordner heißt 2023.11.09 Hochzeit und liegt in NAS / 2023" following the date and the title – in the pattern
-                             of the installation, its own name while they stay, as `AlbumNames.NameFor` – and the storage and the folder typed; the form says whether the folder sent is
-                             one of the suggestions, `ParentFolderOffered`); sw.js (shell cache, thumbnails cache-first – never a `no-store` answer –, grids network-first)
+                             counts from the grid and leaves out what lies above it), import.js (uploads, folders, progress, the done page following the scan), import-review.js (the
+                             review: its files as data – `ReviewModel.FilesJson` –, tiles made when their strip comes near the window, the actions of the files
+                             (`ItemFates`), the selection and its bar, the one merge menu, the headings following the fields, the albums as one value
+                             (`GroupsJson`), the look at another device's changes, the warning before leaving, its viewer), scans.js, util.js, offline.js, pwa.js, album-picker.js (the one picker of the albums, `pickAlbum`:
+                             search, *Neues Album …*, groups; `moveToAlbum`, `moveToTrash` and `mergeAlbum`, a few photos per request, with the message and
+                             "Rückgängig"), album-page.js (the menu of an album), album-folders.js (the place of an album on its edit page: the picker, the hint
+                             "Der Ordner heißt 2023.11.09 Hochzeit und liegt in NAS / 2023" following the date and the title – in the pattern of the
+                             installation, its own name while they stay, as `AlbumNames.NameFor` –; the form says whether the folder sent is one of the
+                             picker, `ParentFolderOffered`); sw.js (shell cache, thumbnails cache-first – never a `no-store` answer –, grids network-first)
   wwwroot/css/app.css        accent + the styles of the app (prefix md-)
   Resources/Geo/             cities.tsv.gz + countries.tsv (GeoNames, CC BY 4.0: towns of 15,000 people or more; their German names, regions and countries)
 tools/SampleData             the sample photos of the local stack
@@ -425,7 +439,7 @@ reject; a reject without it (Lightroom's −1, or of before) stays rejected and 
 search and the suggested places, the covers of albums and lists (also a chosen one), and shared links (`RejectedPhotos.Hidden`: pages, pictures, the ZIP); an
 album and a list keep it (the tile dimmed, `is-rejected`) unless the switch "Abgelehnte ausblenden" of the grid (`localStorage` `md-hide-rejected`,
 `?rejected=hide`) hides it; a grid filtered by the flag reject shows it anywhere (`RejectedFor`). The scope `rejected` is the page Abgelehnt (menu below
-Duplikate – the web has no page of the trash) and `explore/media?scope=rejected` of the apps; `media` and `changes` of the API answer every photo. "Alle in den
+Duplikate, above Papierkorb) and `explore/media?scope=rejected` of the apps; `media` and `changes` of the API answer every photo. "Alle in den
 Papierkorb" (`RejectedService.TrashAllAsync`, `POST /live/rejected/trash`) and the timer of a library (`Storage.RejectedTrashDays`: 0 off, 7, 30, 90; tab
 General of a storage; `RejectedService.TrashExpiredAsync`, hourly in `ImportWorker`, never a read-only, switched-off or unreachable library) go through the
 recorded trash (`MediaActions.TrashOfLibrariesAsync`, each photo read again once its storage is held – one taken back meanwhile stays), the timer with an
@@ -447,19 +461,20 @@ gave. The worker works in the language of the person an import is for (`ImportSe
 web's when it was started –, else that of the person's last import – the automatic sorting –, else English): the names it suggests ("Ohne Datum",
 "Bildschirmfotos", the town: "2026.05.03 München" – `ImportGroup.Place` keeps the name of GeoNames), the errors of the files and why it failed; a new album of a move is named so too.
 The review page (`Pages/Import/Review`, 15.12.2026): the summary "{n} Dateien · {m} Alben" under the title; *Ziel* (Bibliothek – named, not
-chosen, when there is one –, Neue Alben in); a card per album – its name as the heading (the album chosen instead, when there is one), dates · place · count
-(each part on one line, never "2" and "Dateien" apart), the strip of every file (a box selects, Shift a range, Ctrl/Cmd on the picture one more; on a touch
+chosen, when there is one –, Neue Alben in); the albums by their kind (Reisen, Große Tage, Alben, Alltag, Bildschirmfotos, Ohne Datum: `ReviewModel.Sections`, no heading when there is one kind), a card per album – its name as the heading (the album chosen instead, when there is one), dates · place · count
+(each part on one line, never "2" and "Dateien" apart), the strip of its files (made by import-review.js; the first 14, "+N" the rest; a Live Photo is one tile with a mark, its video goes the same way – `ImportItemView.LivePhotoId`/`LiveVideoId`, `ImportService.KeepTogether`; a box selects, Shift a range – also over "+N", those strips open –, Ctrl/Cmd on the picture one more; on a touch
 screen the box is the 44 px corner of the tile, and once photos are selected a tap selects – `pointer: coarse`; a tile's name says its own action:
 "IMG.jpg · Abgelehnt"), *Albumname* (hidden for an album chosen), *Album* (Neues Album =
-`new`, the albums within a week of its photos – `AlbumLabels` with the path where names repeat), *Aktion* (Importieren, Importieren und ablehnen,
-Verwerfen, Überspringen = `Include` false; "Nicht importieren" where `CanSkip` is false), a menu *Zusammenführen mit …*; the bar of the selection at the
+`new`, the albums within a week of its photos – `AlbumLabels` with the path where names repeat –, and *Anderes Album …* = `other`, never saved: the picker of the
+albums, `AlbumService.ForImportAsync`), *Aktion* (Importieren, Importieren und ablehnen,
+Verwerfen, Überspringen = `Include` false; "Nicht importieren" where `CanSkip` is false), a menu *Zusammenführen mit …* (one for all cards, filled when it opens); the bar of the selection at the
 bottom ("{n} ausgewählt", *Verschieben nach …* with *Neues Album aus Auswahl*, Überspringen, Ablehnen – the icon `x-circle` of Abgelehnt, `x` only closes –,
 Verwerfen, Importieren, *Wie das Album*, Auswahl aufheben; on a phone two rows of 44 px buttons); *Verschieben* and *Zusammenführen* post the whole form (`OnPostMove`/`OnPostMerge`: decide with
 start false, then `MoveItemsAsync`/`MergeGroupsAsync`, back to the album's anchor, errors on the page). The form posts to the page itself (`asp-page`, never the
 handler a refused move, merge or save was rendered at), and its first submit button is a disabled one: Enter in a field submits nothing (it would press the
 first item of a menu, a merge). The viewer steps through the files of the albums only (a duplicate through the duplicates) with Importieren (U), Ablehnen
 (X), Verwerfen (Delete), Überspringen (S), *Wie das Album* and *Verschieben nach …*; a file's own action is pressed, its album's marked (*Wie das Album*: a
-file a rule gave an action leaves *Aussortieren*, `keep`, as in MatPhoto Desktop). A tile shows what the run does (`ShownFate`, import.js `shown`:
+file a rule gave an action leaves *Aussortieren*, `keep`, as in MatPhoto Desktop). A tile shows what the run does (import-review.js `shown`:
 MatPhoto's `ImportService.Imports`/`Discards`): a reject a rule gave waits with an album skipped (shown as the album), a discard it gave acts there too;
 Importieren posts `import`, which takes a file a rule names out of *Aussortieren* (as the apps: imported out of an album skipped), and Ablehnen of a file its
 rule rejects `reject-own` (the person's reject, out of *Aussortieren*, not held back by an album skipped). An upload not finished (collecting: the page that sent it was closed)
@@ -468,8 +483,12 @@ after its last file (`ImportService.StartAbandonedUploadsAsync`). Counts say "1 
 test checks every key used so). Leaving with changes asks first
 (`beforeunload`, not when the form is sent). The folded *Aussortieren · {n}* by reason with *Alle verwerfen / ablehnen / behalten*
 (`ImportDecision.Cleanup`: after the fates of the same request, leaving every file whose fate or dismissal that request changed; saved, not started), the
-folded "{n} schon vorhanden". Done: "{n} importiert · {n} warten weiter" (link to Import) and the other counts, a card per album named by the folder its files
-went into (an album chosen too). Cancel while it runs says so (no 404); the analysis can be cancelled from its progress. *Wartet auf dich* says of a folder
+folded "{n} schon vorhanden". **There is no limit on the number of albums**: the form sends them as one JSON value (`GroupsJson`, a form takes 1,024 fields). **Two
+devices** (`ImportService.VersionOf`: when the review changed last; the hidden field `Version`, `version` in the API): a decision, a move or a merge about an older
+review saves nothing and says so (409 on `version` for the apps, one that sends none works as before); the page looks when somebody comes back to it
+(`/live/import/{token}/status`) and shows the review anew, or with changes of its own a hint with *Neu laden*. Done: "{n} importiert · {n} warten weiter" (link to
+Import) and the other counts, the failed files with their reason, a card per album its files went into (`ImportView.Albums`), a link once the scan has read it (the
+page follows by itself). An album folder that cannot be made fails only its own files. Cancel while it runs says so (no 404); the analysis can be cancelled from its progress. *Wartet auf dich* says of a folder
 with an open import only "Wird hochgeladen" or "Wird analysiert" (`WaitingFolder.ReviewState`), never "Wartet auf dich" again.
 **Sorting in the review** (15.12.2026): `ImportFate.Skip` is a file's own fate (a group is skipped with `Include` false): the run neither imports
 nor discards it (`ImportService.Imports`/`Discards` decide for the worker and the checks; in a group switched off a file's own Importieren or Ablehnen
@@ -477,12 +496,13 @@ imports it all the same – never a fate its rule gave, `RuleGave`), it stays wh
 into the data volume, `Item<id>` error). A group that imports nothing needs no name; start with nothing to import or discard is refused unless there is no
 group at all (duplicates alone: the run cleans up) or the files lie in an import folder (`Inbox`: what is not imported waits there, the run settles it).
 **A refused decision saves nothing** (`DecideAsync` reverts what it changed); every decision, move and merge touches the session (the housekeeping cancels a
-review a week after its last change); a decision holds the session in review in a transaction as a move or a merge does (a conditional update first), and
+review a week after its last change, never one of an import folder); a decision holds the session in review in a transaction as a move or a merge does (a conditional update first), and
 `CancelAsync` is a conditional update too: a cancel, move, merge or start meanwhile waits, the first wins, none overwrites the other. `MoveItemsAsync` /
 `MergeGroupsAsync` change the groups in one transaction holding the session in review (a conditional update of it): files move by `ImportGroupId`, the
 groups touched get dates, place and reason anew (`Recount`; names stay, a new group is named by `Describe`), empty groups go, positions 1..n. The analysis
 moves into review only while the session is still analysing (a cancel wins); a run that fails halfway settles the backup items it moved
-(`BackupService.ImportedAsync` in its catch). `ImportItem.TargetStorageId` is the library a file went to (an album of another library).
+(`BackupService.ImportedAsync` in its catch). `ImportItem.TargetStorageId` is the library a file went to (an album of another library). The run saves a file by looking at that file alone (`ImportWorker.SaveAsync`: a save that looks at 7,000 tracked files takes longer
+than moving one).
 **The image model of the inbox** (`docs/INBOX-RULES.md`, step 4, chosen by `docs/INBOX-MODEL-TEST.md`): `Services/Images/ImageModel` – Google's SigLIP 2
 base patch16-224 (picture model fp16, text model q4f16 – loaded only for words and let go a minute after –, Gemma's SentencePiece through
 Microsoft.ML.Tokenizers' `LlamaTokenizer`, 768 numbers; the picture squashed to 224 × 224, a word lower-cased and padded to 64 tokens), ONNX Runtime on the
@@ -493,8 +513,23 @@ again – `MediaIndexer`; `Media.EmbeddingModel` = `ImageModel.Name`: the worker
 only of the model of now). The analysis embeds the files of an import of such a library (`ImportItem.ImageEmbedding`) and gives the rules an
 `InboxContext`: `when.similar` (loose 0.78, normal 0.82, strict 0.86, nearer than every counter-example) and `when.contents` (SigLIP's own sigmoid,
 `ImageModel.Probability`, ≥ 0.1). The page Importregeln has the switch with the progress and the two fields; the API `imageModel`.
-**Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API is the only delete
-for good, of recorded items only. Where an item goes back follows a move of its album meanwhile (`MovePathsAsync` rewrites `OriginalPath` below the folder that
+**Photos into albums** (web): a photo lies in exactly one album, so there is one action, *Verschieben nach …* (the bar of the selection, the viewer, key M) – beside
+*Zu einer Liste …*, which only links. The picker (`POST /live/albums/choices`, `AlbumService.ForPhotosAsync`) shows the albums used last (the `move` rows of the
+activity log of the person, no table of its own), those of the same days (their date, or first to last photo over at most 14 days), then all, newest first; only
+albums of the libraries the photos lie in and that the person may change. *Neues Album …* asks for a name alone: the day of the first photo, the town, and the
+folder of its year where the library keeps such folders (`ParentFor`) are suggested. `POST /live/media/move` answers what moved with the album and the name
+each photo had; the page keeps that and sends it back for "Rückgängig" (`/live/media/move/undo`: only photos still in that album, only into an album that is
+there – renamed or moved meanwhile, it is found by its id –, only a name the move changed, `MediaActions.IsNameOf`; an album made for the move goes again when
+it is empty). The trash of the grid and the viewer has "Rückgängig" too (`/live/media/restore`). *Zusammenführen mit …* (the menu of an album,
+`AlbumService.MergeAsync`, 50 photos a request): the photos, then the albums inside (one of a name that is there is merged with it), then the folder – which
+stays when it holds anything the library does not know (`RemoveIfEmptyAsync`); it has no "Rückgängig" and asks first. In the grid of the album they left, moved
+photos go out; every other grid keeps them. A range with Shift loads the months between first; in the review it opens the strips it crosses.
+Words: *Verschieben nach …*, *Zusammenführen mit …*, *Zu einer Liste …*, *Von der Liste nehmen*, *In den Papierkorb*, *Wiederherstellen*, *Papierkorb leeren*,
+*Rückgängig*.
+
+**Trash**: everything MatPhoto moves into `.matphoto-trash/` is a `TrashItem` (restore puts it back with its record); `trash/empty` of the API and *Papierkorb leeren* of
+the page Papierkorb (asked once more with the number, `TrashService.EmptyAllAsync`: the libraries the person may change) are the only deletes for good, of
+recorded items only. Where an item goes back follows a move of its album meanwhile (`MovePathsAsync` rewrites `OriginalPath` below the folder that
 moved, and the paths of the records of the albums trashed in it): it comes back into its album where that is now, not into a new album at the old place. Only
 what the trash took from the album that moves and the albums in it: an item by the album of its photo (the record of the photo keeps it), a deleted record
 below by the album it lay in when its trash took it (`Album.TrashedInId`: the nearest album above the album trashed, not the top, the same for every record
@@ -526,7 +561,8 @@ refused, `Albums.Error.FolderGone` – web, apps (409) and a new album of the we
 
 **Albums in albums**: there is no parent column – an album lies in the albums whose paths are folders above its path (`Urlaube/2023 Italien` in `Urlaube`), of the
 same storage, not deleted; the top of a storage (Path "") is nobody's parent. The album list without a search shows only the albums in no other album (a card says
-"3 Alben"), a search every album that matches (a card says which album it lies in); an album is hidden only when it has no photos and no album below it has;
+"3 Alben"), a search every album that matches (a card says which album it lies in); an album
+without photos stays in the list (made and not filled yet, or emptied) at its own date, only the top of a storage without photos is left out;
 the dates and the number of photos of a card (and the order by them) are those of everything in it, a year finds an album when it or an album below it has
 a photo of that year (an `EXISTS` over the photos, the first and last day of an album only narrow down where to look), and the years offered are those of the
 photos – the first and the last year of each album with photos, the years between only where it has photos (an album of scans from 1962 to 2024 offers
@@ -544,12 +580,12 @@ grid does (the albums inside above the photos); one with albums inside says, on 
 below `a` lies between `a/` and `a0` (`EF.Functions.Collate(path, "C")` with `string.Compare`, the index `IX_Album_StorageId_PathBytes`); a correlated
 `StartsWith` over all albums takes seconds for a few thousand albums – measure a new query against ~3,000 albums (and with `ANALYZE`d tables: without
 statistics the list takes seconds anyway). **One move** (`AlbumService.MoveAsync`) for
-the web's save (field "Liegt in", free text with suggestions; a new name and a new place in one step) and the apps' `albums/rename` (its answers unchanged):
+the web's save (field "Liegt in": a button that opens the picker of the albums, with *Oberste Ebene* and *Neuer Ordner …*; a new name and a new place in one step) and the apps' `albums/rename` (its answers unchanged):
 the folder it lies in now – exactly as shown, compared before anything is cleaned – is no move, is not checked and the storage is not even asked (a scan takes
 names MatPhoto would not give: two spaces, a colon of a Linux share, a space at the end); the edit page sends the field only when it differs from the hidden
 `ParentFolderShown` (a form without the field keeps the place). The page is older than any request: another folder chosen on a page that showed the album
 elsewhere than it lies now (an album it lies in moved since; `AlbumInput.ParentShown`) is refused (`Albums.Error.MovedSince`) and the page shows where it lies
-now, the person chooses again – a folder of the old page may be one that move took along –; a folder chosen from the suggestions (album-folders.js says so in
+now, the person chooses again – a folder of the old page may be one that move took along –; a folder chosen in the picker (album-folders.js says so in
 `ParentFolderOffered`, `AlbumInput.ParentOffered`) that is not there any more – a move or a trash took it away since – is refused (`Albums.Error.FolderGone`),
 the create page too, never made again at its old place; a folder typed that is not there is made, as always. A save keeps the folder's own name while the date and the title are those it has
 (`AlbumNames.NameFor`: a camera's `2023-11-09` moves as it is, it never becomes `2023.11.09`); the title is not required – a date alone names an album, the
@@ -611,7 +647,9 @@ is finished, the numbers too, whoever stops waiting (`CancellationToken.None`: a
 `FaceRegionsApplied` = what the faces were brought in line with, `FaceRegionsWanted` = to be written; `PeopleSidecars` in `FaceWorker`, also while the
 recognition is off); a change of marks never takes them away. Scope `person:<id>`; the search finds names; the viewer info lists the people and the largest faces of
 nobody (`/live/faces/{id}/name|ignore`, names from `/live/people/names`); a person left without faces is gone. A change of the cache place or the sizes sets every record to
-`Pending` (they stay visible) and the next scans make the thumbnails again. **Import suggestion** (`ImportService.Suggest`): a folder a person named is ONE album
+`Pending` (they stay visible) and the next scans make the thumbnails again. **Import suggestion** (`AlbumSuggestions`, pure logic, rules in `docs/DEVICE-BACKUP.md` "Which albums":
+the backup of a device and imports over more than 60 days become trips, big days, `2026.12 Alltag` and `2026 Bildschirmfotos`; `ImportAnalysis` reads home and the
+albums there are from the database; `ImportNames` gives both halves of a Live Photo one free name; the worker moves them together or not at all; all other imports: `ImportService.Suggest`): a folder a person named is ONE album
 whatever the camera clock says (`AlbumNames.AlbumFolderOf`: day folders like `20100127` belong to their parent; device folders `DCIM`, `100CANON`, `WhatsApp Images`,
 `Fotos`, years name no album); a year in the name becomes the first date of that year, else the name stays (`2008 Familie Olleck`). Only the rest goes by time and
 place. Files of the import's source that are in the library are no duplicates of the library. **In place** (`ImportService.IsInPlace`: a folder of a library
@@ -643,16 +681,25 @@ the held ones; after the run the files the library had already go into the trash
 folder goes) and a web folder counts as imported (`ClosedAsync`). A web upload with an import folder writes each file at once into the web folder (below it the
 folder it came from; a name taken gets `(2)`, the time of the device; a sidecar under its own name beside it) – the data volume only without one. A device
 (`Device`, by person and `X-Mat-Device`) is made at its first call of `backup/*`; a file is hashed with the indexer's rule (`MediaIndexer.HashFileAsync`) and not
-written when a photo the person sees or a waiting file of their devices has it; else into `<device folder>/<YYYY>/<YYYY.MM>/` of `takenDate` in the person's
-zone, the photo and video of a Live Photo under one base name; the same asset + resource again answers its item and writes nothing. Discarding moves a file
+written when a photo of a library the person may change or a waiting file of their devices has it – each looked at first –; else into `<device folder>/<YYYY>/<YYYY.MM>/` of `takenDate` in the person's
+zone, the photo and video of a Live Photo under one base name; the same asset + resource again answers its item and writes nothing – unless its file is gone, then it is stored anew. **"I have it" only for a file that is
+there** (`BackupService.Keeping.cs`, `docs/DEVICE-BACKUP.md`): `CheckAsync` after a scan, at most daily, lets go of the items whose file is gone (deleted,
+so the device sends it again), only with a proof that the storage is the library and not an empty mount (`PlaceFile`, or something older that is there);
+`HandOverAsync` before a waiting file goes into the trash; `EmptiedAsync` after the trash was emptied. Every file goes through
+`ImportFolders.WriteWholeAsync`/`WriteFreeAsync` (a hidden `.matphoto-….tmp` – never `.part`, which Nextcloud refuses –, then its name) and is finished without the request's token; a full disk is
+`StorageError.Full` (507, field `space`). The run of an import holds the storage per file (`LibraryChanges`), looks up the album anew, notes the planned
+`TargetPath` before it moves (a run killed in between finds the file there) and gives the parts of a Live Photo one name. Discarding moves a file
 into `.matphoto-trash/<stamp>/…` (`ImportFolders.TrashTargetAsync`: `<stamp>-2` when something of that path went there in the same second) and marks it; the
-automatic sorting (`ImportWorker.AutoSortAsync` every minute, `BackupService.AutoSortAsync`) starts an import of a device 30 minutes after its last upload, at most
-hourly, `Automatic`, and the worker decides it as suggested after the analysis; it never takes a backup item with `SkippedDate` (set by the end of a run for a
+automatic sorting (`ImportWorker.AutoSortAsync` every minute, `AutoSorting.StartAsync`) starts an import of whole months of a device, up to 1,500 files, the newest
+first, one portion after the other per library (`BusyAsync`: of all its devices; its files must be in `Media`, a scan already under way does not count; a month 30 minutes after its last upload, a day once it is over at 4 o'clock, failed files after 1, 2, 4 … 24 hours), `Automatic`, and the worker decides
+it as suggested after the analysis; on for a new device; it never takes a backup item with `SkippedDate` (set by the end of a run for a
 file left waiting on purpose – skipped, album switched off, discarded by the review also when the trash refused it but not as a rule discarded it,
-unreadable, a copy of such a file; never one the run did not reach or could not move, an automatic run's neither: the automatic sorting tries it again an
-hour later; cleared or set again by every run that takes it).
+unreadable, a copy of such a file; never one the run did not reach or could not move, an automatic run's neither: the automatic sorting tries it again
+later; cleared or set again by every run that takes it). A storage gone during the analysis or the run ends the import (`ImportWorker.StillThereAsync`: reachable, and the
+import folder in it), or each of its files would count as unreadable. A name in a device folder is free only when no waiting item has it (`WriteFreeAsync(taken)`:
+the file may have moved into its album a moment ago). `BackupSortTests.Trouble`: all of this, and trips across portions and phones.
 An import the person is not done with (`ImportFolders.Open`: collecting, analysing, review) is reopened instead of a second import of the same folder
-(`OpenReviewAsync`: `BackupService.SortAsync`, `ImportService.StartFromStorageAsync` → `ImportStart.Reopened`), and `WaitingAsync` lists its folder with
+(`OpenReviewAsync`: `BackupService.SortAsync`, `ImportService.StartFromStorageAsync` → `ImportStart.Reopened`; a year of a backup is a review of its own, `SourcePath` `<folder>/<year>`; the housekeeping never cancels a review of an import folder), and `WaitingAsync` lists its folder with
 `Review`/`Held` (count 0 when it holds all). Removing a device (Settings → Geräte) disconnects it and sorts, keeps (the folder
 stays the person's, without a device) or trashes its folder.
 

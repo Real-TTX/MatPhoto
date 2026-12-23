@@ -22,14 +22,29 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
     /// <summary>The choice "Neues Album" of a group (any value that is no album id means a new album).</summary>
     public const string NewAlbum = "new";
 
+    /// <summary>The last choice of the album of a group: any other one, searched for in the picker (import-review.js); never saved.</summary>
+    public const string OtherAlbum = "other";
+
     [BindProperty] public string TargetStorageId { get; set; } = string.Empty;
 
     [BindProperty] public string TargetFolder { get; set; } = string.Empty;
 
+    /// <summary>New albums go into a folder per year.</summary>
+    [BindProperty] public bool YearFolders { get; set; }
+
     [BindProperty] public List<GroupInput> Groups { get; set; } = [];
 
     /// <summary>
-    /// The fates of single files (import.js): JSON <c>{ "12": "reject" }</c> – <c>import</c> (a file a rule names leaves *Aussortieren*), <c>reject</c>
+    /// The albums in one value (import-review.js: a JSON list of <see cref="GroupInput"/>, instead of the fields <c>Groups[n]</c>): a form of more than 1,024
+    /// fields is refused, and a review may have hundreds of albums.
+    /// </summary>
+    [BindProperty] public string GroupsJson { get; set; } = string.Empty;
+
+    /// <summary>The review the person decided about (<see cref="ImportView.Version"/>): one changed elsewhere since is shown anew, nothing of the form is saved.</summary>
+    [BindProperty] public string Version { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The fates of single files (import-review.js): JSON <c>{ "12": "reject" }</c> – <c>import</c> (a file a rule names leaves *Aussortieren*), <c>reject</c>
     /// (of a file whose rule rejects it: the rule's), <c>reject-own</c> (the person's reject of a file whose rule rejects it: it leaves *Aussortieren*, and an
     /// album skipped does not hold it back), <c>discard</c>, <c>skip</c>, <c>keep</c> (as its album, taken out of *Aussortieren*), empty (as its album).
     /// </summary>
@@ -38,7 +53,7 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
     /// <summary>A button of *Aussortieren*: every file there <c>discard</c>, <c>reject</c> or <c>keep</c>.</summary>
     [BindProperty] public string CleanupAll { get; set; } = string.Empty;
 
-    /// <summary>The files to move (import.js: the selection, or the file of the viewer), their ids with commas.</summary>
+    /// <summary>The files to move (import-review.js: the selection, or the file of the viewer), their ids with commas.</summary>
     [BindProperty] public string MoveItems { get; set; } = string.Empty;
 
     /// <summary>Where they go: the id of a group, or <c>new</c> (a new album of them).</summary>
@@ -83,46 +98,77 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
     public static string FateName(ImportFate fate) => fate switch { ImportFate.Reject => "reject", ImportFate.Discard => "discard", ImportFate.Skip => "skip", _ => "import" };
 
-    /// <summary>
-    /// The name of a group once the import ran: the album its files went into – the folder they lie in, an album chosen as much as a new one –, else the name of
-    /// the review.
-    /// </summary>
-    public static string DoneTitle(ImportGroupView group)
-        => group.Items.Where(i => i.State == ImportItemState.Imported && i.TargetPath is not null).Select(i => AlbumNames.FolderName(AlbumNames.ParentOf(i.TargetPath!)))
-            .FirstOrDefault(name => name.Length > 0) ?? group.Name;
+    /// <summary>The kinds of albums, each a heading of the review, in the order shown: the trips and the big days first, they are what somebody looks at.</summary>
+    private static readonly string[] Kinds = ["Trips", "Days", "Albums", "Everyday", "Screenshots", "Undated"];
 
-    /// <summary>The fate a file has of its own as import.js keeps it (<c>keep</c>: taken out of *Aussortieren*, as its album), empty: as its album.</summary>
-    public static string OwnFate(ImportItemView item) => item.Fate is { } own ? FateName(own) : item.RuleDismissed ? "keep" : string.Empty;
-
-    /// <summary>The fates of the files as import.js starts with them (those of their own and those taken out of *Aussortieren*); after a refusal those posted.</summary>
-    public string ItemFatesJson() => System.Text.Json.JsonSerializer.Serialize(postedFates ?? Import.Groups.SelectMany(g => g.Items)
-        .Where(i => i.Fate is not null || i.RuleDismissed)
-        .ToDictionary(i => i.Id.ToString(CultureInfo.InvariantCulture), OwnFate));
-
-    /// <summary>The fate of a file as import.js keeps it: after a refusal (nothing was saved) the one posted, else the one stored.</summary>
-    public string FateOf(ImportItemView item) => postedFates?.GetValueOrDefault(item.Id.ToString(CultureInfo.InvariantCulture)) ?? OwnFate(item);
-
-    /// <summary>
-    /// The action of a file as its tiles show it – what the run does (<see cref="ImportService.Imports"/>, <see cref="ImportService.Discards"/>), as import.js
-    /// shows it after a change: its own action (the person's reject as a reject), empty or <c>keep</c> as its album; a reject its rule gave waits with an album
-    /// skipped (shown as the album: empty), a discard it gave acts there too.
-    /// </summary>
-    public string ShownFate(ImportItemView item)
+    private static string KindOf(string reason) => reason switch
     {
-        var fate = FateOf(item);
-        if (fate == "reject-own")
-        {
-            return "reject";
-        }
+        "trip" => "Trips", "day" => "Days", "month" => "Everyday", "screenshots" => "Screenshots", "nodate" => "Undated", _ => "Albums",
+    };
 
-        var ruleGave = fate == "reject" && item.Rule is not null && !item.RuleDismissed && item.RuleAction == InboxRuleAction.Reject;
-        return ruleGave && GroupOf(item) is { } group && Shown(group).Action == "skip" ? string.Empty : fate;
+    /// <summary>The albums of the review by their kind (<c>Import.Kind.*</c>).</summary>
+    public List<(string Kind, List<ImportGroupView> Groups)> Sections()
+    {
+        var kinds = Import.Groups.ToLookup(g => KindOf(g.Reason));
+        return Kinds.Where(k => kinds[k].Any()).Select(k => (k, kinds[k].ToList())).ToList();
     }
 
-    private Dictionary<long, ImportGroupView>? groupsOfItems;
+    /// <summary>
+    /// The files of the review for import-review.js, which makes their tiles: per album (and those already in the library) <c>[id, name, when, place, flags,
+    /// rule]</c> – <c>place</c> and <c>rule</c> are numbers of the lists <c>places</c> ("iPhone 15 · München") and <c>rules</c> (reason, action), <c>flags</c> 1
+    /// = a video, 2 = it has a picture, 4 = a Live Photo –, and per reason of *Aussortieren* the ids of its files. A Live Photo is its photo.
+    /// </summary>
+    public string FilesJson()
+    {
+        var culture = CultureInfo.CurrentUICulture;
+        var places = new Dictionary<string, int>();
+        var rules = new Dictionary<(string Reason, string Action), int>();
+        int Number<T>(Dictionary<T, int> known, T value)
+            where T : notnull => known.TryGetValue(value, out var number) ? number : known[value] = known.Count;
+        object?[] Row(ImportItemView i, bool ruled)
+        {
+            var (city, country) = GeoPlaces.Shown(i.City, i.Country); // the place in the UI language ("München")
+            var place = Number(places, string.Join(" · ", new[] { i.CameraModel, city ?? country }.Where(s => !string.IsNullOrEmpty(s))));
+            var flags = (i.Type == MediaType.Video ? 1 : 0) | (i.HasThumb ? 2 : 0) | (i.LiveVideoId is null ? 0 : 4);
+            return ruled && i is { Rule: { } reason, RuleDismissed: false }
+                ? [i.Id, i.FileName, i.TakenDate?.ToString("g", culture), place, flags, Number(rules, (reason, InboxRules.ActionName(i.RuleAction ?? InboxRuleAction.Suggest)))]
+                : [i.Id, i.FileName, i.TakenDate?.ToString("g", culture), place, flags];
+        }
 
-    private ImportGroupView? GroupOf(ImportItemView item)
-        => (groupsOfItems ??= Import.Groups.SelectMany(g => g.Items.Select(i => (i.Id, Group: g))).ToDictionary(x => x.Id, x => x.Group)).GetValueOrDefault(item.Id);
+        var groups = Import.Groups.ToDictionary(g => g.Id.ToString(CultureInfo.InvariantCulture), g => Listed(g.Items).Select(i => Row(i, true)).ToList());
+        var duplicates = Listed(Import.Duplicates).Select(i => Row(i, false)).ToList();
+        var copies = Cleanup().Select(r => r.Files.Select(i => i.Id)).ToList();
+        return System.Text.Json.JsonSerializer.Serialize(new { places = places.Keys, rules = rules.Keys.Select(r => new[] { r.Reason, r.Action }), groups, copies, duplicates });
+    }
+
+    /// <summary>The files as the page shows them: a Live Photo is one, its photo.</summary>
+    public static IEnumerable<ImportItemView> Listed(IEnumerable<ImportItemView> items) => items.Where(i => i.LivePhotoId is null);
+
+    /// <summary>The files of *Aussortieren* by the rule that names them.</summary>
+    public List<(string Reason, InboxRuleAction Action, List<ImportItemView> Files)> Cleanup()
+        => Listed(Import.Cleanup ?? []).GroupBy(i => (Rule: i.Rule ?? string.Empty, Action: i.RuleAction ?? InboxRuleAction.Suggest)).Select(g => (g.Key.Rule, g.Key.Action, g.ToList())).ToList();
+
+    /// <summary>The files a done import could not import, by the reason.</summary>
+    public List<(string Reason, List<string> Names)> Failures()
+        => Listed(ImportService.FailuresOf(Import)).GroupBy(i => i.Error ?? string.Empty).Select(g => (g.Key, g.Select(i => i.FileName).ToList())).ToList();
+
+    /// <summary>The files of a done import with this outcome, a Live Photo as one (as its albums count them).</summary>
+    public int Count(ImportItemState state) => Listed(Import.Groups.SelectMany(g => g.Items)).Count(i => i.State == state);
+
+    /// <summary>The towns of the files that went into an album of a done import.</summary>
+    public string? PlacesOf(ImportAlbumView album)
+        => AlbumText.Places((imported ??= Import.Groups.SelectMany(g => g.Items).Where(i => i is { State: ImportItemState.Imported, TargetPath: not null })
+            .ToLookup(i => (i.TargetStorageId ?? Import.TargetStorageId, AlbumNames.ParentOf(i.TargetPath!))))[(album.StorageId, album.Path)].Select(i => (i.City, i.Country)));
+
+    private ILookup<(long?, string), ImportItemView>? imported;
+
+    /// <summary>The fate a file has of its own as import-review.js keeps it (<c>keep</c>: taken out of *Aussortieren*, as its album), empty: as its album.</summary>
+    public static string OwnFate(ImportItemView item) => item.Fate is { } own ? FateName(own) : item.RuleDismissed ? "keep" : string.Empty;
+
+    /// <summary>The fates of the files as import-review.js starts with them (those of their own and those taken out of *Aussortieren*); after a refusal those posted.</summary>
+    public string ItemFatesJson() => System.Text.Json.JsonSerializer.Serialize(postedFates ?? Import.Groups.SelectMany(g => Listed(g.Items))
+        .Where(i => i.Fate is not null || i.RuleDismissed)
+        .ToDictionary(i => i.Id.ToString(CultureInfo.InvariantCulture), OwnFate));
 
     /// <summary>
     /// What the card of a group shows – its name, album, action and heading: after a refusal (nothing was saved) what the person posted, so no change is lost,
@@ -130,7 +176,14 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
     /// </summary>
     public (string Name, string Album, string Action, string Title) Shown(ImportGroupView group)
     {
-        var posted = Groups.FirstOrDefault(p => p.Id == group.Id);
+        posted ??= Groups.GroupBy(p => p.Id).ToDictionary(p => p.Key, p => p.First());
+        return Shown(group, posted.GetValueOrDefault(group.Id));
+    }
+
+    private Dictionary<long, GroupInput>? posted;
+
+    private (string Name, string Album, string Action, string Title) Shown(ImportGroupView group, GroupInput? posted)
+    {
         var album = posted is null ? group.ExistingAlbumId?.ToString(CultureInfo.InvariantCulture) ?? NewAlbum
             : long.TryParse(posted.Album, CultureInfo.InvariantCulture, out var chosen) && labels.ContainsKey(chosen) ? posted.Album : NewAlbum;
         var name = posted?.Name ?? group.Name;
@@ -150,6 +203,7 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
         TargetStorageId = Import.TargetStorageId?.ToString(CultureInfo.InvariantCulture) ?? Targets.FirstOrDefault()?.Value ?? string.Empty;
         TargetFolder = Import.TargetFolder;
+        YearFolders = Import.YearFolders;
         return Page();
     }
 
@@ -255,6 +309,18 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
     /// <summary>Saves what the form says (and starts the import with <paramref name="start"/>); null when it was taken, else the page to answer.</summary>
     private async Task<IActionResult?> DecideAsync(Guid token, bool start)
     {
+        if (GroupsJson.Length > 0)
+        {
+            try
+            {
+                Groups = System.Text.Json.JsonSerializer.Deserialize<List<GroupInput>>(GroupsJson, System.Text.Json.JsonSerializerOptions.Web) ?? [];
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                return BadRequest(); // no form of this page
+            }
+        }
+
         var items = new List<ImportItemDecision>();
         try
         {
@@ -282,7 +348,8 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
         var decision = new ImportDecision(long.TryParse(TargetStorageId, out var target) ? target : null, TargetFolder,
             Groups.Select(g => new ImportGroupDecision(g.Id, g.Name, g.Fate is "" ? g.Include : g.Fate is not ("off" or "skip"), long.TryParse(g.Album, out var album) ? album : null,
-                g.Fate switch { "reject" => ImportFate.Reject, "discard" => ImportFate.Discard, _ => ImportFate.Import })).ToList(), items, cleanup);
+                g.Fate switch { "reject" => ImportFate.Reject, "discard" => ImportFate.Discard, _ => ImportFate.Import })).ToList(), items, cleanup, YearFolders,
+            Version.Length == 0 ? null : Version);
         var (found, errors) = await ImportService.DecideAsync(db, UserId, token, decision, start, HttpContext.RequestAborted);
         if (!found)
         {
@@ -293,6 +360,12 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
             }
 
             FlashError(Text.T("Import.Error.NotReview"));
+            return Back(token);
+        }
+
+        if (errors.Find(e => e.Field == nameof(Version)) is { } changed)
+        {
+            FlashError(changed.Message);
             return Back(token);
         }
 
@@ -339,7 +412,8 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
         Targets = (await AlbumService.TargetsAsync(db, UserId, ct)).Select(g => new Choice(g.Id.ToString(CultureInfo.InvariantCulture), g.Name, StorageAdmin.KindName(g.Kind))).ToList();
         if (view.State == ImportState.Review)
         {
-            Albums = await ImportService.AlbumChoicesAsync(db, UserId, view, ct);
+            var posted = Groups.Select(g => long.TryParse(g.Album, CultureInfo.InvariantCulture, out var id) ? id : 0).Where(id => id > 0).Distinct().ToList();
+            Albums = await ImportService.AlbumChoicesAsync(db, UserId, view, posted, ct);
             labels = ImportService.AlbumLabels(Albums);
         }
 
@@ -348,17 +422,18 @@ public sealed class ReviewModel(AppDbContext db, ImportWorker worker, LibrarySet
 
     /// <summary>
     /// The choices of the album of a group: a new album, or an album that exists within a week of its photos (all of them for a group without a date) and the
-    /// one it is in now (or was chosen in the form); where two share a name, where each lies.
+    /// one it is in now (or was chosen in the form); where two share a name, where each lies; at the end the way to every other one.
     /// </summary>
     public List<Choice> AlbumOptions(ImportGroupView group)
     {
         var list = new List<Choice> { new(NewAlbum, Text.T("Import.NewAlbum")) };
-        var shown = Shown(group).Album;
+        var shown = long.TryParse(Shown(group).Album, CultureInfo.InvariantCulture, out var chosen) ? chosen : 0;
         var from = group.StartDate?.Date.AddDays(-NearDays);
         var to = (group.EndDate ?? group.StartDate)?.Date.AddDays(NearDays + 1);
-        list.AddRange(Albums.Where(a => a.Id == group.ExistingAlbumId || a.Id.ToString(CultureInfo.InvariantCulture) == shown || from is null
+        list.AddRange(Albums.Where(a => a.Id == group.ExistingAlbumId || a.Id == shown || from is null
                 || (a.StartDate is { } start && start >= from && start < to))
             .Select(a => new Choice(a.Id.ToString(CultureInfo.InvariantCulture), labels[a.Id])));
+        list.Add(new(OtherAlbum, Text.T("Import.OtherAlbum")));
         return list;
     }
 }

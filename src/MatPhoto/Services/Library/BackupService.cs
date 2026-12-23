@@ -22,7 +22,8 @@ public sealed record KnownQuestion(string Asset, string Resource, string? Hash, 
 public sealed record KnownAnswer(string Asset, string Resource, BackupState? State, long? MediaId, long? StorageId);
 
 /// <summary>A file a device backs up: its ids, the name it has, when it was taken and changed.</summary>
-public sealed record BackupUpload(string Asset, string Resource, string FileName, DateTimeOffset? TakenDate, DateTimeOffset? Modified);
+public sealed record BackupUpload(string Asset, string Resource, string FileName, DateTimeOffset? TakenDate, DateTimeOffset? Modified, bool Favorite = false,
+    IReadOnlyList<string>? Albums = null);
 
 /// <summary>A page of the waiting files of a device, newest first.</summary>
 public sealed record BackupPage(IReadOnlyList<BackupItem> Items, string? Next, int Total);
@@ -43,22 +44,16 @@ public enum DeviceFolderChoice
 /// <summary>
 /// The backup of phones and tablets (<c>docs/DEVICE-BACKUP.md</c>): a device of a person (<see cref="Device"/>, by the id it made for itself) backs up into the
 /// import folder of a library, into its own folder (<c>Imports/Backup Anna iPhone/2026/2026.12/</c>), each file once. MatPhoto hashes every file with its own
-/// rule: what the person's libraries or the waiting files of their devices have already is not written (<see cref="BackupState.There"/>). Sorting the files into
+/// rule: what the libraries the person may change or the waiting files of their devices have already is not written (<see cref="BackupState.There"/>). Sorting the files into
 /// albums is the smart import of the web (<see cref="ImportService"/>; by hand, or automatically). Every function works only on the devices of the person who
 /// asks; backing up and sorting need the role Editor on the library.
 /// </summary>
-public static class BackupService
+public static partial class BackupService
 {
     public const int KeyMax = 100;
     public const int NameMax = 120;
     public const int AppMax = 40;
     public const int AssetMax = 200;
-
-    /// <summary>How long a device uploads nothing before its files are sorted by themselves (<see cref="Device.AutoSort"/>).</summary>
-    public static readonly TimeSpan AutoSortQuiet = TimeSpan.FromMinutes(30);
-
-    /// <summary>How often the automatic sorting starts an import of a device at most.</summary>
-    public static readonly TimeSpan AutoSortEvery = TimeSpan.FromHours(1);
 
     /// <summary>The resources of an asset a device sends: the photo, a video, the video of a Live Photo.</summary>
     public static readonly IReadOnlyList<string> Resources = ["photo", "video", "pairedVideo"];
@@ -69,8 +64,8 @@ public static class BackupService
     // ---- the device --------------------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// The device of a person by its id (made at its first call: named as its connection named itself, without a library). Connecting it again keeps it: it
-    /// takes the connection it calls with (<paramref name="tokenId"/>).
+    /// The device of a person by its id (made at its first call: named as its connection named itself, without a library, its files sorted by themselves unless it
+    /// says otherwise). Connecting it again keeps it: it takes the connection it calls with (<paramref name="tokenId"/>).
     /// </summary>
     public static async Task<Device> DeviceAsync(AppDbContext db, long userId, string key, long? tokenId, CancellationToken ct = default)
     {
@@ -82,6 +77,7 @@ public static class BackupService
             {
                 UserId = userId, Key = key, Name = Cut(token?.DeviceName, NameMax) is { Length: > 0 } name ? name : Text.T("Devices.Unnamed"),
                 App = Cut(token?.Client, AppMax) is { Length: > 0 } app ? app : "app", AppTokenId = tokenId, CreateUserId = userId,
+                AutoSort = true,
             }).Entity;
             try
             {
@@ -153,7 +149,7 @@ public static class BackupService
 
         if (change.AutoSort is { } auto)
         {
-            device.AutoSort = auto;
+            Switch(device, auto);
         }
 
         if (library is not null)
@@ -197,8 +193,18 @@ public static class BackupService
             .Select(d => new { Device = d, LibraryName = d.Library != null ? d.Library.Name : null, UserName = d.User!.DisplayName, UserEmail = d.User.Email })
             .ToListAsync(ct);
         var ids = devices.Select(d => d.Device.Id).ToList();
-        var counts = await db.BackupItems.Where(b => ids.Contains(b.DeviceId)).GroupBy(b => new { b.DeviceId, b.State })
-            .Select(g => new { g.Key.DeviceId, g.Key.State, Count = g.Count(), Bytes = g.Sum(b => b.Size) }).ToListAsync(ct);
+        var counts = await db.BackupItems.Where(b => ids.Contains(b.DeviceId)).GroupBy(b => new { b.DeviceId, b.State, b.StorageId })
+            .Select(g => new { g.Key.DeviceId, g.Key.State, g.Key.StorageId, Count = g.Count(), Bytes = g.Sum(b => b.Size) }).ToListAsync(ct);
+
+        // only what lies in a library the person may change is a backup of theirs (not one that was removed, nor one they may only see)
+        var writable = new Dictionary<long, long[]>();
+        foreach (var userId in devices.Select(d => d.Device.UserId).Distinct())
+        {
+            writable[userId] = await StorageAccess.WritableIdsAsync(db, userId, ct);
+        }
+
+        var owners = devices.ToDictionary(d => d.Device.Id, d => d.Device.UserId);
+        counts.RemoveAll(c => c.StorageId is not { } storageId || !writable[owners[c.DeviceId]].Contains(storageId));
         var folders = await db.ImportFolders.Where(f => f.DeviceId != null && ids.Contains(f.DeviceId.Value)).Select(f => new { f.DeviceId, f.StorageId, f.Path }).ToListAsync(ct);
         return devices.Select(x =>
         {
@@ -216,41 +222,68 @@ public static class BackupService
 
     /// <summary>
     /// What MatPhoto knows of files of a device, in the order asked: by the device's ids of them (this device first, then another device of the person – a
-    /// second app on the same phone), else by the content hash (and the size when it is given) among the photos the person sees and the waiting files of their
-    /// devices. A file discarded answers <see cref="BackupState.There"/>: the device never sends it again.
+    /// second app on the same phone), else by the content hash (and the size when it is given) among the photos of the libraries the person may change and the waiting
+    /// files of their devices – another device's only when it is there. What lies in a library they may not change (any more) is no backup of theirs. A file
+    /// discarded answers <see cref="BackupState.There"/>: the device never sends it again.
     /// </summary>
-    public static async Task<IReadOnlyList<KnownAnswer>> KnownAsync(AppDbContext db, long userId, Device device, IReadOnlyList<KnownQuestion> questions, CancellationToken ct = default)
+    public static async Task<IReadOnlyList<KnownAnswer>> KnownAsync(AppDbContext db, StorageConnections connections, long userId, Device device, IReadOnlyList<KnownQuestion> questions, CancellationToken ct = default)
     {
         var assets = questions.Select(q => q.Asset).Distinct().ToList();
-        var mine = await db.BackupItems.Where(b => b.Device!.UserId == userId && assets.Contains(b.Asset)).ToListAsync(ct);
+        var mine = await db.BackupItems.Where(b => b.Device!.UserId == userId && assets.Contains(b.Asset)).AsNoTracking().ToListAsync(ct);
         var hashes = questions.Where(q => q.Hash is not null).Select(q => q.Hash!).Distinct().ToList();
-        var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
-        var media = hashes.Count == 0 ? [] : await db.Media.Where(m => hashes.Contains(m.ContentHash) && visible.Contains(m.StorageId))
-            .Select(m => new { m.Id, m.StorageId, m.ContentHash, m.Size, m.Traits }).ToListAsync(ct);
-        var twins = hashes.Count == 0 ? [] : await db.BackupItems.Where(b => b.Device!.UserId == userId && hashes.Contains(b.ContentHash)).ToListAsync(ct);
-        await ResolveAsync(db, userId, mine.Concat(twins), ct);
+        var writable = await StorageAccess.WritableIdsAsync(db, userId, ct);
+        var media = hashes.Count == 0 ? [] : await db.Media.Where(m => hashes.Contains(m.ContentHash) && writable.Contains(m.StorageId))
+            .Select(m => new { m.Id, m.StorageId, m.ContentHash, m.Size, m.Traits, m.FileName }).ToListAsync(ct);
+        var twins = hashes.Count == 0 ? [] : await db.BackupItems.Where(b => b.Device!.UserId == userId && hashes.Contains(b.ContentHash)).AsNoTracking().ToListAsync(ct);
+        await ResolveAsync(db, writable, mine.Concat(twins), ct);
+        var files = new StoredFiles(db, connections);
+
+        // what the server relies on of another device is looked at: "there" must not rest on a file that is gone (the device's own ones the scan looks after)
+        var relied = new List<BackupItem>();
+        async Task<BackupItem?> FirstAsync(IEnumerable<BackupItem> items)
+        {
+            foreach (var item in items.Where(b => Counts(b, writable)))
+            {
+                if (item.DeviceId == device.Id || !RestsOnFile(item) || await files.HasAsync(item.StorageId!.Value, item.Path!, item.Size, ct) != false)
+                {
+                    return item;
+                }
+            }
+
+            return null;
+        }
 
         var answers = new List<KnownAnswer>();
         foreach (var q in questions)
         {
-            var own = mine.FirstOrDefault(b => b.DeviceId == device.Id && b.Asset == q.Asset && b.Resource == q.Resource)
-                ?? mine.Where(b => b.Asset == q.Asset && b.Resource == q.Resource).OrderBy(b => b.Id).FirstOrDefault();
+            var own = await FirstAsync(mine.Where(b => b.Asset == q.Asset && b.Resource == q.Resource).OrderBy(b => b.DeviceId != device.Id).ThenBy(b => b.Id));
             if (own is null && q.Hash is { } hash)
             {
                 if (media.Where(m => m.ContentHash == hash && (q.Size is null || m.Size == q.Size)).OrderBy(m => m.Id).FirstOrDefault() is { } found)
                 {
-                    answers.Add(new KnownAnswer(q.Asset, q.Resource, BackupState.There, await ShownIdAsync(db, found.Id, found.Traits, ct), found.StorageId));
+                    var shown = await ShownIdAsync(db, found.Id, found.Traits, ct);
+                    answers.Add(new KnownAnswer(q.Asset, q.Resource, BackupState.There, shown, found.StorageId));
+                    relied.Add(ReliesOn(device, q, found.ContentHash, found.Size, found.FileName, null, found.StorageId, null, shown));
                     continue;
                 }
 
-                own = twins.Where(b => b.ContentHash == hash && (q.Size is null || b.Size == q.Size)).OrderBy(b => b.State).ThenBy(b => b.Id).FirstOrDefault();
+                own = await FirstAsync(twins.Where(b => b.ContentHash == hash && (q.Size is null || b.Size == q.Size)).OrderBy(b => b.State).ThenBy(b => b.Id));
             }
 
             answers.Add(own is null ? new KnownAnswer(q.Asset, q.Resource, null, null, null) : AnswerOf(q, own));
+            if (own is not null && own.State != BackupState.Discarded && (own.DeviceId != device.Id || own.Asset != q.Asset || own.Resource != q.Resource))
+            {
+                relied.Add(ReliesOn(device, q, own.ContentHash, own.Size, own.FileName, own.TakenDate, own.StorageId, own.Path, own.MediaId));
+            }
         }
 
+        await RelyAsync(db, mine.Where(b => b.DeviceId == device.Id), relied, ct);
         return answers;
     }
+
+    /// <summary>Whether a record counts: a file discarded on purpose, or one in a library the person may change.</summary>
+    private static bool Counts(BackupItem item, long[] writable)
+        => item.State == BackupState.Discarded || (item.StorageId is { } storageId && writable.Contains(storageId));
 
     private static KnownAnswer AnswerOf(KnownQuestion q, BackupItem item) => item.State switch
     {
@@ -263,19 +296,22 @@ public static class BackupService
 
     /// <summary>
     /// Backs up one file of a device (<paramref name="localFile"/>: its bytes in the data volume). The same asset and resource sent again answers what became of it
-    /// (nothing is written twice: a retry of the background upload). The file is hashed with MatPhoto's rule; what the person's libraries have
-    /// (<see cref="BackupState.There"/> with the photo) or the waiting files of their devices have (<see cref="BackupState.There"/> with that file's path) is not
-    /// written. Else it goes into the folder of the device in its library, <c>&lt;YYYY&gt;/&lt;YYYY.MM&gt;</c> of when it was taken (else changed; in the time
-    /// zone of the person), under the name it came with (a name taken gets <c>(2)</c>), the photo and the video of a Live Photo under one base name, with the time
+    /// (nothing is written twice: a retry of the background upload) – while its file is still there (<see cref="StillThereAsync"/>), else it is stored anew. The
+    /// file is hashed with MatPhoto's rule; what the libraries the person may change have (<see cref="BackupState.There"/> with the photo) or the waiting files of
+    /// their devices have (<see cref="BackupState.There"/> with that file's path) is not written, when that file is there. Else it goes into the folder of the
+    /// device in its library, <c>&lt;YYYY&gt;/&lt;YYYY.MM&gt;</c> of when it was taken (else changed; in the time zone of the person), under the name it came with (a name taken gets <c>(2)</c>), the photo and the video of a Live Photo under one base name, with the time
     /// it was taken as the time of the file (where the storage lets MatPhoto set it). Conflict (field <c>library</c>) when the device has no library or that has
-    /// no import folder; forbidden without the role Editor there.
+    /// no import folder; forbidden without the role Editor there; <see cref="ChangeStatus.Full"/> when the storage has no room.
     /// </summary>
     public static async Task<LibraryChange<BackupItem>> StoreAsync(AppDbContext db, StorageConnections connections, long userId, Device device, BackupUpload upload, string localFile,
         CancellationToken ct = default)
     {
-        if (await db.BackupItems.AsNoTracking().FirstOrDefaultAsync(b => b.DeviceId == device.Id && b.Asset == upload.Asset && b.Resource == upload.Resource, ct) is { } sent)
+        var writable = await StorageAccess.WritableIdsAsync(db, userId, ct);
+        var files = new StoredFiles(db, connections);
+        var sent = await db.BackupItems.AsNoTracking().FirstOrDefaultAsync(b => b.DeviceId == device.Id && b.Asset == upload.Asset && b.Resource == upload.Resource, ct);
+        if (sent is not null && await StillThereAsync(db, files, writable, sent, ct))
         {
-            await ResolveAsync(db, userId, [sent], ct);
+            await ResolveAsync(db, writable, [sent], ct);
             return LibraryChange<BackupItem>.Success(sent);
         }
 
@@ -301,22 +337,21 @@ public static class BackupService
         var item = new BackupItem
         {
             DeviceId = device.Id, Asset = upload.Asset, Resource = upload.Resource, ContentHash = hash, Size = size, FileName = Cut(upload.FileName, 255)!,
-            TakenDate = upload.TakenDate?.UtcDateTime, CreateUserId = userId,
+            TakenDate = upload.TakenDate?.UtcDateTime, CreateUserId = userId, Favorite = upload.Favorite,
+            Albums = upload.Albums is { Count: > 0 } albums ? System.Text.Json.JsonSerializer.Serialize(albums) : null,
         };
         device.LastBackupDate = DateTime.UtcNow;
         IStorageProvider? provider = null;
         try
         {
-            var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
-            var there = await db.Media.Where(m => m.ContentHash == hash && m.Size == size && visible.Contains(m.StorageId)).OrderBy(m => m.Id)
-                .Select(m => new { m.Id, m.StorageId, m.Traits }).FirstOrDefaultAsync(ct);
-            var twin = there is not null ? null : await db.BackupItems.AsNoTracking()
-                .Where(b => b.Device!.UserId == userId && b.ContentHash == hash && b.Size == size && b.State == BackupState.Waiting).OrderBy(b => b.Id).FirstOrDefaultAsync(ct);
-            if (there is not null)
+            // the other half of a Live Photo waits: this one goes beside it, even when the library has its bytes – there it belongs to another photo, and the one that
+            // waits would lose its half
+            var partner = await PartnerAsync(db, device.Id, upload.Asset, upload.Resource, library.Id, ct);
+            if (partner is null && await LibraryCopyAsync(db, files, writable, hash, size, null, sure: true, ct) is { } there)
             {
                 (item.State, item.MediaId, item.StorageId) = (BackupState.There, await ShownIdAsync(db, there.Id, there.Traits, ct), there.StorageId);
             }
-            else if (twin is not null)
+            else if (partner is null && await TwinAsync(db, files, userId, writable, hash, size, sent?.Id ?? 0, leaving: 0, ct) is { } twin)
             {
                 (item.State, item.StorageId, item.Path) = (BackupState.There, twin.StorageId, twin.Path);
             }
@@ -331,39 +366,61 @@ public static class BackupService
                 var name = upload.FileName;
 
                 // a Live Photo: the photo and its video under one base name, in one folder (the one that came first names them)
-                if (upload.Resource is "photo" or "pairedVideo"
-                    && await db.BackupItems.AsNoTracking().Where(b => b.DeviceId == device.Id && b.Asset == upload.Asset && b.StorageId == library.Id && b.State == BackupState.Waiting
-                        && b.Path != null && (b.Resource == "photo" || b.Resource == "pairedVideo") && b.Resource != upload.Resource).Select(b => b.Path).FirstOrDefaultAsync(ct) is { } partner)
+                if (partner is not null)
                 {
                     target = AlbumNames.ParentOf(partner);
                     name = Path.GetFileNameWithoutExtension(AlbumNames.FolderName(partner)) + Path.GetExtension(upload.FileName);
                 }
 
                 await StorageFolders.EnsureAsync(provider, target, ct);
-                var path = await ImportFolders.WriteFreeAsync(provider, target, name, localFile, ct);
-                if (provider.LocalPathOf(path) is { } local)
-                {
-                    File.SetLastWriteTimeUtc(local, time.UtcDateTime);
-                }
-
+                var path = await ImportFolders.WriteFreeAsync(provider, target, name, localFile, time.UtcDateTime, ct,
+                    p => IsTakenAsync(db, library.Id, p, hash, sent?.Id ?? 0, ct));
                 (item.State, item.StorageId, item.Path) = (BackupState.Waiting, library.Id, path);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return LibraryChange<BackupItem>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex), "file");
+            return LibraryChange<BackupItem>.Failed(ex, "file");
         }
 
-        db.BackupItems.Add(item);
+        // the record of a file that was gone takes the new one (it is as new: the daily look goes by when a file came), else a new record
+        BackupItem? saved = null;
         try
         {
+            if (sent is null)
+            {
+                db.BackupItems.Add(item);
+            }
+
             await db.SaveChangesAsync(CancellationToken.None);
+            if (sent is null)
+            {
+                saved = item;
+            }
+            else if (await db.BackupItems.Where(b => b.Id == sent.Id && b.State == sent.State && b.Path == sent.Path && b.StorageId == sent.StorageId)
+                .ExecuteUpdateAsync(u => u.SetProperty(b => b.State, item.State).SetProperty(b => b.Path, item.Path).SetProperty(b => b.StorageId, item.StorageId)
+                    .SetProperty(b => b.MediaId, item.MediaId).SetProperty(b => b.ContentHash, hash).SetProperty(b => b.Size, size).SetProperty(b => b.FileName, item.FileName)
+                    .SetProperty(b => b.TakenDate, item.TakenDate).SetProperty(b => b.Favorite, item.Favorite).SetProperty(b => b.Albums, item.Albums)
+                    .SetProperty(b => b.SkippedDate, (DateTime?)null).SetProperty(b => b.CreateDate, DateTime.UtcNow)
+                    .SetProperty(b => b.UpdateDate, DateTime.UtcNow), CancellationToken.None) > 0)
+            {
+                item.Id = sent.Id;
+                saved = item;
+            }
         }
-        catch (DbUpdateException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // the same file sent twice at one moment: the one saved first; the copy this wrote goes into the trash
-            db.Entry(item).State = EntityState.Detached;
-            if (provider is not null && item.Path is { } written)
+            db.ChangeTracker.Clear();
+            StorageErrors.Write(log => log.LogInformation("A file of a backup could not be recorded: {Message}", ex.Message));
+        }
+
+        if (saved is null)
+        {
+            // the same file sent twice at one moment: the one saved first stands; the copy this wrote goes into the trash. No record at all (the database failed):
+            // the device hears that it is not stored and sends it again
+            saved = await db.BackupItems.AsNoTracking().FirstOrDefaultAsync(b => b.DeviceId == device.Id && b.Asset == upload.Asset && b.Resource == upload.Resource,
+                CancellationToken.None);
+            if (provider is not null && item.Path is { } written && !(saved?.Path == written && saved.StorageId == library.Id))
             {
                 try
                 {
@@ -371,15 +428,12 @@ public static class BackupService
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    StorageErrors.Log?.LogInformation("The second copy {Path} stays: {Message}", written, StorageErrors.Message(ex));
+                    StorageErrors.Write(log => log.LogInformation("The second copy {Path} stays: {Message}", written, StorageErrors.Message(ex)));
                 }
             }
-
-            return LibraryChange<BackupItem>.Success(await db.BackupItems.AsNoTracking().FirstAsync(b => b.DeviceId == device.Id && b.Asset == upload.Asset && b.Resource == upload.Resource,
-                CancellationToken.None));
         }
 
-        return LibraryChange<BackupItem>.Success(item);
+        return saved is null ? LibraryChange<BackupItem>.Fail(ChangeStatus.Failed, Text.T("Api.Error.Storage"), "file") : LibraryChange<BackupItem>.Success(saved);
     }
 
     // ---- the waiting files -------------------------------------------------------------------------------------------------------------------------
@@ -423,14 +477,15 @@ public static class BackupService
 
     /// <summary>
     /// Starts the import of waiting files of a device (the smart import: the analysis, then its review): the ones given (all of one library), else those in its
-    /// library (when none wait there, in the library where most wait) – never those an import that has not ended holds. A person who sorts while their review of
-    /// the device's files is open goes on there (<see cref="ImportStart.Reopened"/>: all files, or files given that it holds all). Needs the role Editor on the
+    /// library (when none wait there, in the library where most wait), of one <paramref name="year"/> alone when it is given – never those an import that has not
+    /// ended holds. A person who sorts while their review of the device's files is open goes on there (<see cref="ImportStart.Reopened"/>: all files, those of the
+    /// year, or files given that it holds all; the review of another year is in nobody's way). Needs the role Editor on the
     /// library; invalid (field <c>items</c>) for a file that is not a waiting one of the device or files of two libraries, a conflict (<c>items</c>) when nothing
     /// is left to sort. <paramref name="automatic"/>: the automatic sorting (its suggestions are imported unchanged; it never takes a file an import left waiting
     /// on purpose, <see cref="BackupItem.SkippedDate"/>).
     /// </summary>
     public static async Task<LibraryChange<ImportStart>> SortAsync(AppDbContext db, long userId, Device device, IReadOnlyCollection<long>? ids, bool automatic,
-        CancellationToken ct = default)
+        int? year = null, CancellationToken ct = default)
     {
         List<BackupItem> items;
         if (ids is not null)
@@ -451,7 +506,7 @@ public static class BackupService
             var all = await db.BackupItems.AsNoTracking().Where(b => b.DeviceId == device.Id && b.State == BackupState.Waiting && b.StorageId != null && b.Path != null
                 && (!automatic || b.SkippedDate == null)).ToListAsync(ct);
             var library = device.LibraryId is { } own && all.Any(b => b.StorageId == own) ? own : all.GroupBy(b => b.StorageId).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
-            items = all.Where(b => b.StorageId == library).ToList();
+            items = all.Where(b => b.StorageId == library && (year is null || BackupPeriods.YearOf(b) == year)).ToList();
         }
 
         if (items.Count == 0)
@@ -470,9 +525,11 @@ public static class BackupService
         var free = items.Where(b => !held.Contains(b.Path!)).ToList();
         var folder = await db.ImportFolders.Where(f => f.DeviceId == device.Id && f.StorageId == storageId).Select(f => f.Path).FirstOrDefaultAsync(ct)
             ?? ImportFolders.TopOf(found.Value.Storage, items[0].Path!) ?? AlbumNames.ParentOf(items[0].Path!);
+        folder = year is { } y ? string.Create(CultureInfo.InvariantCulture, $"{folder}/{y}") : folder;
 
         // the person's review of these files is open: they go on there (never a second import of one folder, never a dead end)
-        if (!automatic && (ids is null || free.Count == 0) && await ImportFolders.OpenReviewAsync(db, userId, storageId, folder, ct) is { } open)
+        if (!automatic && (ids is null || free.Count == 0)
+            && await ImportFolders.OpenReviewAsync(db, userId, storageId, folder, ct, year is null ? null : items.Select(b => b.Path!).ToList(), free.Count == 0) is { } open)
         {
             return LibraryChange<ImportStart>.Success(new ImportStart(open, Reopened: true));
         }
@@ -494,7 +551,8 @@ public static class BackupService
 
     /// <summary>
     /// Discards waiting files of a device: each goes into the trash of its storage (<c>.matphoto-trash/&lt;stamp&gt;/…</c>) and is marked, so the device never
-    /// sends it again (<see cref="KnownAsync"/> answers <c>there</c>). Invalid (<c>items</c>) for a file that is not a waiting one of the device; a conflict when
+    /// sends it again (<see cref="KnownAsync"/> answers <c>there</c>) – the only copy another device of the person relies on goes to that one instead
+    /// (<see cref="HandOverAsync"/>). Invalid (<c>items</c>) for a file that is not a waiting one of the device; a conflict when
     /// an import that has not ended holds one; forbidden without the role Editor. Answers how many were discarded.
     /// </summary>
     public static async Task<LibraryChange<int>> DiscardAsync(AppDbContext db, StorageConnections connections, long userId, Device device, IReadOnlyCollection<long> ids,
@@ -528,10 +586,16 @@ public static class BackupService
         var folders = new HashSet<(long, string)>();
         foreach (var item in items)
         {
-            var (provider, _) = providers[item.StorageId!.Value];
+            var (provider, storage) = providers[item.StorageId!.Value];
+
+            // the file and its record together: the daily look would let go of a file that is just on its way into the trash
+            using var change = await LibraryChanges.BeginAsync(db, storage.Id, CancellationToken.None);
             try
             {
-                await ImportFolders.TrashFileAsync(provider, item.Path!, stamp, CancellationToken.None);
+                if (await HandOverAsync(db, connections, storage, item, CancellationToken.None) is null)
+                {
+                    await ImportFolders.TrashFileAsync(provider, item.Path!, stamp, CancellationToken.None);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -570,38 +634,13 @@ public static class BackupService
     }
 
     /// <summary>
-    /// The devices whose files are sorted by themselves and are due – they uploaded nothing for <see cref="AutoSortQuiet"/>, their last automatic import is at
-    /// least <see cref="AutoSortEvery"/> ago, files wait that no import left waiting on purpose (<see cref="BackupItem.SkippedDate"/>) – each get an import of
-    /// those files, marked automatic (the worker takes the suggestions as they are). A device whose import cannot start now (its files held, no right) is tried
-    /// again an hour later. Answers the imports started.
-    /// </summary>
-    public static async Task<int> AutoSortAsync(AppDbContext db, DateTime now, CancellationToken ct = default)
-    {
-        var quiet = now - AutoSortQuiet;
-        var every = now - AutoSortEvery;
-        var due = await db.Devices.Where(d => d.AutoSort && d.LibraryId != null && d.LastBackupDate != null && d.LastBackupDate <= quiet
-            && (d.AutoSortDate == null || d.AutoSortDate <= every) && db.BackupItems.Any(b => b.DeviceId == d.Id && b.State == BackupState.Waiting && b.SkippedDate == null))
-            .ToListAsync(ct);
-        var started = 0;
-        foreach (var device in due)
-        {
-            var sorted = await SortAsync(db, device.UserId, device, null, automatic: true, ct);
-            device.AutoSortDate = now;
-            await db.SaveChangesAsync(ct);
-            started += sorted.Ok ? 1 : 0;
-        }
-
-        return started;
-    }
-
-    /// <summary>
     /// After the run of an import of an import folder (also one that failed halfway): the waiting files of devices it imported are
     /// <see cref="BackupState.Imported"/> where it put them, in the library it put them in (the photo is looked up once a scan recorded it), those it discarded
     /// <see cref="BackupState.Discarded"/>, those the library had already <see cref="BackupState.There"/> (their copy went into the trash). A file it left
     /// waiting on purpose gets <see cref="BackupItem.SkippedDate"/>, so the automatic sorting does not take it again: a file the review decided not to import
     /// (skipped, its album switched off, discarded – also when the trash refused it –, but not as a rule of the inbox discarded it: the automatic sorting does
     /// the same), a file nobody could read and a copy of a file left on purpose. A file the run did not reach (it failed halfway) or could not move waits without
-    /// it – an automatic run too: the automatic sorting tries it again an hour later.
+    /// it – an automatic run too: the automatic sorting tries it again later (<see cref="AutoSorting.Patience"/>).
     /// </summary>
     internal static async Task ImportedAsync(AppDbContext db, ImportSession session, IReadOnlyList<ImportItem> items, IReadOnlyDictionary<long, ImportGroup> groups,
         CancellationToken ct)
@@ -625,7 +664,12 @@ public static class BackupService
                 backup.SkippedDate = null;
                 if (item.State == ImportItemState.Imported && item.TargetPath is { } target)
                 {
+                    var old = backup.Path;
                     (backup.State, backup.Path, backup.StorageId, backup.MediaId) = (BackupState.Imported, target, item.TargetStorageId ?? session.TargetStorageId ?? storageId, null);
+
+                    // the other devices that rely on this file find it where it is now
+                    await db.BackupItems.Where(b => b.State == BackupState.There && b.StorageId == storageId && b.Path == old && b.ContentHash == backup.ContentHash)
+                        .ExecuteUpdateAsync(u => u.SetProperty(b => b.StorageId, backup.StorageId).SetProperty(b => b.Path, target), ct);
                 }
                 else if (item.State == ImportItemState.Discarded)
                 {
@@ -634,7 +678,11 @@ public static class BackupService
                 }
                 else if (item.State == ImportItemState.Skipped && (item.DuplicateOfMediaId is not null || item.DuplicateOfItemId is not null))
                 {
+                    // in the library that has it: the one of the photo, or the one its twin went to
                     (backup.State, backup.Path, backup.MediaId) = (BackupState.There, null, item.DuplicateOfMediaId);
+                    backup.StorageId = item.DuplicateOfMediaId is { } known
+                        ? await db.Media.IgnoreQueryFilters().Where(m => m.Id == known).Select(m => (long?)m.StorageId).FirstOrDefaultAsync(ct) ?? storageId
+                        : byId.GetValueOrDefault(item.DuplicateOfItemId!.Value)?.TargetStorageId ?? session.TargetStorageId ?? storageId;
                 }
                 else if (Left(item))
                 {
@@ -650,7 +698,8 @@ public static class BackupService
 
     /// <summary>
     /// Removes a device of a person: its connection is disconnected, its records go, and its folder is sorted first (the import starts; answered), kept (it stays
-    /// the person's, under Wartet auf dich) or put into the trash of the storage. Denied for a device that is not theirs; the trash needs the role Editor.
+    /// the person's, under Wartet auf dich) or put into the trash of the storage – but for the files another device of the person relies on: they go into the
+    /// folder of that one (<see cref="HandOverAsync"/>). Denied for a device that is not theirs; the trash needs the role Editor.
     /// </summary>
     public static async Task<Outcome<Guid?>> RemoveAsync(AppDbContext db, StorageConnections connections, long userId, long deviceId, DeviceFolderChoice choice, CancellationToken ct = default)
     {
@@ -664,7 +713,7 @@ public static class BackupService
         var folders = await db.ImportFolders.Where(f => f.DeviceId == device.Id).ToListAsync(ct);
         if (choice == DeviceFolderChoice.Sort)
         {
-            var sorted = await SortAsync(db, userId, device, null, automatic: false, ct);
+            var sorted = await SortAsync(db, userId, device, null, automatic: false, ct: ct);
             if (sorted.Ok)
             {
                 token = sorted.Value!.Token;
@@ -687,6 +736,19 @@ public static class BackupService
                 var provider = connections.Create(found.Storage);
                 try
                 {
+                    var below = folder.Path + "/";
+                    foreach (var item in await db.BackupItems.AsNoTracking().Where(b => b.DeviceId == device.Id && b.StorageId == folder.StorageId && b.State == BackupState.Waiting
+                        && b.Path!.StartsWith(below)).OrderBy(b => b.Id).ToListAsync(ct))
+                    {
+                        using var change = await LibraryChanges.BeginAsync(db, folder.StorageId, ct);
+                        if (await HandOverAsync(db, connections, found.Storage, item, CancellationToken.None) is { } moved)
+                        {
+                            // should the folder stay after all, this device has the photo there now
+                            await db.BackupItems.Where(b => b.Id == item.Id)
+                                .ExecuteUpdateAsync(u => u.SetProperty(b => b.State, BackupState.There).SetProperty(b => b.Path, moved), CancellationToken.None);
+                        }
+                    }
+
                     if (await provider.GetAsync(folder.Path, ct) is { IsFolder: true })
                     {
                         var target = await ImportFolders.TrashTargetAsync(provider, stamp, folder.Path, ct);
@@ -721,6 +783,13 @@ public static class BackupService
         return Outcome<Guid?>.Success(token);
     }
 
+    /// <summary>Switched on, the automatic sorting starts at once with what waits.</summary>
+    private static void Switch(Device device, bool on)
+    {
+        device.AutoSortDate = on && !device.AutoSort ? null : device.AutoSortDate;
+        device.AutoSort = on;
+    }
+
     /// <summary>Switches the automatic sorting of a device of the person on or off; false when it is not theirs.</summary>
     public static async Task<bool> SetAutoSortAsync(AppDbContext db, long userId, long deviceId, bool on, CancellationToken ct = default)
     {
@@ -730,48 +799,75 @@ public static class BackupService
             return false;
         }
 
-        device.AutoSort = on;
+        Switch(device, on);
         await db.SaveChangesAsync(ct);
         return true;
     }
 
     /// <summary>
-    /// Starts the import of the waiting files of a device of the person (the button Einsortieren), or answers their open review of them; not found when it is not
+    /// Starts the import of the waiting files of a device of the person, of one year or all (the button Einsortieren), or answers their open review of them; not found when it is not
     /// theirs.
     /// </summary>
-    public static async Task<LibraryChange<ImportStart>> SortAsync(AppDbContext db, long userId, long deviceId, CancellationToken ct = default)
+    public static async Task<LibraryChange<ImportStart>> SortAsync(AppDbContext db, long userId, long deviceId, int? year = null, CancellationToken ct = default)
         => await db.Devices.FirstOrDefaultAsync(d => d.Id == deviceId && d.UserId == userId, ct) is { } device
-            ? await SortAsync(db, userId, device, null, automatic: false, ct)
+            ? await SortAsync(db, userId, device, null, automatic: false, year, ct)
             : LibraryChange<ImportStart>.Fail(ChangeStatus.NotFound);
 
     // ---- the pieces ---------------------------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// The photos imported files became, once a scan recorded them: by where the import put them, else by their content among the photos the person sees (also of a
-    /// file that was there already as a waiting file of another device, once that one is in the library).
+    /// The photos imported files became, once a scan recorded them: by where the import put them, else by their content among the photos of the libraries the person
+    /// may change (<paramref name="writable"/>; also of a file that was there already as a waiting file of another device, once that one is in the library). A file
+    /// whose library counts no more (removed, or only seen now) becomes the photo of its content in one that does (the same NAS added again).
     /// </summary>
-    private static async Task ResolveAsync(AppDbContext db, long userId, IEnumerable<BackupItem> items, CancellationToken ct)
+    private static async Task ResolveAsync(AppDbContext db, long[] writable, IEnumerable<BackupItem> items, CancellationToken ct)
     {
-        var open = items.Where(b => b.State is BackupState.Imported or BackupState.There && b.MediaId is null && b.ContentHash.Length > 0).DistinctBy(b => b.Id).ToList();
+        var open = items.Where(b => b.ContentHash.Length > 0 && (!Counts(b, writable) || (b.State is BackupState.Imported or BackupState.There && b.MediaId is null)))
+            .DistinctBy(b => b.Id).ToList();
         if (open.Count == 0)
         {
             return;
         }
 
-        var visible = await StorageAccess.VisibleIdsAsync(db, userId, ct);
         foreach (var item in open)
         {
-            var found = item.State == BackupState.Imported && item.StorageId is { } storageId && item.Path is { } path
-                ? await db.Media.Where(m => m.StorageId == storageId && m.Path == path).Select(m => new { m.Id, m.Traits }).FirstOrDefaultAsync(ct)
+            var counts = Counts(item, writable);
+            var found = counts && item.State == BackupState.Imported && item.StorageId is { } storageId && item.Path is { } path
+                ? await db.Media.Where(m => m.StorageId == storageId && m.Path == path).Select(m => new { m.Id, m.StorageId, m.Traits }).FirstOrDefaultAsync(ct)
                 : null;
-            found ??= await db.Media.Where(m => m.ContentHash == item.ContentHash && m.Size == item.Size && visible.Contains(m.StorageId)).OrderBy(m => m.Id)
-                .Select(m => new { m.Id, m.Traits }).FirstOrDefaultAsync(ct);
-            if (found is not null)
+            found ??= await db.Media.Where(m => m.ContentHash == item.ContentHash && m.Size == item.Size && writable.Contains(m.StorageId)).OrderBy(m => m.Id)
+                .Select(m => new { m.Id, m.StorageId, m.Traits }).FirstOrDefaultAsync(ct);
+            if (found is null)
             {
-                var id = await ShownIdAsync(db, found.Id, found.Traits, ct);
-                item.MediaId = id;
-                await db.BackupItems.Where(b => b.Id == item.Id).ExecuteUpdateAsync(u => u.SetProperty(b => b.MediaId, id), ct);
+                continue;
             }
+
+            item.MediaId = await ShownIdAsync(db, found.Id, found.Traits, ct);
+            if (!counts)
+            {
+                (item.State, item.StorageId, item.Path) = (BackupState.There, found.StorageId, null);
+            }
+
+            await db.BackupItems.Where(b => b.Id == item.Id).ExecuteUpdateAsync(u => u.SetProperty(b => b.MediaId, item.MediaId).SetProperty(b => b.State, item.State)
+                .SetProperty(b => b.StorageId, item.StorageId).SetProperty(b => b.Path, item.Path), ct);
+        }
+    }
+
+    /// <summary>
+    /// The heart of a phone's favourites, at the end of a scan of the library they were imported into: once per file, so a heart the person takes away stays
+    /// away. A photo that was there already keeps what it has.
+    /// </summary>
+    public static async Task FavoritesAsync(AppDbContext db, long storageId, CancellationToken ct = default)
+    {
+        var found = await (from b in db.BackupItems
+                           where b.Favorite && b.State == BackupState.Imported && b.StorageId == storageId && b.Resource != "pairedVideo"
+                           join m in db.Media on new { StorageId = storageId, Path = b.Path! } equals new { m.StorageId, m.Path }
+                           select new { b.Id, b.Device!.UserId, MediaId = m.Id }).ToListAsync(ct);
+        foreach (var person in found.GroupBy(f => f.UserId))
+        {
+            await LibraryService.SetFavoriteAsync(db, person.Key, person.Select(f => f.MediaId).Distinct().ToList(), true, ct);
+            var done = person.Select(f => f.Id).ToList();
+            await db.BackupItems.Where(b => done.Contains(b.Id)).ExecuteUpdateAsync(u => u.SetProperty(b => b.Favorite, false), ct);
         }
     }
 

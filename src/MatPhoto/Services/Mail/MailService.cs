@@ -42,7 +42,7 @@ public sealed class MailService(IConfiguration configuration, ILogger<MailServic
             {
                 await SendAsync(mail, stoppingToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
             {
                 logger.LogWarning(ex, "A mail to {To} could not be sent.", Redact(mail.To));
             }

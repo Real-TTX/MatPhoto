@@ -290,6 +290,9 @@ public static class StorageAdmin
         db.StorageAccess.RemoveRange(db.StorageAccess.Where(a => a.StorageId == id));
         await db.Media.Where(m => m.StorageId == id).ExecuteUpdateAsync(u => u.SetProperty(m => m.UpdateState, SoftEntity.Deleted), ct);
         await db.Albums.Where(a => a.StorageId == id).ExecuteUpdateAsync(u => u.SetProperty(a => a.UpdateState, SoftEntity.Deleted), ct);
+
+        // MatPhoto has no backup there any more: the devices send their files again, into the library they have then (what was discarded stays discarded)
+        await db.BackupItems.Where(b => b.StorageId == id && b.State != BackupState.Discarded).ExecuteDeleteAsync(ct);
         ActivityLog.Add(db, adminId, "storage", detail: "delete", target: storage.Name);
         await db.SaveChangesAsync(ct);
         connections.Forget(id);

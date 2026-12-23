@@ -145,7 +145,8 @@ developed pictures (`DevelopHash`: the engine draws a tool otherwise, migration 
 changed – takes the next number of the PostgreSQL sequence `LibraryRevision` (triggers on `Media`, `Album`, `Collection`, so the scan, imports and the web
 count as well as the API; faces and thumbnails do not). A heart set or taken away (a row of `MediaFavorite` coming or going: the web, the API) gives its photo
 the next number too (migration `FavoriteRevision`). The revision of a library is the largest of its rows. `changes?since=` answers the photos changed
-since (with their album, so a move is a change), the ids gone, the albums new or renamed and whether a collection changed. The `version` of a photo is a
+since (with their album, so a move is a change), the ids gone, the albums new or renamed and whether a collection changed; `albumsChanged` says whether any album did,
+also one that is gone, which no name tells: the app reads its albums again (an older MatPhoto sends none). The `version` of a photo is a
 fingerprint of the file, the marks, the development and the key of its developed pictures (a photo without a development keeps the version it had before the
 key was part of it). `pictureVersion` is a fingerprint of its pictures only (16 hex digits of the key of its developed pictures, or of the content of a photo
 without a development – the key `thumb` and `preview` are made by): it changes when the server draws the photo otherwise – a new file, another development,
@@ -184,6 +185,16 @@ anything is ever touched, nor the folder where another storage begins (a source 
 or address, or a local folder linked into the library, or one that may begin in the home of an SFTP/FTP account); the folders made for a move the storage refused go again. `albums` (create) answers 409 also when a
 rename or a scan put an album at that path while it waited for the library (the album there is another one).
 
+**`POST libraries/{lib}/albums/merge`** `{ "from": "2025/Oma", "into": "2025/2025.05.03 Oma 80" }` (since 23.12.2026; an older MatPhoto: 404) →
+`{ "path": "2025/2025.05.03 Oma 80", "photoCount": 214, "moved": 12, "removed": true }`: every photo of `from` – the rejected ones too, a Live Photo with its
+video – goes into `into` as `media/move` moves it (a name taken gets ` (2)`), the albums inside it go along (one of a name that is there already is merged with
+that one), then the empty album goes; `removed` false: something MatPhoto does not know lies in its folder, the album stays. Both are albums of one library.
+**404**: one of them is not there; **403**: a Viewer; **400** `from`: the top; **400** `into`: the same album, one inside it, or the top; **500**: photos that could
+not move stay in `from`, the message names them, a second call goes on. It is finished once it began, also when the app stops waiting: with many photos, look at the albums again instead of trusting a timeout.
+
+**`media/move`** answers every photo with **`from`** (since 23.12.2026): the path of the album it came from, `""` for the top of the library. The undo of a move is
+a move of the photos of one `from` back into it (`albumPath` = `from`, also `""`); a name that got ` (2)` keeps it.
+
 ## Trash and collections
 
 What MatPhoto moves into `.matphoto-trash/` (the web, the API, a trashed album) is recorded, so `trash` lists it and `trash/restore` puts it back with its id,
@@ -197,7 +208,8 @@ renames it where it is now, a move into an album that moved meanwhile follows th
 in when that album moved while the request looked: `Urlaube/Tag 3` renamed to `Urlaube/Tag 4/Tag 3` goes into `Reisen/Urlaube/Tag 4` when Urlaube went
 into Reisen, also while the request looks the folder up one level after the other (no 500; a folder gone meanwhile that no album took along answers 409) and
 with a folder named in another case than the storage spells it, `urlaube/Tag 4/Tag 3` –, and one into an album trashed meanwhile answers 409 (`newPath`); a folder a move or a trash took away is never made again at its old place). **`trash/empty` deletes the files for good** – the one place MatPhoto deletes, only what it moved there itself and only when an Editor
-asks for it (files trashed before this version are not recorded and stay).
+asks for it (files trashed before this version are not recorded and stay). Once begun it goes on to its end, also when the app leaves; what the devices had
+backed up of these photos is gone on purpose and never asked for again (`backup/known`: `there`).
 
 ## Uploads: duplicates and sidecars
 
@@ -218,7 +230,8 @@ Every Media carries **`contentHash`**: the SHA-256 of the file as MatPhoto's ind
   duplicate without `keep` ignores it. An older MatPhoto skips a second file part, so a client may always send it.
 
 A collection of ThixPhoto is a MatPhoto list that belongs to the library (`Collection.StorageId`, its id is the GUID of the device, `Collection.Uid`): it shows
-under Lists in the web too; a smart one (`smartFilter`) shows every photo of its library that matches.
+under Lists in the web too; a smart one (`smartFilter`) shows every photo of its library that matches. A list made in the web belongs to no library: the apps
+get it with its photos of the library asked (and an empty one in every library), and change it like their own.
 
 ## Videos (decided 2026-12-05)
 
@@ -242,7 +255,8 @@ The contract is ThixPhoto's `docs/MATPHOTO-API.md` ("Videos"); MatPhoto implemen
   0.1 s after the start (checked on the merged edit), a turn outside 0–3, a wrong type, a name twice, and a photo (`field: "video"`); a Viewer 403, a video of a
   Live Photo or of somebody else 404. Answers the media. **`PUT …/develop`** of a video: 400 `{ message: "Videos werden über …/video bearbeitet.", field: "develop" }`.
 - **`GET|HEAD …/media/{id}/play`**: the original (`X-MatPhoto-Play: original`) or its rendition (`rendition`) with ranges; 202 `{ state: "pending", phase,
-  progress, queue }` with `Retry-After` while it is made (a GET asks for it, a HEAD does not); 503 while it waits after a failure of its storage; 422
+  progress, queue }` with `Retry-After` while it is made (a GET asks for it, a HEAD does not); `?r=1` asks for the rendition of a video whose `play` is
+  `browser` (HEVC …) and that the device could not play – any other video answers as without it; 503 while it waits after a failure of its storage; 422
   `{ message, field: "play" }`; 404 for a photo.
 - **`GET|HEAD …/media/{id}/render`**: the frame-exact MP4 of the edit as it is now (`… (bearbeitet).mp4`, attachment; without an edit the whole video as an MP4),
   202 while it is made (`Retry-After`), 503 while it waits after a timeout or a storage failure, 422 `{ message, field: "render" }` when ffmpeg failed (tried
@@ -327,8 +341,8 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   (`{ "storage": 3 }`: `storage`).
 - **`GET import/{token}`** → the import as the review page shows it:
   `{ "token", "state": "collecting|analyzing|review|importing|done|failed|cancelled", "source": { "kind": "storage|upload", "storage": "3" | null, "name",
-  "path" | null, "move" }, "total", "done", "imported", "skipped", "failed", "message" | null, "target": { "library": "1" | null, "folder" }, "groups": [{ "id",
-  "position", "name", "startDate", "endDate", "place", "reason": "time|place|folder|screenshots|nodate", "reasonText" (the German words of the page),
+  "path" | null, "move" }, "total", "done", "imported", "skipped", "failed", "message" | null, "target": { "library": "1" | null, "folder", "yearFolders" }, "groups": [{ "id",
+  "position", "name", "startDate", "endDate", "place", "reason": "time|place|folder|screenshots|nodate|trip|day|month", "reasonText" (the German words of the page),
   "include", "existingAlbum": { "id", "library", "path" } | null, "itemCount", "items": [{ "id", "fileName", "kind": "photo|video", "takenDate", "city",
   "duplicate", "state": "pending|ready|imported|skipped|failed", "error" }] }], "albumChoices": [{ "id", "library", "path", "name", "startDate" }],
   "duplicates": [Item], "unreadable": [Item], "inPlace" }`. `place` (the town most files of the album were taken in, else the country) and `city` are words
@@ -341,13 +355,33 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   it is; false only for an upload into the data volume – there a file not imported is gone: offer no per-file skip and call the group action "Nicht
   importieren"), **`waiting`** (the files of a done import that still wait in the import folder: skipped, switched off, not readable) and per Item
   **`hasThumb`**; an Item's `fate` may be **`skip`**.
+  Since 23.12.2026 (docs/DEVICE-BACKUP.md, "Which albums"): the reasons **`trip`**, **`day`** and **`month`** (the backup of a device and imports over more than
+  60 days) – an app shows `reasonText` and treats a `reason` it does not know as `time`; **`target.yearFolders`** (new albums go into
+  `<folder>/<year>/<name>`; suggested when the library has them there already or more than 12 albums are new; false from an older MatPhoto); an
+  `existingAlbum` is suggested in every import, not only in place;
+  `done`/`total` while `analyzing` count files, for "3.200 von 7.900 · noch 12 Minuten" (the app measures the time itself).
+  **A Live Photo is one Item** with **`live`** true: its photo. The video is in no list (`items`, `duplicates`, `unreadable`, `cleanup`, `failures`) and not
+  in `itemCount`; every fate, move and merge takes both. The id of the video, which an app may still have, is accepted: `move` moves both, `decide` lets the
+  photo decide (a fate sent for the video alone changes nothing). While it works (`analyzing`,
+  `importing`) `total` and `done` count files; the numbers of a result – `total`, `imported`, `skipped`, `failed`, `rejected`, `discarded`, `waiting`, here and in
+  `import/history` – count photos like the review: a Live Photo is one (imports done before 23.12.2026 keep their number of files).
+  **`version`** (a text to compare, nothing more): another one after every change of the review. Sent back with `decide`, `move` or `merge` (`"version": "…"`),
+  a review somebody changed meanwhile – the other phone, the browser – is refused with **409** `{ "message": "Der Import wurde inzwischen geändert.", "field":
+  "version" }`, nothing saved: `GET` it again and show it. Left out (or null) nothing is checked, as before. `field` null of a 409 stays "it is not in review".
+  **`albumChoices`** also has the ten albums the account used last (moved into, imported into) whatever their dates, each with **`recent`** true/false.
+  A done import has **`albums`** `[{ "library", "path", "name", "count", "cover" }]` – each album made or filled, `count` its photos and videos of this import (a
+  Live Photo once), `cover` the id of an Item to show (`import/{token}/items/{cover}/thumb`) – and **`failures`**, the Items it could not import with their
+  `error` (they stay where they are; in an import folder they wait again). The album itself is there after the scan that follows the import (it reads the new files first, then lists the library): listen to
+  `changes`. An album folder that cannot be made fails the files of that album only. All these are empty lists, not null, before.
 - **`GET import/{token}/items/{id}/thumb`** → the JPEG thumbnail the review page shows (`Cache-Control: private, max-age=3600`); 404 when there is none (yet).
 - **`GET import/{token}/items/{id}/preview`** → the JPEG preview (the viewer of the review shows it large; as the web's `/import/{token}/preview/{item}`);
   404 when there is none (a file not readable) or for another account's import.
 - **`POST import/{token}/decide`** `{ "target": { "library": "1", "folder": "" }, "groups": [{ "id": "5", "name": "2026.12.24 Weihnachten", "include": true,
   "existingAlbum": null | "77" }], "start": true }` → the import (as `GET`). What is left out stays as it is: `target` or one of its parts, a group (it is
-  decided as it is), a group's `name` or `include`; `existingAlbum` null or left out is a new folder. Without `start` (or `false`) the decisions are saved
-  ("Für später speichern"), with `start: true` the import runs. **404** for an import of another account; **409** when it waits for no decision (it is not in
+  decided as it is), a group's `name` or `include`; `existingAlbum` null or left out is a new folder. Since 23.12.2026 an `existingAlbum` may also be
+  `{ "library": "1", "path": "2024/2024.07.14 Gardasee" }` or the object of the answer (`{ "id", … }`): any album of a library the account may change, not
+  only the `albumChoices`. Without `start` (or `false`) the decisions are saved
+  ("Für später speichern"; `target.yearFolders` true/false since 23.12.2026, left out it stays as it is), with `start: true` the import runs. **404** for an import of another account; **409** when it waits for no decision (it is not in
   `review`: analysed, importing, done, cancelled). **400** with the first refusal of the review page and its `field`:
   - `target.library` – no library the account may change while a group needs one (`Bitte einen Speicher wählen, den du ändern darfst.`), or no id;
   - `target.folder` – a folder outside the storage;
@@ -357,7 +391,7 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
     a duplicate or unreadable – starts and cleans up, and so does an import of an import folder, `inbox` true: what it does not import waits there, left to
     the person), or a group without a valid id.
   **A refused request saves nothing** (since 15.12.2026; before, the names, include and the target were saved). Every decision keeps the review alive (the
-  housekeeping cancels a review a week after its last change). To move files or merge albums after unsaved edits, send them first (`start: false`). A
+  housekeeping cancels a review a week after its last change, never one of an import folder). To move files or merge albums after unsaved edits, send them first (`start: false`). A
   decision holds the import while it saves (as `move` and `merge` do): a `cancel`, `move` or `merge` meanwhile waits for it, and whichever came first wins –
   a decision after a cancel is 409, a cancel after a start 409, a decision after a merge is saved on the groups the merge left.
 - **`POST import/{token}/move`** `{ "items": ["12", "13"], "group": "5" }` → the import (as `GET`): the files go into group 5. With **`"group": null`** (or
@@ -385,7 +419,10 @@ The import of a folder of a storage (the inbox a phone syncs to, a card), as the
   **`review`** (the token of the account's import that is not done with the folder – collecting, analysing, in review –, else null: the apps offer "Weiter
   prüfen") and **`held`** (the files an import holds); a folder whose files are all held by such a review is listed too, with `count` 0 (an older app that
   filters `count > 0` leaves it out). A web upload left unfinished (its page closed while it sent: `collecting`) is analysed by MatPhoto itself 30 minutes
-  after its last file, so its review never waits on an upload that never ends. A device's folder is
+  after its last file, so its review never waits on an upload that never ends. Since 23.12.2026 a device's row also has **`periods`**
+  `[{ "year": 2026, "count": 4200, "review": "<token>" | null, "held": 0 }]` – the years of what waits, the newest first, each sorted for itself with
+  `backup/sort { "year" }` (`review`: the open import of that year alone) – and **`autoSort`** true/false; both null for the other folders, and an older
+  MatPhoto sends neither. `count` and `held` of a device's row, too, count a Live Photo once (`counts.waiting` of the Device counts files). A device's folder is
   counted from its records, the others by a look at the storage (a storage known to be unreachable is left out). **Starting one** is `POST import`
   `{ "storage": "<library>", "path": "<path>" }` (always moved, whatever `move` says; a device may use `backup/sort`): a path in the import folder of a library
   is refused on `path` when it is the import folder itself (`Der Importordner selbst ist keine Quelle …`) or a folder of somebody else (`… gehört jemand
@@ -415,7 +452,7 @@ The concept is `docs/DEVICE-BACKUP.md`. Every library that is not read-only has 
 import target may lie in it: 400 on the field, as for a folder a scan skips). Below it MatPhoto makes one folder per source and keeps whose it is
 (`ImportFolder`): `Imports/2026.12.07 Anna Web` (the web uploads of a person on a day) and `Imports/Backup Anna iPhone` (a device). A phone backs up into its
 folder; sorting it is the smart import above (`import/{token}`), moving the files within the storage. Code: `AppLibrary.Backup.cs`, `BackupService.cs`,
-`ImportFolders.cs`; tests: `AppApiTests` (the last three), `LibraryDbTests` (the import folder).
+`ImportFolders.cs`; tests: `AppApiTests` (the last three, and `AppApiTests.Backup.cs`: no photo lost), `LibraryDbTests` (the import folder).
 
 **Every `backup/*` call names the device by the header `X-Mat-Device: <deviceId>`** (the id the app made once and keeps in its keychain: 1 to 100 visible
 ASCII characters, no spaces). Without it, or with another text: **400** `{ message, field: "device" }`. The device is made at its first call of any
@@ -425,9 +462,10 @@ person's device or files (404 / 400 `items`). Ids are strings (an id of a reques
 `{ message, field }` in German.
 
 - **Device** = `{ "id": "7", "name": "iPhone", "app": "matmobile", "library": "1" | null, "folder": "Imports/Backup Anna iPhone" | null, "counts": {
-  "backedUp": 130, "waiting": 8, "imported": 100 }, "lastBackup": "2026-12-07T10:15:00+00:00" | null, "autoSort": false, "selection": { … } | null,
+  "backedUp": 130, "waiting": 8, "imported": 100 }, "lastBackup": "2026-12-07T10:15:00+00:00" | null, "autoSort": true, "selection": { … } | null,
   "current": true }` – `folder` is its folder in its library (made when the library is set; renaming the device keeps it), `counts.backedUp` = the files the
-  server has of it (waiting + imported + there already), `lastBackup` its last `files`; besides the concept `app`, `selection` (as the device sent it) and
+  server has of it (waiting + imported + there already) in the libraries the person may change – it goes down when files are gone or a library was removed:
+  the app then asks `known` again –, `lastBackup` its last `files`; besides the concept `app`, `selection` (as the device sent it) and
   `current` (the device of the header).
 - **`GET backup/device`** → the Device (made at the first call).
 - **`PUT backup/device`** and **`PATCH backup/device`** `{ "name"?, "app"?, "library"?, "selection"?, "autoSort"? }` → the Device. Both alike: a part left out
@@ -436,7 +474,9 @@ person's device or files (404 / 400 `items`). Ids are strings (an id of a reques
   objects, at most 1000), `videos`, `screenshots`, `wifiOnly` true/false, `since` null or a date (`2024-01-01` or a moment), `notBackedUp` null or what the device never backs up
   (docs/INBOX-RULES.md, step 2: `albums` – names of albums of Photos, at most 1000 –, `photos` – ids of single photos of Photos, at most 5000, each up
   to 200 characters –, `photoCount`, `hidden` true/false; a field of the wrong kind: 400 `selection.notBackedUp`), other names kept as sent, at most
-  400,000 characters (16,000 before 10.12.2026: an older MatPhoto answers 400 `selection` to a long list) –, `autoSort` true/false. **400** with the field for a value of the wrong kind (`name`, `app`, `library`, `autoSort`,
+  400,000 characters (16,000 before 10.12.2026: an older MatPhoto answers 400 `selection` to a long list) –, `autoSort` true/false (a new device
+  has it **on** since 23.12.2026, one there before keeps what it had: an app that asks its person sends their choice; switched on, MatPhoto starts with what
+  waits already within a minute). **400** with the field for a value of the wrong kind (`name`, `app`, `library`, `autoSort`,
   `selection`, `selection.videos`, `selection.since` …) or a name sent twice in any case; **404** `{ field: "library" }` for a library the account may not
   see, **403** `{ field: "library" }` without the role Editor on it (or a read-only one), **409** `{ field: "library" }` when it has no import folder –
   nothing is changed then. Another library makes the device's folder there; the files waiting in the one before stay there (Import → Wartet auf dich).
@@ -444,47 +484,59 @@ person's device or files (404 / 400 `items`). Ids are strings (an id of a reques
 - **`POST backup/known`** `{ "items": [{ "asset": "…", "resource": "photo|video|pairedVideo", "hash": "<64 hex>"?, "size": 123? }] }` (at most 1000; `[]`
   answers `[]`) → `[{ "asset", "resource", "state": "unknown|waiting|imported|there", "mediaId": "47" | null, "library": "1" | null }]` in the order asked.
   Looked up by the device's ids first (this device, then another device of the person: a second app on the same phone), else by the content hash (any case)
-  and the size when sent: a photo of the libraries the person sees (`there` with its photo – the photo of a Live Photo for its video – and its library), a
-  file of their devices (its state). A discarded file answers `there` (never asked for again); `imported` has its `mediaId` once a scan recorded the photo
+  and the size when sent: a photo of the libraries the person may change (`there` with its photo – the photo of a Live Photo for its video – and its library), a
+  file of their devices (its state; one of another device only while it is there). Told so of a file it never sent, the device relies on it as if it had
+  sent it: it counts in `counts`, and the file stays when the other device is removed. `unknown` also for a file the server lost: the app sends it again. A
+  discarded file answers `there` (never asked for again); `imported` has its `mediaId` once a scan recorded the photo
   (by where the import put it, else by its content), and so has a file that was `there` as the twin of a waiting file once that one is in the library. **400** `{ field: "items" }` for more than 1000, an item without asset (1–200 characters) or with
   another resource, a hash that is not 64 hex digits, a size below 0; a body of the wrong kind names its field too.
 - **`POST backup/files`** multipart, the text fields **`asset`**, **`resource`** (`photo`, `video`, `pairedVideo`), **`takenDate`**, **`modified`** (ISO 8601,
-  both optional; without a zone they count as UTC) and the file part **`file`** (its file name is the name it keeps; one file per request, the parts in any
+  both optional; without a zone they count as UTC), since 23.12.2026 **`favorite`** (`true`|`false`, optional: once an import made a photo of the library of
+  it, the photo gets the heart of the account – once; a photo that was there already keeps what it has) and **`albums`** (optional: a JSON list of the names
+  of the person's own albums of the phone it is in, `["Ostsee"]`; an album suggested for a trip, a day or a place whose photos are mostly in one of them is
+  named after it with its date, "2025.08.12 Ostsee"; an older MatPhoto ignores both) and the file part **`file`** (its file name is the name it keeps; one file per request, the parts in any
   order) → the backup item **`{ "id", "asset", "resource", "fileName", "state": "waiting|there", "path": "Imports/Backup Anna iPhone/2026/2026.12/IMG_1234.HEIC"
   | null, "library": "1" | null, "mediaId": "47" | null, "size", "hash", "takenDate" | null }`** (200). The file is hashed with MatPhoto's rule
-  (`contentHash` of a Media): a photo of the person's libraries with that hash and size is **not written** (`there`, `mediaId`, `path` null), nor a file
-  waiting at one of their devices (`there`, the `path` of that file); else it goes into the device's folder, `<YYYY>/<YYYY.MM>/` of `takenDate` (else
+  (`contentHash` of a Media): a photo of the libraries the person may change with that hash and size is **not written** (`there`, `mediaId`, `path` null), nor a file
+  waiting at one of their devices (`there`, the `path` of that file), each only when that file is really there; else it goes into the device's folder, `<YYYY>/<YYYY.MM>/` of `takenDate` (else
   `modified`, else now) in the time zone of the person, under its name (a name taken: `IMG_1234 (2).HEIC`), the photo and the `pairedVideo` of one asset under
   one base name in one folder (the one that came first names both: `IMG_1234 (2).HEIC` + `IMG_1234 (2).MOV`), with `takenDate` (else `modified`) as the time
   of the file where the storage lets MatPhoto set it (a local folder). **The same asset and resource sent again** (a retry of the background upload) answers
-  its item as it is now – also `imported` or `discarded` – and writes nothing. **400**: `asset` (none, more than 200 characters), `resource`, `file` (no
-  file part, a name MatPhoto takes no photo or video of, not multipart), `takenDate`/`modified` (not a moment); **409** `{ field: "library" }`: the device has
+  its item as it is now – also `imported` or `discarded` – and writes nothing, unless its file is gone: then it is stored anew under the same id. A file is
+  written under a hidden name and gets its own when it is whole; once its body has arrived it is stored, also when the app is gone. **400**: `asset` (none, more than 200 characters), `resource`, `file` (no
+  file part, a name MatPhoto takes no photo or video of, not multipart), `takenDate`/`modified` (not a moment), `favorite`, `albums` (no list of texts); **409** `{ field: "library" }`: the device has
   no library, or it has no import folder; **403** without the role Editor on it; **413** `{ field: "file" }` above the largest upload of the installation;
-  **500** `{ field: "file" }` with the words of the storage.
+  **507** `{ message: "Auf dem Server ist kein Platz mehr.", field: "space" }`: the data volume or the library is full, said before the body is read where the
+  server knows it (nothing is wrong with the file: send it later; `POST …/media` answers the same); **500** `{ field: "file" }` with the words of the storage.
 - **`GET backup/waiting?cursor=&limit=`** → `{ "items": [BackupItem], "next": "<cursor>" | null, "total": 128 }` – the waiting files of the device, newest first
   (by `takenDate`, else when they came; then by id), `limit` 1–1000 (200), `next` the cursor of the next page, `total` all waiting.
 - **`GET backup/waiting/{id}/thumb`** → the JPEG thumbnail (`Cache-Control: private, max-age=3600`; from the cache by the hash, else made once from the file
   as the analysis makes it); **404** for a file that is not waiting at this device or has no picture (a video without ffmpeg).
-- **`POST backup/sort`** `{ "items"?: ["12", 13] }` (an empty body: all) → **`{ "token": "<32 hex>", "reopened": false }`** of an import of exactly those
+- **`POST backup/sort`** `{ "items"?: ["12", 13] }` or, since 23.12.2026, `{ "year": 2026 }` (an empty body: all) → **`{ "token": "<32 hex>", "reopened": false }`** of an import of exactly those
   waiting files (all: those of the device's library, else of the library where most wait) that no import that has not ended holds – files skipped before
   too; then `import/{token}` as every import (`source.kind` `storage`, `source.path` the device's folder, `move` true; the target the library, its top – or
   the default folder of the imports when it is the default library of the installation). **When an import of the account is not done with the device's
   folder** (collecting, analysing, in review) – all files asked, or files given that it holds all – it answers that one with **`reopened: true`** (200;
   before 15.12.2026: 409). **400** `{ field: "items" }`: an id that is no waiting file of the device, files of two libraries, an empty list; **409**
-  `{ field: "items" }`: nothing waits, or a running import holds all of them; **403** without the role Editor on the library.
+  `{ field: "items" }`: nothing waits (in that year), or a running import holds all of them; **400** `{ field: "year" }`: no year, or a year together with
+  `items`. A year is that of the folders of the backup (`2026/2026.12`: when the photos were taken); its open review is answered again (`reopened`) and
+  keeps no other year from being sorted (an older MatPhoto ignores `year` and sorts all: ask `import/waiting` for `periods` first); **403** without the role Editor on the library.
 - **`POST backup/discard`** `{ "items": ["12"] }` → `{ "ok": true, "discarded": 2 }` – each file (and a sidecar beside it) goes into `.matphoto-trash/<stamp>/…`
-  of its storage and is marked: `known` answers `there`, `files` writes it never again. **400** `{ field: "items" }` for no list or an id that is no waiting
+  of its storage – the only copy another device of the person relies on goes into the folder of that one and waits there – and is marked: `known` answers `there`, `files` writes it never again. **400** `{ field: "items" }` for no list or an id that is no waiting
   file of the device, **409** `{ field: "items" }` when an import holds one, **403** without the role Editor; the month and year folders left empty go.
 
 **After an import of an import folder** the device's files it imported are `imported` in the library they went to (an album of another library too; their
 `mediaId` once a scan recorded them), the files the library had already (a duplicate of the library, or twice in the import and the other imported) go into
 the trash of the storage and are `there`, the files skipped, switched off or not readable stay `waiting` in the device's folder; the month and year folders
 left empty go into the trash, the folder of a device stays (a web upload's folder goes once empty). A run that fails halfway settles the files it moved or
-discarded before it failed (`imported`, `discarded`); the others wait – those it did not reach for the next automatic sorting too.
+discarded before it failed (`imported`, `discarded`), and a run the server was stopped in goes on where it was; the others wait – those it did not reach for the next automatic sorting too.
 
-**Automatic sorting** (`autoSort`, off by default): the background worker looks every minute and starts an import of each device whose last `files` is 30
-minutes ago and whose last automatic import is an hour ago or more (one that could not start – its files held – waits for the next hour too); its
-suggestions are imported as they are (`ImportService.DecideAsync`; refused, it waits for the person in its review). The history marks it (`automatic`). It
+**Automatic sorting** (`autoSort`, on for a new device since 23.12.2026; `Services/Library/AutoSorting.cs`): the background worker looks every minute and starts
+the next portion of each device, one after the other – whole months, the newest first, up to about 1,500 files –, also while the phone still uploads other
+months: a month is taken once nothing came for it for 30 minutes, a day once it is over (at 4 in the morning, time zone of the installation). The next portion
+waits for the scan that shows the albums of the last one (30 minutes at most). Files whose import failed rest 1, 2, 4 … 24 hours, those of the other months go
+on; a device whose import cannot start at all (no Editor any more, a read-only library) is tried hourly. The suggestions are imported as they are
+(`ImportService.DecideAsync`; refused, it waits for the person in its review, with the reason in `message`). The history marks it (`automatic`). It
 never takes a file an import left waiting on purpose (`BackupItem.SkippedDate`: a review skipped it, switched its album off or discarded it – also when the
 trash refused it, but not as a rule discarded it: the automatic sorting does the same –, or nobody could read it); a sort the person starts takes those too.
 A file a run did not reach (it failed halfway) or could not move waits without it, an automatic run's too: the next automatic sorting tries it again.

@@ -54,7 +54,13 @@
     }
     @if (a.CanEdit && a.Path.Length > 0)
     {
-        <a class="mat-btn mat-btn--ghost mat-btn--icon" href="/Albums/Edit?id=@a.Id" aria-label="@L["Albums.Edit"]" data-tip="@L["Albums.Edit"]">@Ui.Icon("edit")</a>
+        <a class="mat-btn mat-btn--ghost mat-btn--icon md-album-edit" href="/Albums/Edit?id=@a.Id" aria-label="@L["Albums.Edit"]" data-tip="@L["Albums.Edit"]">@Ui.Icon("edit")</a>
+        <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon" data-menu-toggle="album-menu" aria-haspopup="menu" aria-expanded="false" aria-label="@L["Albums.More"]" data-tip="@L["Albums.More"]">@Ui.Icon("more-vertical")</button>
+        <div class="mat-menu" id="album-menu" role="menu" aria-label="@L["Albums.More"]" hidden>
+            <a class="mat-menu__item md-album-menu__edit" role="menuitem" href="/Albums/Edit?id=@a.Id">@Ui.Icon("edit")<span>@L["Albums.Edit"]</span></a>
+            <a class="mat-menu__item" role="menuitem" href="/Albums/Edit?in=@a.Id">@Ui.Icon("album-plus")<span>@L["Albums.NewHere"]</span></a>
+            <button type="button" class="mat-menu__item" role="menuitem" data-album-merge="@a.Id" data-name="@title" data-count="@a.MediaCount" data-shared="@(Model.IsShared ? "1" : null)">@Ui.Icon("album")<span>@L["Albums.MergeWith"]</span></button>
+        </div>
     }
 }
 
@@ -89,7 +95,7 @@
 
 @if (grid)
 {
-    var photos = new GridModel("album:" + a.Id, title, "album", L["Albums.EmptyAlbum"].Value, L["Albums.EmptyAlbumText"].Value) { AlbumId = a.Id };
+    var photos = new GridModel("album:" + a.Id, title, "album", L["Albums.EmptyAlbum"].Value, L["Albums.EmptyAlbumText"].Value, a.CanEdit ? "/Photos" : null, L["Albums.ChoosePhotos"].Value) { AlbumId = a.Id };
     if (children.Count > 0)
     {
         @* one part of the page: when its last photo goes into the trash, the part goes (data-grid-part) – the album is not empty, the albums inside stay *@
@@ -115,4 +121,5 @@
     {
         <script type="module" src="~/js/photos.js" asp-append-version="true"></script>
     }
+    <script type="module" src="~/js/album-page.js" asp-append-version="true"></script>
 }

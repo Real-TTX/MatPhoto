@@ -2,65 +2,17 @@
 @model MatPhoto.Pages.Import.ReviewModel
 @{
     var v = Model.Import;
-    var files = v.Groups.Sum(g => g.Items.Count);
+    var files = v.Groups.Sum(g => ImportService.PhotosOf(g.Items));
     ViewData["Title"] = L["Import.Review"].Value;
     ViewData["PageSub"] = v.State == ImportState.Review ? $"{L.N("Import.Files", files)} · {L.N("Albums.Count", v.Groups.Count)}" : L["Import.State." + v.State].Value;
     ViewData["NavKey"] = "imports";
     ViewData["Crumbs"] = new List<(string, string?)> { (L["Import.History"].Value, "/Import/History"), (L["Import.Review"].Value, null) };
+    var sections = Model.Sections();
     var running = v.State is ImportState.Analyzing or ImportState.Importing;
     var percent = v.TotalCount == 0 ? 0 : (int)Math.Round(100.0 * v.DoneCount / v.TotalCount);
     var token = v.Token.ToString("n");
-    var culture = System.Globalization.CultureInfo.CurrentUICulture;
     // what becomes of the files when the import is cancelled: they wait again, uploads are deleted, a folder of a storage stays as it is
     var cancelText = v.Inbox ? "Import.CancelConfirmInbox" : v.Source == ImportSource.Upload ? "Import.CancelConfirm" : "Import.CancelConfirmStorage";
-    const int StripShown = 14;
-
-    // a file of the import in a strip: a click shows it large (import.js). "group": a file of an album, with the action it shows (data-fate: what the run does –
-    // its own, or empty as its album) and a box to select it;
-    // "copy": the same file again under Aussortieren (the viewer shows it among the files of the albums); "duplicate": a file already in the library.
-    void Tile(ImportItemView i, string kind, bool later)
-    {
-        var (city, country) = GeoPlaces.Shown(i.City, i.Country); // the place in the UI language ("München")
-        var sub = string.Join(" · ", new[] { i.TakenDate?.ToString("g", culture), i.CameraModel, city ?? country }.Where(s => !string.IsNullOrEmpty(s)));
-        var fate = kind == "duplicate" ? null : Model.ShownFate(i);
-        var ruled = kind != "duplicate" && i.Rule is not null && !i.RuleDismissed;
-        // the name says the file's own action too (the marks of the tile are only seen)
-        var label = fate is "reject" or "discard" or "skip" ? $"{i.FileName} · {L["Import.Marked." + fate]}" : i.FileName;
-        <div class="md-strip__item" id="@(kind == "group" ? "Item" + i.Id : null)" data-import-item="@i.Id" data-kind="@kind" data-name="@i.FileName" data-sub="@sub"
-             data-video="@(i.Type == MediaType.Video ? "1" : "0")" data-thumb="@(i.HasThumb ? "1" : "0")" data-fate="@fate"
-             data-rule="@(ruled ? i.Rule : null)" data-rule-action="@(ruled && i.RuleAction is { } action ? InboxRules.ActionName(action) : null)" hidden="@later">
-            <button type="button" class="md-strip__open" title="@i.FileName" aria-label="@label">
-                @if (i.HasThumb)
-                {
-                    <img src="/import/@token/thumb/@i.Id" alt="" loading="lazy" decoding="async" draggable="false" />
-                }
-                else
-                {
-                    @Ui.Icon(i.Type == MediaType.Video ? "video" : "image")
-                }
-                @if (i.Type == MediaType.Video) { <span class="md-strip__badge">@Ui.Icon("play")</span> }
-                @if (kind != "duplicate") { <span class="md-strip__fate" aria-hidden="true">@Ui.Icon("x-circle")@Ui.Icon("trash")@Ui.Icon("clock")</span> }
-            </button>
-            @if (kind == "group")
-            {
-                <input type="checkbox" class="md-strip__check" data-select aria-label="@L["Import.Select", i.FileName]" />
-            }
-        </div>
-    }
-
-    void Strip(IReadOnlyList<ImportItemView> items, string kind, int shown)
-    {
-        <div class="md-strip" data-import-strip>
-            @for (var k = 0; k < items.Count; k++)
-            {
-                Tile(items[k], kind, k >= shown);
-            }
-            @if (items.Count > shown)
-            {
-                <button type="button" class="md-strip__more" data-strip-more aria-label="@L["Import.ShowAll", items.Count]" title="@L["Import.ShowAll", items.Count]">+@(items.Count - shown)</button>
-            }
-        </div>
-    }
 }
 
 @if (v.State == ImportState.Collecting)
@@ -87,6 +39,7 @@ else if (running)
         <div class="mat-card__body md-progress">
             <p class="md-progress__text"><span class="mat-spinner mat-spinner--sm" aria-hidden="true"></span> <span data-progress-text>@L[v.State == ImportState.Importing ? "Import.Importing" : "Import.Analyzing", v.DoneCount, v.TotalCount]</span></p>
             <div class="mat-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@percent"><span class="mat-meter__fill" data-progress-bar data-value="@percent"></span></div>
+            <p class="mat-hint" data-progress-left hidden></p>
             <p class="mat-hint">@L["Import.Background"]</p>
         </div>
         @if (v.State != ImportState.Importing)
@@ -101,22 +54,27 @@ else if (v.State == ImportState.Done)
 {
     var facts = new List<string>();
     if (v.SkippedCount > 0) { facts.Add(L.N("Import.DoneDuplicates", v.SkippedCount)); }
-    if (v.FailedCount > 0) { facts.Add(L["Import.DoneFailed", v.FailedCount].Value); }
     if (v.RejectedCount > 0) { facts.Add(L["Import.DoneRejected", v.RejectedCount].Value); }
-    if (v.DiscardedCount > 0) { facts.Add(L["Import.DoneDiscarded", v.DiscardedCount].Value); }
+    if (Model.Count(ImportItemState.Discarded) is > 0 and var discarded) { facts.Add(L["Import.DoneDiscarded", discarded].Value); }
     if (v.Stayed > 0) { facts.Add(L.N("Import.Stayed", v.Stayed)); }
+    var albums = v.Albums ?? [];
+    var pending = albums.Any(a => a.AlbumId is null); // the scan that follows the import has not read them yet: they become links once it has (import.js)
     <div class="mat-alert mat-alert--success" role="status">@Ui.Icon("check-circle")<div class="mat-alert__body">
-        <p class="md-done"><strong>@L["Import.Done", v.ImportedCount]</strong>@if (v.Waiting > 0) { <span class="md-done__sep" aria-hidden="true">·</span><a href="/Import">@L.N("Import.StillWaiting", v.Waiting)</a> }@foreach (var fact in facts) { <span class="md-done__sep" aria-hidden="true">·</span><span>@fact</span> }</p>
-        @if (v.ImportedCount > 0) { <p class="md-muted">@L["Import.DoneScan"]</p> }
+        <p class="md-done"><strong>@L["Import.Done", Model.Count(ImportItemState.Imported)]</strong>@if (v.Waiting > 0) { <span class="md-done__sep" aria-hidden="true">·</span><a href="/Import">@L.N("Import.StillWaiting", v.Waiting)</a> }@foreach (var fact in facts) { <span class="md-done__sep" aria-hidden="true">·</span><span>@fact</span> }</p>
+        @if (pending) { <p class="md-muted">@L["Import.DoneScan"]</p> }
     </div></div>
-    <div class="md-cards">
-        @foreach (var g in v.Groups.Where(g => g.Items.Any(i => i.State == ImportItemState.Imported)))
+    @if (Model.Failures() is { Count: > 0 } failures)
+    {
+        <div class="mat-alert mat-alert--warning" role="note">@Ui.Icon("alert")<div class="mat-alert__body"><strong>@L.N("Import.FailedFiles", failures.Sum(f => f.Names.Count))</strong>
+            <ul class="mat-alert__list">@foreach (var (reason, names) in failures) { <li>@reason <span class="md-muted">@string.Join(", ", names.Take(10))@(names.Count > 10 ? " …" : "")</span></li> }</ul></div></div>
+    }
+    <div class="md-cards" data-import-albums="@(pending ? token : null)" data-count="@albums.Count">
+        @foreach (var a in albums)
         {
-            var first = g.Items.FirstOrDefault(i => i.HasThumb && i.State == ImportItemState.Imported);
-            <div class="md-card">
-                <span class="md-card__media">@if (first is not null) { <img src="/import/@token/thumb/@first.Id" alt="" loading="lazy" /> } else { @Ui.Icon("album", "md-card__placeholder") }</span>
-                <span class="md-card__body"><span class="md-card__title">@ReviewModel.DoneTitle(g)</span><span class="md-card__meta">@L.N("Import.Files", g.Items.Count(i => i.State == ImportItemState.Imported))@(AlbumText.Places(g.Items.Select(i => (i.City, i.Country))) is { } where ? " · " + where : "")</span></span>
-            </div>
+            <a class="md-card" href="@(a.AlbumId is { } album ? "/Albums/View/" + album : null)">
+                <span class="md-card__media"><img src="/import/@token/thumb/@a.CoverItemId" alt="" loading="lazy" /></span>
+                <span class="md-card__body"><span class="md-card__title">@a.Name</span><span class="md-card__meta">@L.N("Import.Files", a.Count)@(Model.PlacesOf(a) is { } where ? " · " + where : "")</span></span>
+            </a>
         }
     </div>
     <div class="mat-actions">
@@ -136,8 +94,20 @@ else
     <form class="mat-form md-review" method="post" asp-page="/Import/Review" asp-route-token="@token" novalidate data-import-review data-can-skip="@(v.CanSkip ? "1" : "0")">
         <button type="submit" class="md-review__default" disabled hidden aria-hidden="true" tabindex="-1"></button>
         <partial name="_FormSummary" model="ViewData.ModelState" />
+        @if (v.Automatic && v.Message is { Length: > 0 } why && ViewData.ModelState.IsValid)
+        {
+            // the automatic sorting stopped here: why it needs the person
+            <div class="mat-alert mat-alert--warning" role="status">@Ui.Icon("alert")<div class="mat-alert__body">@why</div></div>
+        }
         <input type="hidden" name="ItemFates" value="@Model.ItemFatesJson()" data-item-fates />
-        <input type="hidden" name="MoveItems" value="" data-move-items />
+        <input type="hidden" name="Version" value="@v.Version" />
+        <input type="hidden" name="MoveItems" value="" />
+        <input type="hidden" name="MoveTo" value="" />
+        <input type="hidden" name="Merge" value="" />
+        <button type="submit" asp-page-handler="Move" data-do="move" hidden tabindex="-1"></button>
+        <button type="submit" asp-page-handler="Merge" data-do="merge" hidden tabindex="-1"></button>
+        <div class="mat-alert mat-alert--warning" role="alert" data-review-changed hidden>@Ui.Icon("alert")<div class="mat-alert__body"><p>@L["Import.Error.Changed"]</p>
+            <button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-review-reload>@Ui.Icon("refresh")<span>@L["Import.Reload"]</span></button></div></div>
 
         <section class="mat-card" aria-labelledby="review-target">
             <div class="mat-card__head"><h2 class="mat-card__title" id="review-target">@Ui.Icon("folder")@L["Import.Target"]</h2></div>
@@ -159,6 +129,7 @@ else
                     <md-field name="TargetStorageId" kind="radios" label="@L["Import.TargetStorage"]" value="@Model.TargetStorageId" options="Model.Targets" />
                     <md-field name="TargetFolder" label="@L["Import.TargetFolder"]" value="@Model.TargetFolder" maxlength="2000" optional mono hint="@L["Import.TargetFolder.Hint"]" autocomplete="off" />
                 }
+                <md-field name="YearFolders" kind="switch" label="@L["Import.YearFolders"]" value="@Model.YearFolders.ToString()" hint="@L["Import.YearFolders.Hint"]" />
                 @if (v.InPlace)
                 {
                     <p class="mat-hint md-review__source">@Ui.Icon("info") <span><strong>@L["Import.InPlace", v.SourceName ?? ""]</strong> @L["Import.InPlaceText"]</span></p>
@@ -171,38 +142,37 @@ else
         </section>
 
         <div class="md-review__groups" data-review-groups>
-            @for (var n = 0; n < v.Groups.Count; n++)
+            @{ var n = 0; }
+            @foreach (var (kind, groups) in sections)
             {
-                var g = v.Groups[n];
-                var idName = $"Groups[{n}]";
+                if (sections.Count > 1)
+                {
+                    <h2 class="md-review__kind">@L["Import.Kind." + kind] <small>@groups.Count</small></h2>
+                }
+                foreach (var g in groups)
+                {
+                var idName = $"Groups[{n++}]";
                 var shown = Model.Shown(g);
                 var title = shown.Title;
                 var meta = new[] { (Text: AlbumText.Dates(null, g.StartDate, g.EndDate), Place: false), (Text: AlbumText.Places(g.Items.Select(i => (i.City, i.Country))), Place: true),
-                    (Text: L.N("Import.Files", g.Items.Count), Place: false) }.Where(p => !string.IsNullOrEmpty(p.Text)).ToList();
+                    (Text: L.N("Import.Files", ImportService.PhotosOf(g.Items)), Place: false) }.Where(p => !string.IsNullOrEmpty(p.Text)).ToList();
                 ViewData.ModelState.TryGetValue($"Group{g.Id}", out var entry);
                 var error = entry is { Errors.Count: > 0 } ? entry.Errors[0].ErrorMessage : null;
-                <section class="mat-card md-group@(error is null ? "" : " is-invalid")" id="group-@g.Id" data-group="@g.Id" data-action="@shown.Action" aria-labelledby="group-title-@g.Id">
+                <section class="mat-card md-group@(error is null ? "" : " is-invalid")" id="group-@g.Id" data-group="@g.Id" data-action="@shown.Action" data-into="@shown.Album" data-from="@(g.StartDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))" data-to="@((g.EndDate ?? g.StartDate)?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))" aria-labelledby="group-title-@g.Id">
                     <input type="hidden" name="@($"{idName}.Id")" value="@g.Id" />
                     <div class="mat-card__head md-group__head">
                         <div class="md-group__heading">
-                            <h2 class="mat-card__title md-group__title" id="group-title-@g.Id" data-group-title>@title</h2>
+                            <h3 class="mat-card__title md-group__title" id="group-title-@g.Id" data-group-title>@title</h3>
                             @* the dates and the count each kept on a line (a phone breaks between the parts, never between a number and its noun); a long place may break *@
                             <p class="md-group__meta">@for (var m = 0; m < meta.Count; m++) { @(m > 0 ? " · " : "")<span class="@(meta[m].Place ? "md-group__place" : null)">@meta[m].Text</span> }</p>
                         </div>
                         @if (v.Groups.Count > 1)
                         {
-                            <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" data-menu-toggle="group-menu-@g.Id" aria-haspopup="menu" aria-expanded="false" aria-label="@L["Import.GroupMenu", title]" data-tip="@L["Import.MergeInto"]">@Ui.Icon("more-vertical")</button>
-                            <div class="mat-menu md-review__menu" id="group-menu-@g.Id" role="menu" aria-label="@L["Import.MergeInto"]" hidden>
-                                <p class="md-review__menu-title">@L["Import.MergeInto"]</p>
-                                @foreach (var other in v.Groups.Where(o => o.Id != g.Id))
-                                {
-                                    <button type="submit" class="mat-menu__item" role="menuitem" asp-page-handler="Merge" name="Merge" value="@($"{g.Id}:{other.Id}")">@Ui.Icon("album")<span data-group-label="@other.Id">@Model.Shown(other).Title</span></button>
-                                }
-                            </div>
+                            <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon mat-btn--sm" data-menu-toggle="review-merge-menu" aria-haspopup="menu" aria-expanded="false" aria-label="@L["Import.GroupMenu", title]" data-tip="@L["Import.MergeInto"]">@Ui.Icon("more-vertical")</button>
                         }
                     </div>
                     <div class="mat-card__body md-group__body">
-                        @{ Strip(g.Items, "group", StripShown); }
+                        <div class="md-strip" data-import-strip="group:@g.Id"></div>
                         <div class="md-group__fields">
                             <div class="mat-field" data-group-name-field hidden="@(shown.Album != ReviewModel.NewAlbum)">
                                 <label class="mat-label" for="group-name-@g.Id">@L["Import.AlbumName"]</label>
@@ -218,22 +188,23 @@ else
                         }
                     </div>
                 </section>
+                }
             }
 
+            @if (v.Groups.Count > 1)
+            {
+                <div class="mat-menu md-review__menu" id="review-merge-menu" role="menu" aria-label="@L["Import.MergeInto"]" hidden>
+                    <p class="md-review__menu-title">@L["Import.MergeInto"]</p>
+                    <div data-items></div>
+                </div>
+            }
             @if (v.Groups.Count > 0)
             {
                 <div class="md-selbar mat-bulk md-review__selbar" data-review-selbar role="toolbar" aria-label="@L["Import.Selection"]" hidden>
                     <button type="button" class="mat-btn mat-btn--ghost mat-btn--icon" data-sel-clear aria-label="@L["Import.ClearSelection"]" data-tip="@L["Import.ClearSelection"]">@Ui.Icon("x")</button>
                     <span class="mat-bulk__count" data-sel-count aria-live="polite"></span>
                     <button type="button" class="mat-btn mat-btn--secondary mat-btn--sm" data-menu-toggle="review-move-menu" aria-haspopup="menu" aria-expanded="false" aria-label="@L["Import.MoveTo"]" data-tip="@L["Import.MoveTo"]">@Ui.Icon("arrow-right")<span>@L["Import.MoveTo"]</span></button>
-                    <div class="mat-menu md-review__menu" id="review-move-menu" role="menu" aria-label="@L["Import.MoveTo"]" hidden>
-                        @foreach (var g in v.Groups)
-                        {
-                            <button type="submit" class="mat-menu__item" role="menuitem" asp-page-handler="Move" name="MoveTo" value="@g.Id" data-move-to="@g.Id">@Ui.Icon("album")<span data-group-label="@g.Id">@Model.Shown(g).Title</span></button>
-                        }
-                        <div class="mat-menu__sep" role="separator"></div>
-                        <button type="submit" class="mat-menu__item" role="menuitem" asp-page-handler="Move" name="MoveTo" value="new" data-move-to="new">@Ui.Icon("album-plus")<span>@L["Import.NewFromSelection"]</span></button>
-                    </div>
+                    <div class="mat-menu md-review__menu" id="review-move-menu" role="menu" aria-label="@L["Import.MoveTo"]" hidden></div>
                     <span class="md-review__fates">
                         @if (v.CanSkip)
                         {
@@ -248,16 +219,16 @@ else
             }
         </div>
 
-        @if (v.Cleanup is { Count: > 0 } cleanup)
+        @if (Model.Cleanup() is { Count: > 0 } cleanup)
         {
             <details class="mat-card md-cleanup" data-cleanup>
-                <summary class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("filter")@L["Import.Cleanup", cleanup.Count]</h2></summary>
+                <summary class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("filter")@L["Import.Cleanup", cleanup.Sum(r => r.Files.Count)]</h2></summary>
                 <div class="mat-card__body">
                     <p class="mat-hint">@L["Import.Cleanup.Hint"]</p>
-                    @foreach (var reason in cleanup.GroupBy(i => (i.Rule, i.RuleAction)))
+                    @for (var r = 0; r < cleanup.Count; r++)
                     {
-                        <h3 class="md-cleanup__reason">@reason.Key.Rule <span class="mat-pill mat-pill--plain">@L["Import.RuleAction." + InboxRules.ActionName(reason.Key.RuleAction ?? InboxRuleAction.Suggest)]</span> <small>@L.N("Import.Files", reason.Count())</small></h3>
-                        Strip(reason.ToList(), "copy", 40);
+                        <h3 class="md-cleanup__reason">@cleanup[r].Reason <span class="mat-pill mat-pill--plain">@L["Import.RuleAction." + InboxRules.ActionName(cleanup[r].Action)]</span> <small>@L.N("Import.Files", cleanup[r].Files.Count)</small></h3>
+                        <div class="md-strip" data-import-strip="copy:@r"></div>
                     }
                     <div class="mat-actions md-cleanup__actions">
                         <button type="submit" class="mat-btn mat-btn--danger" asp-page-handler="Save" name="CleanupAll" value="discard">@Ui.Icon("trash")<span>@L["Import.Cleanup.DiscardAll"]</span></button>
@@ -275,13 +246,13 @@ else
         @if (v.Duplicates.Count > 0)
         {
             <details class="mat-card md-dupes-import">
-                <summary class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("duplicate")@L["Import.Duplicates", v.Duplicates.Count]</h2></summary>
+                <summary class="mat-card__head"><h2 class="mat-card__title">@Ui.Icon("duplicate")@L["Import.Duplicates", ReviewModel.Listed(v.Duplicates).Count()]</h2></summary>
                 <div class="mat-card__body">
                     @if (v.Inbox)
                     {
                         <p class="mat-hint">@L["Import.Duplicates.Inbox"]</p>
                     }
-                    @{ Strip(v.Duplicates, "duplicate", 40); }
+                    <div class="md-strip" data-import-strip="duplicate"></div>
                 </div>
             </details>
         }
@@ -296,8 +267,9 @@ else
             <button type="submit" class="mat-btn mat-btn--secondary md-btn-collapse" asp-page-handler="Save" aria-label="@L["Import.SaveForLater"]" data-tip="@L["Import.SaveForLater"]">@Ui.Icon("save")<span>@L["Import.SaveForLater"]</span></button>
         </md-buttons>
     </form>
+    <script type="application/json" data-review-files>@Html.Raw(Model.FilesJson())</script>
 }
 
 @section Scripts {
-    <script type="module" src="~/js/import.js" asp-append-version="true"></script>
+    <script type="module" src="~/js/@(v.State == ImportState.Review ? "import-review.js" : "import.js")" asp-append-version="true"></script>
 }

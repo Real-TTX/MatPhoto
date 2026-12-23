@@ -15,6 +15,22 @@ public sealed record IdsRequest(long[]? Ids, bool On = true);
 
 public sealed record NameRequest(string? Name);
 
+/// <summary>
+/// What the picker of the albums is for: photos to move (<see cref="Ids"/>), an album to merge (<see cref="Album"/>), the place of one in a library, or the photos of
+/// an import, taken from one day to another.
+/// </summary>
+public sealed record ChoicesRequest(string? For, long[]? Ids, long? Album, long? Storage, string? From = null, string? To = null);
+
+/// <summary>Photos into an album that is there, or into a new one.</summary>
+public sealed record MoveRequest(long[]? Ids, long? Album, NewAlbumRequest? New);
+
+public sealed record NewAlbumRequest(long Storage, string? Parent, string? Date, string? Title);
+
+/// <summary>"Rückgängig" of a move: the album the photos went into (made for them or not), and where each came from.</summary>
+public sealed record UndoMoveRequest(long Album, bool Made, MovedPhoto[]? Photos);
+
+public sealed record MergeRequest(long Into, long After);
+
 /// <summary>The start of an upload of the web: the library chosen (its id; none: the default one).</summary>
 public sealed record UploadRequest(string? Library);
 
@@ -115,6 +131,10 @@ public static class LibraryEndpoints
             http.Response.Headers.CacheControl = "private, max-age=31536000, immutable";
             return Results.Bytes(data, "image/jpeg");
         });
+
+        // a photo in the trash (its page): the small picture alone, as the photo was
+        app.MapGet("/trash/{id:long}/thumb", async (long id, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache)
+            => await TrashService.HashAsync(db, me.RequiredId, id, http.RequestAborted) is { } hash ? await PictureAsync(hash, ThumbKind.Thumb, http, cache) : Results.NotFound());
 
         // the files of an import (the review page shows them before they are in the library)
         app.MapGet("/import/{token:guid}/thumb/{itemId:long}", (Guid token, long itemId, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache)
@@ -318,6 +338,43 @@ public static class LibraryEndpoints
             }, Json);
         });
 
+        // ---- photos into albums, and back ------------------------------------------------------------------------------------
+        live.MapPost("/albums/choices", async (ChoicesRequest body, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+        {
+            var choices = body.For switch
+            {
+                "photos" => await AlbumService.ForPhotosAsync(db, me.RequiredId, Ids(body.Ids), ct),
+                "merge" => await AlbumService.ForMergeAsync(db, me.RequiredId, body.Album ?? 0, ct),
+                "place" => await AlbumService.ForPlaceAsync(db, me.RequiredId, body.Storage ?? 0, body.Album, ct),
+                "import" => await AlbumService.ForImportAsync(db, me.RequiredId, Dates.ParseIso(body.From), Dates.ParseIso(body.To), ct),
+                _ => null,
+            };
+            return choices is null ? Problem(Text.T("Marks.Error.ReadOnly")) : Results.Json(choices, Json);
+        });
+        live.MapPost("/media/move", async (MoveRequest body, AppDbContext db, CurrentUser me, LibrarySettings settings, StorageConnections connections, CancellationToken ct) =>
+        {
+            var step = body.New is { } album
+                ? await AlbumService.MoveToNewAsync(db, connections, settings.Current, me.RequiredId, Ids(body.Ids),
+                    new AlbumInput(album.Storage, album.Parent, Dates.ParseIso(album.Date), album.Title, null, null), ct)
+                : await AlbumService.MoveToAsync(db, connections, me.RequiredId, Ids(body.Ids), body.Album ?? 0, ct);
+            return step.Ok ? Results.Json(step.Value, Json) : Refused(step);
+        });
+        live.MapPost("/media/move/undo", async (UndoMoveRequest body, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+        {
+            var back = await AlbumService.UndoMoveAsync(db, connections, me.RequiredId, body.Album, (body.Photos ?? []).Where(p => p.Name is not null).Take(5000).ToList(), body.Made, ct);
+            return back.Ok ? Results.Json(new { moved = back.Value.Moved, errors = back.Value.Errors }, Json) : Refused(back);
+        });
+        live.MapPost("/albums/{id:long}/merge", async (long id, MergeRequest body, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+        {
+            var step = await AlbumService.MergeAsync(db, connections, me.RequiredId, id, body.Into, body.After, ct);
+            return step.Ok ? Results.Json(step.Value, Json) : Refused(step);
+        });
+        live.MapPost("/media/restore", async (IdsRequest body, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+        {
+            var (restored, errors) = await TrashService.RestorePhotosAsync(db, connections, me.RequiredId, Ids(body.Ids), ct);
+            return Results.Json(new { moved = restored, errors }, Json);
+        });
+
         // ---- the faces of a photo (the viewer: "who is this?") -----------------------------------------------------------------
         live.MapGet("/people/names", async (AppDbContext db, CurrentUser me, CancellationToken ct) =>
         {
@@ -475,10 +532,10 @@ public static class LibraryEndpoints
             return started ? Results.Json(new { ok = true }, Json) : Results.NotFound();
         });
 
+        // version: the review as it is now (a page left open asks when somebody comes back to it); albums: how many of a done import the scan has read
         live.MapGet("/import/{token:guid}/status", async (Guid token, AppDbContext db, CurrentUser me, CancellationToken ct) =>
         {
-            var s = await db.ImportSessions.AsNoTracking().Where(x => x.Token == token && x.UserId == me.RequiredId)
-                .Select(x => new { x.State, x.TotalCount, x.DoneCount, x.ImportedCount, x.FailedCount, x.Message }).FirstOrDefaultAsync(ct);
+            var s = await db.ImportSessions.AsNoTracking().FirstOrDefaultAsync(x => x.Token == token && x.UserId == me.RequiredId, ct);
             return s is null ? Results.NotFound() : Results.Json(new
             {
                 state = s.State.ToString().ToLowerInvariant(),
@@ -487,6 +544,8 @@ public static class LibraryEndpoints
                 imported = s.ImportedCount,
                 failed = s.FailedCount,
                 message = s.Message,
+                version = ImportService.VersionOf(s),
+                albums = s.State == ImportState.Done ? await ImportService.AlbumsShownAsync(db, s, ct) : 0,
             }, Json);
         });
 
@@ -1093,6 +1152,10 @@ public static class LibraryEndpoints
     private static long[] Ids(long[]? ids) => (ids ?? []).Where(id => id > 0).Distinct().Take(5000).ToArray();
 
     private static IResult Problem(string? error) => Results.Json(new { error }, Json, statusCode: StatusCodes.Status422UnprocessableEntity);
+
+    /// <summary>A change that was refused, in the words for the person: 404 for what is not there for them, else 422.</summary>
+    private static IResult Refused<T>(LibraryChange<T> change)
+        => Results.Json(new { error = change.Message, field = change.Field }, Json, statusCode: change.Status == ChangeStatus.NotFound ? StatusCodes.Status404NotFound : StatusCodes.Status422UnprocessableEntity);
 
     /// <summary>The anti-forgery token of the page in the header <c>RequestVerificationToken</c> for every change; reads pass.</summary>
     public static async ValueTask<object?> Antiforgery(EndpointFilterInvocationContext context, EndpointFilterDelegate next)

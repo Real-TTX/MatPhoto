@@ -135,7 +135,7 @@ public sealed partial class TextCatalogTests
     private static partial Regex KeyRegex();
 
     // the quoted keys of the areas of the scripts: t('Drive.Close'), t(x ? 'Drive.Moved' : 'Drive.Copied')
-    [GeneratedRegex("""'(?<key>(Grid|Viewer|Lists|Import|Common)\.[A-Za-z0-9.-]+)'""")]
+    [GeneratedRegex("""'(?<key>(Grid|Viewer|Lists|Albums|Import|Common)\.[A-Za-z0-9.-]+)'""")]
     private static partial Regex EditorKeyRegex();
 
     [GeneratedRegex(@"\{\d+\}")]

@@ -53,8 +53,11 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
 {
     private const int Parallelism = 3;
 
+    /// <summary>How long after the app started the scanner looks for the first time (the tests do not wait for it).</summary>
+    internal TimeSpan FirstLook { get; init; } = TimeSpan.FromSeconds(15);
+
     /// <summary>A video of a Live Photo is at most this long.</summary>
-    private const int LiveVideoMs = 5000;
+    internal const int LiveVideoMs = 5000;
 
     /// <summary>
     /// A library whose sidecars wait to be read again is scanned once more so long after a scan of it that failed or left some unread: 5, 15, 60 minutes, then
@@ -73,12 +76,44 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
     private readonly ConcurrentDictionary<long, ScanProgress> _progress = new();
     private readonly ConcurrentDictionary<long, byte> _queued = new();
 
+    /// <summary>The new files an import put into a library, by its storage: its next scan reads them first.</summary>
+    private readonly ConcurrentDictionary<long, ConcurrentDictionary<string, byte>> _arrived = new();
+
     /// <summary>
     /// The libraries with a sidecar an older reader read, found at the start (<see cref="MarkService.OutdatedAsync"/>), with the number of their scans since that
     /// failed or left some unread: each stays until none is left in it (<see cref="MarkService.HasOutdatedAsync"/>), or <see cref="MaxRereadTries"/> scans did not
     /// get there.
     /// </summary>
     private readonly ConcurrentDictionary<long, int> _reread = new();
+
+    /// <summary>When the backups of the devices in a library were last looked at (<see cref="BackupService.CheckAsync"/>), in this run of the app.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, DateTime> _backupChecks = new();
+
+    /// <summary>The next scan looks at the backups again (the tests: a day later).</summary>
+    internal void ForgetBackupChecks() => _backupChecks.Clear();
+
+    /// <summary>After a scan that went well, at most once a day: whether the files the devices rely on are there. A look that fails proves nothing; the next scan tries again.</summary>
+    private async Task CheckBackupsAsync(AppDbContext db, Storage storage, CancellationToken ct)
+    {
+        if (_backupChecks.TryGetValue(storage.Id, out var last) && last + BackupService.CheckEvery > DateTime.UtcNow)
+        {
+            return;
+        }
+
+        try
+        {
+            var gone = await BackupService.CheckAsync(db, connections, storage, ct);
+            _backupChecks[storage.Id] = DateTime.UtcNow;
+            if (gone > 0)
+            {
+                log.LogWarning("{Count} files of the backups of devices are gone from {Storage}: the devices send them again.", gone, storage.Name);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            log.LogInformation("The backups in {Storage} could not be checked: {Message}", storage.Name, StorageErrors.Message(ex));
+        }
+    }
 
     /// <summary>The scans of this run of the app (running, queued, finished).</summary>
     public IReadOnlyList<ScanProgress> Progress => _progress.Values.OrderByDescending(p => p.Running).ThenByDescending(p => p.StartedUtc).ToList();
@@ -99,20 +134,43 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         }
     }
 
+    /// <summary>
+    /// Asks for a scan of a storage that got new files (<paramref name="arrived"/>, their paths): it reads these before it lists the whole library, which takes its
+    /// time on a large NAS – the person looks at the albums now. Only of files no record knows: one moved inside the library is found by the listing of all.
+    /// </summary>
+    public void Request(long storageId, IEnumerable<string> arrived)
+    {
+        var paths = _arrived.GetOrAdd(storageId, _ => new ConcurrentDictionary<string, byte>(StringComparer.Ordinal));
+        foreach (var path in arrived)
+        {
+            paths.TryAdd(path, 0);
+        }
+
+        Request(storageId);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
+            await Task.Delay(FirstLook, stoppingToken);
             var start = true;
             while (!stoppingToken.IsCancellationRequested)
             {
-                foreach (var id in await DueAsync(start, stoppingToken))
+                try
                 {
-                    Request(id);
-                }
+                    foreach (var id in await DueAsync(start, stoppingToken))
+                    {
+                        Request(id);
+                    }
 
-                start = false;
+                    start = false;
+                }
+                catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
+                {
+                    // the database is away for a moment: what leaves this loop ends the whole server
+                    log.LogWarning(ex, "The libraries due for a scan could not be looked up for a moment; it tries again.");
+                }
 
                 // wait for a request, at most a minute (then look at the intervals again)
                 using var wait = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -133,7 +191,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
                     {
                         await ScanAsync(storageId, stoppingToken);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
                     {
                         log.LogWarning(ex, "The scan of storage {Storage} failed.", storageId);
                     }
@@ -205,6 +263,12 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
 
         try
         {
+            if (_arrived.TryRemove(storageId, out var arrived) && !arrived.IsEmpty)
+            {
+                await RunAsync(storage, progress, ct, arrived.Keys.ToHashSet(StringComparer.Ordinal));
+                progress.Phase = "listing";
+            }
+
             await RunAsync(storage, progress, ct);
             progress.Phase = "done";
             progress.Result = Text.T("Scan.Result", progress.Files, progress.Added, progress.Removed, progress.Indexed, progress.Failed);
@@ -247,12 +311,18 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
                     log.LogInformation("The sidecars of {Storage} were not all read again after {Tries} scans: they wait for its next scan.", storage.Name, MaxRereadTries);
                 }
             }
+
+            if (progress.Phase == "done")
+            {
+                await CheckBackupsAsync(db, storage, ct);
+            }
         }
 
         return progress;
     }
 
-    private async Task RunAsync(Storage storage, ScanProgress progress, CancellationToken ct)
+    /// <summary>One scan of the library – or, with <paramref name="only"/>, of these files alone: their folders are listed, nothing else is looked at or taken for gone.</summary>
+    private async Task RunAsync(Storage storage, ScanProgress progress, CancellationToken ct, IReadOnlySet<string>? only = null)
     {
         var provider = connections.Create(storage);
         await provider.CheckAsync(ct);
@@ -272,7 +342,11 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         var sidecars = new Dictionary<string, StorageEntry>(StringComparer.Ordinal);
         var folders = new HashSet<string>(StringComparer.Ordinal) { string.Empty };
         var open = new Stack<string>();
-        open.Push(string.Empty);
+        foreach (var first in only?.Select(AlbumNames.ParentOf).Distinct(StringComparer.Ordinal) ?? [string.Empty])
+        {
+            open.Push(first);
+        }
+
         while (open.TryPop(out var folder))
         {
             ct.ThrowIfCancellationRequested();
@@ -287,11 +361,16 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
                 continue; // a folder without the right to read it is left out, the rest is scanned (a lock of another program passes: the scan fails instead)
             }
 
+            if (!storage.IsReadOnly)
+            {
+                await ImportFolders.RemovePartsAsync(provider, entries, ct);
+            }
+
             foreach (var entry in entries)
             {
                 if (entry.IsFolder)
                 {
-                    if (MediaFormats.IsScanned(entry.Name, excluded) && (inbox is null || !string.Equals(entry.Path, inbox, StringComparison.OrdinalIgnoreCase)))
+                    if (only is null && MediaFormats.IsScanned(entry.Name, excluded) && (inbox is null || !string.Equals(entry.Path, inbox, StringComparison.OrdinalIgnoreCase)))
                     {
                         folders.Add(entry.Path);
                         open.Push(entry.Path);
@@ -299,7 +378,10 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
                 }
                 else if (MediaFormats.IsMedia(entry.Name))
                 {
-                    files[entry.Path] = entry;
+                    if (only is null || only.Contains(entry.Path))
+                    {
+                        files[entry.Path] = entry;
+                    }
                 }
                 else if (XmpSidecar.IsSidecar(entry.Name))
                 {
@@ -346,7 +428,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         }
 
         // an album made or brought back meanwhile (an upload, a photo moved or put back into a new folder) keeps its record, the files beside it are this scan's
-        foreach (var gone in albums.Where(a => !folders.Contains(a.Path) && !comparison.CoversAlbum(a.Path)))
+        foreach (var gone in albums.Where(a => only is null && !folders.Contains(a.Path) && !comparison.CoversAlbum(a.Path)))
         {
             gone.UpdateState = SoftEntity.Deleted;
             gone.TrashedInId = null; // no trash took it: no move of an album takes it along
@@ -358,7 +440,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         var known = await db.Media.AsNoTracking().Where(m => m.StorageId == storage.Id)
             .Select(m => new Known(m.Id, m.Path, m.Size, m.FileModified, m.ContentHash, m.ThumbState)).ToListAsync(ct);
         var knownByPath = known.ToDictionary(k => k.Path, StringComparer.Ordinal);
-        var missing = known.Where(k => !files.ContainsKey(k.Path) && !comparison.Covers(k.Path)).ToList();
+        var missing = known.Where(k => only is null && !files.ContainsKey(k.Path) && !comparison.Covers(k.Path)).ToList();
         var missingSizes = missing.Select(m => m.Size).ToHashSet();
 
         // a file moved outside MatPhoto (the NAS, since the last scan) is matched by its content with the record it leaves – unless a change touched its old or
@@ -376,9 +458,13 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         var awayFacts = away.Select(k => (k.ContentHash, k.Size)).ToHashSet();
         var candidates = new List<StorageEntry>();
         var fresh = new List<Media>();
+
+        // new files read before the library is listed: one of the size of a photo that is known may be that photo, moved here by hand or out of another folder of
+        // the library. The listing of all finds its record; a second one made now would leave the favourites, lists and people with the one that goes
+        HashSet<long> sizes = only is null ? [] : known.Select(k => k.Size).ToHashSet();
         foreach (var (path, entry) in files)
         {
-            if (knownByPath.ContainsKey(path))
+            if (knownByPath.ContainsKey(path) || sizes.Contains(entry.Size))
             {
                 continue;
             }
@@ -410,7 +496,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         // file that is not there)
         watch.Advance();
         comparison.Dispose();
-        progress.Added = await AddAsync(db, watch, fresh, ct);
+        progress.Added += await AddAsync(db, watch, fresh, ct);
 
         // ---- 4. read what is new or changed (newest first) -------------------------------------------------------------------------
         var changed = known.Where(k => files.TryGetValue(k.Path, out var e) && (e.Size != k.Size || Math.Abs((e.Modified - k.FileModified).TotalSeconds) > 2)).Select(k => k.Path);
@@ -467,6 +553,7 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         progress.Current = null;
         await PairLivePhotosAsync(db, storage.Id, ct);
         await RecountAlbumsAsync(db, storage.Id, ct);
+        await BackupService.FavoritesAsync(db, storage.Id, ct);
 
         // ---- 6. the marks and the development of the sidecars that are new, changed or gone (ThixPhoto, Lightroom, another MatPhoto) --------------------------------
         // only of the photos listed where their records say: one MatPhoto moved meanwhile has its sidecar beside it, not where the listing saw it
@@ -549,8 +636,29 @@ public sealed class LibraryScanner(IServiceScopeFactory scopes, StorageConnectio
         media.AlbumId = albumId;
         media.Path = entry.Path;
         media.FileName = entry.Name;
+        await TakeDeviceDateAsync(db, storageId, entry.Path, facts, ct);
         facts.ApplyTo(media);
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// A file without a date of its own that a phone backed up (saved by a messenger) was taken when the phone said: its backup knows it by where the import put
+    /// it, or – moved since – by its content.
+    /// </summary>
+    private static async Task TakeDeviceDateAsync(AppDbContext db, long storageId, string path, MediaFacts facts, CancellationToken ct)
+    {
+        if (facts.DateSource is DateSource.Exif or DateSource.FileName || facts.ContentHash.Length == 0)
+        {
+            return;
+        }
+
+        if (await db.BackupItems.Where(b => b.StorageId == storageId && b.ContentHash == facts.ContentHash && b.Size == facts.Size && b.TakenDate != null
+                && (b.State == BackupState.Imported || b.State == BackupState.There))
+            .OrderByDescending(b => b.Path == path).ThenBy(b => b.TakenDate).Select(b => b.TakenDate).FirstOrDefaultAsync(ct) is { } taken)
+        {
+            facts.TakenDate = MetadataReader.ToLocal(taken);
+            facts.DateSource = DateSource.Device;
+        }
     }
 
     private async Task MarkFailedAsync(long storageId, string path, string message, CancellationToken ct)

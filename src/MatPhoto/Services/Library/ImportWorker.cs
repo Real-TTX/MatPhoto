@@ -10,7 +10,7 @@ namespace MatPhoto.Services.Library;
 /// Does the work of the imports in the background: it looks every few seconds for an import that waits for its analysis or its run (so an import goes on after a
 /// restart of the app), one at a time. The analysis reads every file (<see cref="MediaIndexer"/>, thumbnails included), marks the duplicates and suggests the albums
 /// (<see cref="ImportService.Suggest"/>); the run copies or moves the files of every chosen group into its folder, never over a file that is there (<c>name (2).jpg</c>),
-/// and scans the target storages afterwards.
+/// and scans the target storages afterwards (the new files first: <see cref="LibraryScanner.Request(long, IEnumerable{string})"/>).
 /// </summary>
 public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections connections, MediaIndexer indexer, LibraryScanner scanner, LibrarySettings settings,
     IConfiguration configuration, ILogger<ImportWorker> log, ThumbnailCache? cache = null, Images.ImageModel? model = null) : BackgroundService
@@ -43,7 +43,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                             log.LogInformation("{Count} rejected photos went into the trash by the timer of their library.", moved);
                         }
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
                     {
                         log.LogWarning(ex, "The timer of the rejected photos failed; it tries again in an hour.");
                     }
@@ -57,7 +57,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                     {
                         await AutoSortAsync(DateTime.UtcNow, stoppingToken);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
                     {
                         log.LogWarning(ex, "The automatic sorting of the devices failed.");
                     }
@@ -66,18 +66,22 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                     {
                         await StartAbandonedUploadsAsync(DateTime.UtcNow, stoppingToken);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
                     {
                         log.LogWarning(ex, "The uploads left unfinished could not be analysed.");
                     }
                 }
 
-                long? next;
-                using (var scope = scopes.CreateScope())
+                // the database may be away for a moment (it starts again, its disk hangs): what leaves this loop ends the whole server, with every upload on its way
+                long? next = null;
+                try
                 {
-                    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                    next = await db.ImportSessions.Where(s => s.State == ImportState.Analyzing || s.State == ImportState.Importing)
-                        .OrderBy(s => s.UpdateDate).Select(s => (long?)s.Id).FirstOrDefaultAsync(stoppingToken);
+                    using var scope = scopes.CreateScope();
+                    next = await NextAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), stoppingToken);
+                }
+                catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
+                {
+                    log.LogWarning(ex, "The next import could not be looked up for a moment; it tries again.");
                 }
 
                 if (next is { } id)
@@ -86,10 +90,19 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                     {
                         await RunAsync(id, stoppingToken);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
                     {
                         log.LogWarning(ex, "Import {Id} failed.", id);
-                        await FailAsync(id, ex, stoppingToken);
+                        try
+                        {
+                            await FailAsync(id, ex, stoppingToken);
+                        }
+                        catch (Exception away) when (!away.IsEndOf(stoppingToken))
+                        {
+                            // not even that could be kept: the import stays as it is and goes on once the database is back
+                            log.LogWarning(away, "Import {Id} could not be marked as failed; it goes on later.", id);
+                            await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+                        }
                     }
 
                     continue;
@@ -104,16 +117,36 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         }
     }
 
+    /// <summary>The import to go on with: the one that waits longest for its analysis or its run.</summary>
+    private static Task<long?> NextAsync(AppDbContext db, CancellationToken ct)
+        => db.ImportSessions.Where(s => s.State == ImportState.Analyzing || s.State == ImportState.Importing).OrderBy(s => s.UpdateDate).Select(s => (long?)s.Id).FirstOrDefaultAsync(ct);
+
     /// <summary>
-    /// Starts an import of each device whose files are sorted by themselves and that is due (<see cref="BackupService.AutoSortAsync"/>: 30 minutes after its last
-    /// upload, at most hourly); the background calls it every minute, the tests with the time they mean. Answers the imports started.
+    /// Starts the next portion of each device whose files are sorted by themselves (<see cref="AutoSorting"/>); the background calls it every minute, the tests
+    /// with the time they mean. An automatic import the app was stopped at just before it decided goes on first – never one a person touched. Answers the imports
+    /// started.
     /// </summary>
     public async Task<int> AutoSortAsync(DateTime now, CancellationToken ct)
     {
         int started;
         using (var scope = scopes.CreateScope())
         {
-            started = await BackupService.AutoSortAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), now, ct);
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            foreach (var id in await db.ImportSessions.Where(s => s.Automatic && s.State == ImportState.Review && s.Message == null && s.UpdateUserId == null).Select(s => s.Id).ToListAsync(ct))
+            {
+                try
+                {
+                    await RunAsync(id, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // one that cannot be decided ends (its files are tried again later): it must not keep all others from being sorted, every minute anew
+                    log.LogWarning(ex, "The automatic import {Id} could not be decided.", id);
+                    await FailAsync(id, ex, ct);
+                }
+            }
+
+            started = await AutoSorting.StartAsync(db, connections, now, ct);
         }
 
         if (started > 0)
@@ -166,6 +199,10 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             {
                 await ImportAsync(db, session, ct);
             }
+            else if (session is { State: ImportState.Review, Automatic: true, Message: null, UpdateUserId: null })
+            {
+                await DecideAutomaticAsync(db, session, ct);
+            }
         }
         finally
         {
@@ -179,9 +216,10 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
     {
         // a folder of a storage, or the uploads that lie in the import folder of a library (an upload into the data volume has no storage)
         IStorageProvider? source = null;
+        Storage? storage = null;
         if (session.SourceStorageId is { } sourceId)
         {
-            var storage = await db.Storages.AsNoTracking().FirstOrDefaultAsync(s => s.Id == sourceId, ct)
+            storage = await db.Storages.AsNoTracking().FirstOrDefaultAsync(s => s.Id == sourceId, ct)
                 ?? throw new StorageException(StorageError.Worded, Text.T("Import.Error.Source"));
             source = connections.Create(storage);
             if (session.Source == ImportSource.Storage && !await db.ImportItems.AnyAsync(i => i.ImportSessionId == session.Id, ct))
@@ -192,56 +230,49 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
 
         var folder = ImportService.StagingFolder(_data, session.Token);
         var pending = await db.ImportItems.Where(i => i.ImportSessionId == session.Id && i.State == ImportItemState.Pending).ToListAsync(ct);
-        var read = 0;
-        foreach (var item in pending)
+        var backups = await ImportAnalysis.BackupsAsync(db, session, ct);
+        foreach (var portion in pending.Chunk(Portion))
         {
             ct.ThrowIfCancellationRequested();
 
             // cancelled meanwhile: the reading stops (the cancel wins)
-            if (++read % CancelLook == 0 && !await StillAnalysingAsync(db, session, ct))
+            if (!await StillAnalysingAsync(db, session, ct))
             {
                 log.LogInformation("Import {Token} was cancelled while it was analysed.", session.Token);
                 return;
             }
 
-            try
+            await ImportAnalysis.RecallAsync(db, cache, portion, backups, ct);
+
+            // most of the time goes into waiting for the storage and into one picture after the other on one core: a few at a time, as the scan does
+            var parallel = new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = ct };
+            await Parallel.ForEachAsync(portion.Where(i => i.State == ImportItemState.Pending), parallel, async (item, token) => await ReadAsync(item, source, folder, token));
+
+            // a file that cannot be read waits for the person from now on: not one whose storage is gone (all of them, the import ends) or stumbled once
+            if (source is not null && storage is not null && portion.Where(i => i.State == ImportItemState.Failed).ToList() is { Count: > 0 } unread)
             {
-                var facts = source is null
-                    ? await indexer.IndexLocalAsync(Path.Combine(folder, item.SourcePath), item.FileName, null, ct)
-                    : await indexer.IndexAsync(source, item.SourcePath, item.Size, item.FileModified, AlbumNames.Parse(item.SourceFolder is null ? string.Empty : AlbumNames.FolderName(item.SourceFolder)).Date, ct);
-                item.Type = facts.Type;
-                item.Traits = facts.Traits;
-                item.ContentHash = facts.ContentHash;
-                item.Width = facts.Width;
-                item.Height = facts.Height;
-                item.TakenDate = facts.TakenDate;
-                item.DateSource = facts.DateSource;
-                item.Latitude = facts.Latitude;
-                item.Longitude = facts.Longitude;
-                item.City = facts.Place?.City;
-                item.Country = facts.Place?.Country;
-                item.CameraModel = facts.CameraModel;
-                item.HasThumb = facts.ThumbReady;
-                item.State = ImportItemState.Ready;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                item.State = ImportItemState.Failed;
-                item.Error = Short(StorageErrors.Message(ex));
+                await StillThereAsync(session, storage, source, ct);
+                await Parallel.ForEachAsync(unread, parallel, async (item, token) => await ReadAsync(item, source, folder, token));
             }
 
-            session.DoneCount++;
+            foreach (var item in portion)
+            {
+                ImportAnalysis.TakeDate(item, backups);
+            }
+
+            session.DoneCount += portion.Length;
             await db.SaveChangesAsync(ct);
         }
 
-        // the duplicates: in the library already (among the photos the person sees), or twice in this import
+        // the duplicates: in a library the person may change already, or twice in this import (a photo they may only see is no copy of theirs: somebody else may
+        // take it away, and the file of the import would lie in the trash)
         var items = await db.ImportItems.Where(i => i.ImportSessionId == session.Id).OrderBy(i => i.Id).ToListAsync(ct);
-        var visible = await StorageAccess.VisibleIdsAsync(db, session.UserId, ct);
+        var writable = await StorageAccess.WritableIdsAsync(db, session.UserId, ct);
         var hashes = items.Where(i => i.ContentHash.Length > 0).Select(i => i.ContentHash).Distinct().ToList();
         var known = new Dictionary<(string, long), List<(long Id, long StorageId, string Path)>>();
         foreach (var chunk in hashes.Chunk(500))
         {
-            var rows = await db.Media.Where(m => chunk.Contains(m.ContentHash) && visible.Contains(m.StorageId))
+            var rows = await db.Media.Where(m => chunk.Contains(m.ContentHash) && writable.Contains(m.StorageId))
                 .Select(m => new { m.ContentHash, m.Size, m.Id, m.StorageId, m.Path }).ToListAsync(ct);
             foreach (var r in rows)
             {
@@ -269,11 +300,15 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             first.TryAdd(key, item.Id);
         }
 
+        // a Live Photo is one thing: marked, and never half new
+        var videos = AlbumSuggestions.Mark(items, ImportAnalysis.AssetsOf(items, backups), i => ImportAnalysis.NameOf(session, i));
+        await ImportAnalysis.KeepPairsAsync(db, session.UserId, videos, ct);
+
         // the suggestion
         await db.ImportItems.Where(i => i.ImportSessionId == session.Id).ExecuteUpdateAsync(u => u.SetProperty(i => i.ImportGroupId, (long?)null), ct);
         await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).ExecuteDeleteAsync(ct);
         var options = settings.Current;
-        var suggestion = ImportService.Suggest(items, options, DateOnly.FromDateTime(DateTime.Now));
+        var suggestion = await ImportAnalysis.SuggestAsync(db, session, items, videos, backups, options, ct);
         foreach (var (group, members) in suggestion)
         {
             group.ImportSessionId = session.Id;
@@ -284,7 +319,10 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                 member.ImportGroupId = group.Id;
             }
 
-            group.ExistingAlbumId = await MatchingAlbumAsync(db, session, group, members, ct);
+            if (group.Reason == "folder")
+            {
+                group.ExistingAlbumId = await FolderAlbumAsync(db, session, group, members, ct);
+            }
         }
 
         // the rules of the inbox of the library the files go into (docs/INBOX-RULES.md): a copy of them stays with the import, so its reasons stay what they were
@@ -321,6 +359,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         }
 
         var fitting = ImportService.ApplyRules(items, rules, context);
+        ImportAnalysis.Follow(videos);
 
         session.TotalCount = items.Count;
         session.SkippedCount = items.Count(i => i.DuplicateOfMediaId != null || i.DuplicateOfItemId != null);
@@ -342,23 +381,84 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         log.LogInformation("Import {Token}: {Count} files analysed, {Groups} albums suggested, {Rules} fit a rule of the inbox.", session.Token, items.Count, suggestion.Count,
             fitting);
 
-        // the automatic sorting of a device: its suggestions as they are (refused, it waits for the person in its review); a rule that rejects or discards acts,
-        // one that suggests does not (its files are imported as usual)
         if (session.Automatic)
         {
-            var decision = new ImportDecision(session.TargetStorageId, session.TargetFolder,
-                await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).Select(g => new ImportGroupDecision(g.Id, g.Name, g.Include, g.ExistingAlbumId, g.Fate))
-                    .ToListAsync(ct));
-            var (_, errors) = await ImportService.DecideAsync(db, session.UserId, session.Token, decision, start: true, ct);
-            if (errors.FirstOrDefault() is { } error)
-            {
-                log.LogInformation("The automatic import {Token} waits for its review: {Message}", session.Token, error.Message);
-            }
+            await DecideAutomaticAsync(db, session, ct);
         }
     }
 
-    /// <summary>How many files the analysis reads before it looks whether the import was cancelled meanwhile.</summary>
-    private const int CancelLook = 20;
+    /// <summary>
+    /// The automatic sorting of a device takes its suggestions as they are; a rule that rejects or discards acts, one that suggests does not (its files are
+    /// imported as usual). Refused, the import waits for the person in its review, which says why.
+    /// </summary>
+    private async Task DecideAutomaticAsync(AppDbContext db, ImportSession session, CancellationToken ct)
+    {
+        var decision = new ImportDecision(session.TargetStorageId, session.TargetFolder,
+            await db.ImportGroups.Where(g => g.ImportSessionId == session.Id).Select(g => new ImportGroupDecision(g.Id, g.Name, g.Include, g.ExistingAlbumId, g.Fate)).ToListAsync(ct));
+        var (_, errors) = await ImportService.DecideAsync(db, session.UserId, session.Token, decision, start: true, ct);
+        if (errors.FirstOrDefault() is { } error)
+        {
+            log.LogInformation("The automatic import {Token} waits for its review: {Message}", session.Token, error.Message);
+            var message = Short(error.Message);
+            await db.ImportSessions.Where(s => s.Id == session.Id && s.State == ImportState.Review).ExecuteUpdateAsync(u => u.SetProperty(s => s.Message, message), ct);
+        }
+    }
+
+    /// <summary>How many files the analysis reads before it saves them and looks whether the import was cancelled meanwhile.</summary>
+    private const int Portion = 12;
+
+    /// <summary>How many files the analysis reads at the same time.</summary>
+    private const int Parallelism = 3;
+
+    /// <summary>Reads one file of an import: its facts, or why it cannot be read. Touches nothing but the item (several run at the same time).</summary>
+    private async Task ReadAsync(ImportItem item, IStorageProvider? source, string folder, CancellationToken ct)
+    {
+        try
+        {
+            var facts = source is null
+                ? await indexer.IndexLocalAsync(Path.Combine(folder, item.SourcePath), item.FileName, null, ct)
+                : await indexer.IndexAsync(source, item.SourcePath, item.Size, item.FileModified, AlbumNames.Parse(item.SourceFolder is null ? string.Empty : AlbumNames.FolderName(item.SourceFolder)).Date, ct);
+            item.Type = facts.Type;
+            item.Traits = facts.Traits;
+            item.ContentHash = facts.ContentHash;
+            item.Width = facts.Width;
+            item.Height = facts.Height;
+            item.TakenDate = facts.TakenDate;
+            item.DateSource = facts.DateSource;
+            item.Latitude = facts.Latitude;
+            item.Longitude = facts.Longitude;
+            item.City = facts.Place?.City;
+            item.Country = facts.Place?.Country;
+            item.CameraModel = facts.CameraModel;
+            item.HasThumb = facts.ThumbReady;
+            item.State = ImportItemState.Ready;
+            item.Error = null;
+
+            // short enough to be the video of a Live Photo: whether there is a photo to it, all files say together (AlbumSuggestions.Mark)
+            if (facts is { Type: MediaType.Video, DurationMs: null or <= LibraryScanner.LiveVideoMs })
+            {
+                item.Traits |= MediaTraits.LiveVideo;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            item.State = ImportItemState.Failed;
+            item.Error = Short(StorageErrors.Message(ex));
+        }
+    }
+
+    /// <summary>
+    /// Fails when the storage of an import is gone: not reachable, or – the folder of a NAS that is not mounted – there without the import folder it had. Then no
+    /// file is to blame, the import ends and its files are tried again.
+    /// </summary>
+    private static async Task StillThereAsync(ImportSession session, Storage storage, IStorageProvider source, CancellationToken ct)
+    {
+        await source.CheckAsync(ct);
+        if (session.Inbox && ImportFolders.PathOf(storage) is { } inbox && await source.GetAsync(inbox, ct) is null)
+        {
+            throw new StorageException(StorageError.Unreachable);
+        }
+    }
 
     /// <summary>Whether an import is still being analysed (not cancelled meanwhile).</summary>
     private static async Task<bool> StillAnalysingAsync(AppDbContext db, ImportSession session, CancellationToken ct)
@@ -406,38 +506,26 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
     }
 
     /// <summary>
-    /// An album of the target storage for the group: of a folder the album of the same name, else the album with the same date (only when exactly one has it).
-    /// A storage sorted in place keeps the folders that are albums already: the group of such a folder goes into it, nothing of it moves.
+    /// An album of the target storage for the group of a folder: the album of the same name (the other groups: <see cref="AlbumSuggestions"/>). A storage sorted
+    /// in place keeps the folders that are albums already: the group of such a folder goes into it, nothing of it moves.
     /// </summary>
-    private static async Task<long?> MatchingAlbumAsync(AppDbContext db, ImportSession session, ImportGroup group, IReadOnlyList<ImportItem> members, CancellationToken ct)
+    private static async Task<long?> FolderAlbumAsync(AppDbContext db, ImportSession session, ImportGroup group, IReadOnlyList<ImportItem> members, CancellationToken ct)
     {
-        if (session.TargetStorageId is not { } target || group.Reason is "screenshots" or "nodate")
+        if (session.TargetStorageId is not { } target)
         {
             return null;
         }
 
-        if (group.Reason == "folder")
+        if (ImportService.IsInPlace(session) && members.Select(m => AlbumNames.AlbumFolderOf(m.SourceFolder)).Distinct(StringComparer.Ordinal).ToList() is [{ } path]
+            && await db.Albums.Where(a => a.StorageId == target && a.Path == path).Select(a => new { a.Id, a.Name }).FirstOrDefaultAsync(ct) is { } own)
         {
-            if (ImportService.IsInPlace(session) && members.Select(m => AlbumNames.AlbumFolderOf(m.SourceFolder)).Distinct(StringComparer.Ordinal).ToList() is [{ } path]
-                && await db.Albums.Where(a => a.StorageId == target && a.Path == path).Select(a => new { a.Id, a.Name }).FirstOrDefaultAsync(ct) is { } own)
-            {
-                group.Name = own.Name;
-                return own.Id;
-            }
-
-            var name = group.Name.ToLower();
-            var named = await db.Albums.Where(a => a.StorageId == target && a.Path != string.Empty && a.Name.ToLower() == name).Select(a => a.Id).Take(2).ToListAsync(ct);
-            return named.Count == 1 ? named[0] : null;
+            group.Name = own.Name;
+            return own.Id;
         }
 
-        if (group.StartDate is not { } start)
-        {
-            return null;
-        }
-
-        var day = DateOnly.FromDateTime(start);
-        var albums = await db.Albums.Where(a => a.StorageId == target && a.AlbumDate == day && a.Path != string.Empty).Select(a => a.Id).Take(2).ToListAsync(ct);
-        return albums.Count == 1 ? albums[0] : null;
+        var name = group.Name.ToLower();
+        var named = await db.Albums.Where(a => a.StorageId == target && a.Path != string.Empty && a.Name.ToLower() == name).Select(a => a.Id).Take(2).ToListAsync(ct);
+        return named.Count == 1 ? named[0] : null;
     }
 
     // ---- the run ---------------------------------------------------------------------------------------------------------------------------
@@ -503,7 +591,12 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         if (source is not null && sourceStorage is not null && left.Count > 0)
         {
             await RemoveAdobeSidecarsAsync(source, adobe, ct);
-            var trashed = await TrashEmptyFoldersAsync(source, left, keep ?? session.SourcePath ?? string.Empty, ct);
+
+            // the folder of a device, or the whole import folder with those of the devices in it: not that of a web upload, which has ended – while no second
+            // upload of that day sends into it
+            var filling = keep is not null && (keep == session.SourcePath || keep != ImportFolders.PathOf(sourceStorage)
+                || await db.ImportSessions.AnyAsync(s => s.Id != session.Id && s.SourceStorageId == sourceStorage.Id && s.SourcePath == session.SourcePath && s.State == ImportState.Collecting, ct));
+            var trashed = await TrashEmptyFoldersAsync(source, left, keep ?? session.SourcePath ?? string.Empty, filling, ct);
             if (trashed.Count > 0)
             {
                 ActivityLog.Add(db, session.UserId, "import", Text.N("Import.EmptyFolders", trashed.Count), string.Join("; ", trashed.Take(20)), storageId: sourceStorage.Id);
@@ -520,6 +613,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             await ImportFolders.ClosedAsync(db, sourceStorage, source, session.SourcePath ?? string.Empty, ct);
         }
 
+        await ImportService.CountPhotosAsync(db, session, ct);
         session.State = ImportState.Done;
         session.FinishedDate = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
@@ -528,9 +622,14 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             ImportService.DeleteStaging(_data, session.Token);
         }
 
+        // the new files are read at once, the whole library after them; of files moved inside their library the listing of all tells which record moved
+        var inPlace = ImportService.IsInPlace(session);
+        var arrived = (await db.ImportItems.AsNoTracking()
+            .Where(i => !inPlace && i.ImportSessionId == session.Id && i.State == ImportItemState.Imported && i.TargetPath != null)
+            .Select(i => new { i.TargetStorageId, Path = i.TargetPath! }).ToListAsync(ct)).ToLookup(i => i.TargetStorageId ?? session.TargetStorageId ?? 0, i => i.Path);
         foreach (var storageId in targets)
         {
-            scanner.Request(storageId);
+            scanner.Request(storageId, arrived[storageId]);
         }
 
         log.LogInformation("Import {Token} done: {Imported} imported, {Failed} failed.", session.Token, session.ImportedCount, session.FailedCount);
@@ -545,16 +644,29 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         string stamp, CancellationToken ct)
     {
         var rules = ImportService.RulesOf(session);
+        var names = new ImportNames(db);
+        var all = await db.ImportItems.Where(i => i.ImportSessionId == session.Id).ToListAsync(ct);
+        var backups = await ImportAnalysis.BackupsAsync(db, session, ct);
+        var assets = ImportAnalysis.AssetsOf(all, backups);
+        var videos = AlbumSuggestions.Pairs(all, assets, i => ImportAnalysis.NameOf(session, i));
+        var halves = await ImportAnalysis.OtherHalvesAsync(db, session, all, videos, backups, ct);
+
+        // a run that goes on after a restart: the folders its files left before are looked at in the end, too
+        if (session.MoveFiles || session.Inbox || ImportService.IsInPlace(session))
+        {
+            left.UnionWith(all.Where(i => i.State is ImportItemState.Imported or ImportItemState.Discarded && i.TargetPath != i.SourcePath).Select(i => AlbumNames.ParentOf(i.SourcePath)));
+        }
+
         foreach (var group in groups)
         {
             // the files discarded first (docs/INBOX-RULES.md): a file discarded acts whether its group is switched on or not, and needs no album
-            var ready = await db.ImportItems.Where(i => i.ImportGroupId == group.Id && i.State == ImportItemState.Ready).OrderBy(i => i.TakenDate).ToListAsync(ct);
+            var ready = all.Where(i => i.ImportGroupId == group.Id && i.State == ImportItemState.Ready).OrderBy(i => i.TakenDate).ToList();
             foreach (var item in ready.Where(i => ImportService.Discards(i, group)))
             {
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    await DiscardAsync(session, source, item, stamp, left, ct);
+                    await DiscardAsync(db, session, source, sourceStorage, item, stamp, left);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -564,7 +676,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                 }
 
                 session.DoneCount++;
-                await db.SaveChangesAsync(ct);
+                await SaveAsync(db, session, [item], CancellationToken.None);
             }
 
             // what goes into the album: no file skipped, nothing of a group switched off but a file the person chose to import (the others stay where they are)
@@ -577,11 +689,14 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             // where the group goes: an album that exists, or a new folder in the target storage
             Storage? storage;
             string folder;
+            long? existing = null;
             if (group.ExistingAlbumId is { } albumId && await db.Albums.AsNoTracking().Include(a => a.Storage).FirstOrDefaultAsync(a => a.Id == albumId, ct) is { Storage: not null } album
                 && writable.Contains(album.StorageId))
             {
                 storage = album.Storage;
-                folder = album.Path;
+                existing = album.Id;
+                using var own = scopes.CreateScope(); // a rename saves for itself
+                folder = await AutoSorting.BeganEarlierAsync(own.ServiceProvider.GetRequiredService<AppDbContext>(), connections, session, group, album, options.AlbumDateFormat, ct);
             }
             else
             {
@@ -592,7 +707,7 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                     name = AlbumNames.Compose(group.StartDate is { } d ? DateOnly.FromDateTime(d) : DateOnly.FromDateTime(DateTime.Now), Text.T("Import.Title"), options.AlbumDateFormat);
                 }
 
-                folder = session.TargetFolder.Length == 0 ? name : $"{session.TargetFolder}/{name}";
+                folder = AlbumSuggestions.FolderFor(session.TargetFolder, name, group.StartDate);
             }
 
             if (storage is null || storage.IsReadOnly)
@@ -600,109 +715,341 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                 throw new StorageException(StorageError.Worded, Text.T("Import.Error.Target"));
             }
 
-            var target = connections.Create(storage);
-            await StorageFolders.EnsureAsync(target, folder, ct);
-            targets.Add(storage.Id);
-
-            // into the storage the files come from: they are sorted there (moved, a copy would put every photo twice into the library)
-            var sameStorage = sourceStorage is not null && sourceStorage.Id == storage.Id;
-            foreach (var item in items)
+            // what belongs together goes together: the photo and the video of a Live Photo, a RAW and its JPEG; the late half of a Live Photo goes beside the
+            // half that is in the library, whatever its group says
+            var units = items.GroupBy(i => assets.TryGetValue(i, out var asset) ? asset.Asset : ImportAnalysis.NameOf(session, i), StringComparer.OrdinalIgnoreCase)
+                .Select(unit => new ImportUnit(unit.ToList(), assets.ContainsKey(unit.First()), halves.GetValueOrDefault(unit.First()))).ToList();
+            if (units.Any(u => u.Half is null))
             {
-                ct.ThrowIfCancellationRequested();
                 try
                 {
-                    // the library it goes to: the target, or the library of the album the group goes into
-                    item.TargetStorageId = storage.Id;
-                    if (sameStorage && string.Equals(AlbumNames.ParentOf(item.SourcePath), folder, StringComparison.Ordinal))
-                    {
-                        // in its album already: it stays as it is (not "IMG_1 (2).jpg" beside itself)
-                        item.TargetPath = item.SourcePath;
-                    }
-                    else if (sameStorage && source is not null)
-                    {
-                        var path = await FreeNameAsync(target, folder, item.FileName, ct);
-                        await source.MoveAsync(item.SourcePath, path, overwrite: false, ct);
-                        item.TargetPath = path;
-                        left.Add(AlbumNames.ParentOf(item.SourcePath));
-                        await CarrySidecarAsync(source, item.SourcePath, target, path, move: true, sameStorage: true, listings, adobe, ct);
-                    }
-                    else
-                    {
-                        var path = await FreeNameAsync(target, folder, item.FileName, ct);
-                        await using (var input = source is null
-                            ? new FileStream(Path.Combine(staging, item.SourcePath), FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true)
-                            : await source.OpenReadAsync(item.SourcePath, 0, ct))
-                        {
-                            await target.WriteAsync(path, input, item.Size, overwrite: false, ct);
-                        }
-
-                        item.TargetPath = path;
-
-                        // the time of the file as the source had it (a provider without local paths keeps the time of the copy)
-                        if (target.LocalPathOf(path) is { } local)
-                        {
-                            File.SetLastWriteTimeUtc(local, DateTime.SpecifyKind(item.FileModified, DateTimeKind.Utc));
-                        }
-
-                        if (source is null)
-                        {
-                            await CarryUploadedSidecarAsync(staging, item, target, path, ct);
-                        }
-                        else
-                        {
-                            await CarrySidecarAsync(source, item.SourcePath, target, path, session.MoveFiles, sameStorage: false, listings, adobe, ct);
-                        }
-
-                        if (session.MoveFiles && source is not null)
-                        {
-                            await source.DeleteAsync(item.SourcePath, ct);
-                            left.Add(AlbumNames.ParentOf(item.SourcePath));
-                        }
-                    }
-
-                    item.State = ImportItemState.Imported;
-                    session.ImportedCount++;
-
-                    // the fate Ablehnen: in its album, rejected (the sidecar says so; the scan after the import reads it)
-                    if (ImportService.FateOf(item, group) == ImportFate.Reject && item.TargetPath is { } placed)
-                    {
-                        try
-                        {
-                            await MarkService.RejectFileAsync(target, storage.Id, placed, item.Type, DateTime.UtcNow, ct);
-                            session.RejectedCount++;
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            log.LogInformation("{Path} is imported, but could not be rejected: {Message}", placed, StorageErrors.Message(ex));
-                        }
-                    }
+                    // while the storage is held: an album renamed since keeps its new name, one trashed is not made again
+                    using var change = await LibraryChanges.BeginAsync(db, storage.Id, ct);
+                    folder = await FolderOfAsync(db, existing, folder, ct);
+                    await StorageFolders.EnsureAsync(connections.Create(storage), folder, ct);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (StorageException ex) when (ex.Code is not (StorageError.Unreachable or StorageError.Timeout))
                 {
-                    item.State = ImportItemState.Failed;
-                    item.Error = Short(StorageErrors.Message(ex));
-                    item.TargetStorageId = null;
-                    session.FailedCount++;
-                }
+                    // a folder that cannot be made (a file of its name, no right to) is the trouble of this album alone; a storage that is gone is that of all
+                    foreach (var item in units.Where(u => u.Half is null).SelectMany(u => u.Files))
+                    {
+                        Failed(session, item, ex);
+                        session.DoneCount++;
+                    }
 
-                session.DoneCount++;
-                await db.SaveChangesAsync(ct);
+                    await db.SaveChangesAsync(ct);
+                    units.RemoveAll(u => u.Half is null);
+                }
+            }
+
+            foreach (var unit in units)
+            {
+                ct.ThrowIfCancellationRequested();
+                var into = unit.Half is { } half && half.StorageId != storage.Id ? await db.Storages.AsNoTracking().FirstAsync(s => s.Id == half.StorageId, ct) : storage;
+                targets.Add(into.Id);
+                await PlaceAsync(db, session, group, unit, source, sourceStorage, into, unit.Half is { } late ? late.AlbumId : existing, unit.Half?.Folder ?? folder, names,
+                    staging, left, listings, adobe, ct);
+
+                // a storage that is gone fails every file after this one, too, each after its time: the run stops, what it did not reach is tried again
+                if (unit.Files.Any(i => i.State == ImportItemState.Failed))
+                {
+                    await connections.Create(into).CheckAsync(ct);
+                    if (source is not null && sourceStorage is not null)
+                    {
+                        await StillThereAsync(session, sourceStorage, source, ct);
+                    }
+                }
             }
 
             ActivityLog.Add(db, session.UserId, "import", group.Name, $"{items.Count(i => i.State == ImportItemState.Imported)} files", storageId: storage.Id);
         }
     }
 
+    /// <summary>Files that go into one folder under one name; of a phone (<paramref name="Phone"/>), or the late half of a Live Photo (<paramref name="Half"/>: the other one).</summary>
+    private sealed record ImportUnit(List<ImportItem> Files, bool Phone, OtherHalf? Half);
+
+    /// <summary>The folder of an album as it is called now (a rename while the import runs); the one planned for an album that is not there yet. Refused for an album trashed meanwhile.</summary>
+    private static async Task<string> FolderOfAsync(AppDbContext db, long? album, string planned, CancellationToken ct)
+        => album is not { } id ? planned
+            : await db.Albums.AsNoTracking().Where(a => a.Id == id).Select(a => a.Path).FirstOrDefaultAsync(ct) ?? throw new StorageException(StorageError.Worded, Text.T("Import.Error.AlbumGone"));
+
+    /// <summary>
+    /// Puts the files of a unit into a folder (that of <paramref name="album"/>, or a new one). One unit at a time holds the storage: an album renamed or trashed
+    /// meanwhile is done before or after it, never under it, and a scan leaves its files alone. Where they go is saved before the first one moves: a run that is
+    /// killed in between finds them there and goes on, instead of looking for a file that has moved or copying it a second time. A file moved gets its record,
+    /// also when the server stops (no token from there on); a copy may be stopped, it is whole or not there.
+    /// </summary>
+    private async Task PlaceAsync(AppDbContext db, ImportSession session, ImportGroup group, ImportUnit unit, IStorageProvider? source, Storage? sourceStorage, Storage storage,
+        long? album, string folder, ImportNames names, string staging, HashSet<string> left, Dictionary<string, IReadOnlyList<StorageEntry>> listings, HashSet<string> adobe,
+        CancellationToken ct)
+    {
+        var target = connections.Create(storage);
+
+        // into the storage the files come from: they are sorted there (moved, a copy would put every photo twice into the library)
+        var sameStorage = sourceStorage is not null && sourceStorage.Id == storage.Id;
+        var stays = false;
+        var there = new HashSet<ImportItem>();
+        using var change = await LibraryChanges.BeginAsync(db, storage.Id, ct);
+        try
+        {
+            folder = await FolderOfAsync(db, album, folder, ct);
+            stays = sameStorage && unit.Files.All(i => string.Equals(AlbumNames.ParentOf(i.SourcePath), folder, StringComparison.Ordinal));
+            if (!stays)
+            {
+                foreach (var item in unit.Files.Where(i => i.TargetPath is not null))
+                {
+                    if (await target.GetAsync(item.TargetPath!, ct) is not { IsFolder: false } entry || (sameStorage && await source!.GetAsync(item.SourcePath, ct) is not null))
+                    {
+                        continue;
+                    }
+
+                    // a copy gets its name when it is whole: a file of another size there is somebody else's and stays. The source of a copy goes for good, so its
+                    // size must be named and right
+                    if (sameStorage ? BackupService.IsWhole(target, entry, item.Size) : entry.Size > 0 && entry.Size == item.Size)
+                    {
+                        change.Touch(item.TargetPath!);
+                        there.Add(item);
+                    }
+                }
+
+                var stem = unit.Half?.Stem ?? there.Select(i => Path.GetFileNameWithoutExtension(i.TargetPath)).FirstOrDefault();
+                var open = unit.Files.Where(i => !there.Contains(i)).ToList();
+                if (open.Count > 0)
+                {
+                    await StorageFolders.EnsureAsync(target, folder, ct);
+                    var paths = await names.FreeAsync(target, storage.Id, folder, open, unit.Phone, stem, ct);
+                    for (var i = 0; i < open.Count; i++)
+                    {
+                        (open[i].TargetPath, open[i].TargetStorageId) = (paths[i], storage.Id);
+                    }
+
+                    await SaveAsync(db, session, unit.Files, ct);
+                }
+
+                if (sameStorage && source is not null)
+                {
+                    // both places: a scan that lists now may see a file at its old and at its new one, and would make a second record of it
+                    open.ForEach(i => change.Touch(i.SourcePath));
+                    open.ForEach(i => change.Touch(i.TargetPath!));
+                    await MoveTogetherAsync(source, open, there);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            foreach (var item in unit.Files.Where(i => !there.Contains(i)))
+            {
+                Failed(session, item, ex);
+                session.DoneCount++;
+            }
+
+            await SaveAsync(db, session, unit.Files, CancellationToken.None);
+        }
+
+        foreach (var item in unit.Files.Where(i => i.State == ImportItemState.Ready))
+        {
+            if (!there.Contains(item))
+            {
+                ct.ThrowIfCancellationRequested();
+            }
+
+            try
+            {
+                // the library it goes to: the target, or the library of the album the group goes into
+                item.TargetStorageId = storage.Id;
+                if (stays)
+                {
+                    // in its album already: it stays as it is (not "IMG_1 (2).jpg" beside itself)
+                    item.TargetPath = item.SourcePath;
+                }
+                else if (sameStorage && source is not null)
+                {
+                    // moved with the files it belongs to
+                    left.Add(AlbumNames.ParentOf(item.SourcePath));
+                    await CarrySidecarAsync(source, item.SourcePath, target, item.TargetPath!, move: true, sameStorage: true, listings, adobe, CancellationToken.None);
+                }
+                else
+                {
+                    var path = item.TargetPath!;
+                    var whole = there.Contains(item); // its size was looked at above
+                    if (!whole)
+                    {
+                        var size = source is null ? item.Size : (await source.GetAsync(item.SourcePath, ct) ?? throw new StorageException(StorageError.NotFound)).Size;
+                        await using var input = source is null
+                            ? new FileStream(Path.Combine(staging, item.SourcePath), FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true)
+                            : await source.OpenReadAsync(item.SourcePath, 0, ct);
+
+                        // whole or not at all, with the time the source had (a provider without local paths keeps the time of the copy)
+                        await ImportFolders.WriteWholeAsync(target, path, input, size, item.FileModified, ct);
+                        whole = session.MoveFiles && size > 0 && (await target.GetAsync(path, CancellationToken.None))?.Size == size;
+                    }
+
+                    if (source is null)
+                    {
+                        await CarryUploadedSidecarAsync(staging, item, target, path, CancellationToken.None);
+                    }
+                    else
+                    {
+                        await CarrySidecarAsync(source, item.SourcePath, target, path, session.MoveFiles, sameStorage: false, listings, adobe, CancellationToken.None);
+                    }
+
+                    if (session.MoveFiles && source is not null)
+                    {
+                        if (!whole)
+                        {
+                            // the storage names no size: nobody knows whether it kept every byte, so the file does not go for good
+                            await ImportFolders.TrashFileAsync(source, item.SourcePath, ImportFolders.Stamp(), CancellationToken.None);
+                        }
+                        else if (!there.Contains(item) || await source.GetAsync(item.SourcePath, CancellationToken.None) is not null)
+                        {
+                            await source.DeleteAsync(item.SourcePath, CancellationToken.None);
+                        }
+
+                        left.Add(AlbumNames.ParentOf(item.SourcePath));
+                    }
+                }
+
+                item.State = ImportItemState.Imported;
+                session.ImportedCount++;
+
+                // the fate Ablehnen: in its album, rejected (the sidecar says so; the scan after the import reads it)
+                if (ImportService.FateOf(item, group) == ImportFate.Reject && item.TargetPath is { } placed)
+                {
+                    try
+                    {
+                        await MarkService.RejectFileAsync(target, storage.Id, placed, item.Type, DateTime.UtcNow, CancellationToken.None);
+                        session.RejectedCount++;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        log.LogInformation("{Path} is imported, but could not be rejected: {Message}", placed, StorageErrors.Message(ex));
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Failed(session, item, ex);
+            }
+
+            session.DoneCount++;
+            await SaveAsync(db, session, unit.Files, CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// Saves these files and the numbers of the session, twice per file: only they are looked at. A save looks at everything tracked else, and with 7,000 files
+    /// in an import that took longer than moving them.
+    /// </summary>
+    private static async Task SaveAsync(AppDbContext db, ImportSession session, IReadOnlyList<ImportItem> files, CancellationToken ct)
+    {
+        db.ChangeTracker.AutoDetectChangesEnabled = false;
+        try
+        {
+            db.Entry(session).DetectChanges();
+            foreach (var file in files)
+            {
+                db.Entry(file).DetectChanges();
+            }
+
+            await db.SaveChangesAsync(ct);
+        }
+        finally
+        {
+            db.ChangeTracker.AutoDetectChangesEnabled = true;
+        }
+    }
+
+    /// <summary>
+    /// Moves the files of a unit within their storage: all or none – when the video of a Live Photo is locked, its photo goes back and both wait for the next try.
+    /// <paramref name="there"/> gets those that lie at their new place.
+    /// </summary>
+    private async Task MoveTogetherAsync(IStorageProvider source, List<ImportItem> files, HashSet<ImportItem> there)
+    {
+        var moved = new Stack<ImportItem>();
+        try
+        {
+            foreach (var item in files)
+            {
+                try
+                {
+                    await source.MoveAsync(item.SourcePath, item.TargetPath!, overwrite: false, CancellationToken.None);
+                }
+                catch (StorageException)
+                {
+                    // the storage may have done it, only its answer got lost
+                    if (!await MovedAsync(source, item.SourcePath, item.TargetPath!, item.Size))
+                    {
+                        throw;
+                    }
+                }
+
+                there.Add(item);
+                moved.Push(item);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            while (moved.TryPop(out var item))
+            {
+                try
+                {
+                    await source.MoveAsync(item.TargetPath!, item.SourcePath, overwrite: false, CancellationToken.None);
+                    there.Remove(item);
+                }
+                catch (Exception back) when (back is not OperationCanceledException)
+                {
+                    if (await MovedAsync(source, item.TargetPath!, item.SourcePath, item.Size))
+                    {
+                        there.Remove(item);
+                        continue;
+                    }
+
+                    log.LogInformation("{Path} is imported without the file it belongs to: {Message}", item.TargetPath, StorageErrors.Message(back));
+                }
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>Whether a file lies at its new place and no longer at its old one, whatever the storage said of its move.</summary>
+    private static async Task<bool> MovedAsync(IStorageProvider source, string from, string to, long size)
+    {
+        try
+        {
+            return BackupService.IsWhole(source, await source.GetAsync(to, CancellationToken.None), size) && await source.GetAsync(from, CancellationToken.None) is null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private static void Failed(ImportSession session, ImportItem item, Exception ex)
+    {
+        item.State = ImportItemState.Failed;
+        item.Error = Short(StorageErrors.Message(ex));
+        (item.TargetStorageId, item.TargetPath) = (null, null);
+        session.FailedCount++;
+    }
+
     /// <summary>
     /// The fate Verwerfen of a file: a file the import would move (an import folder, a folder moved or sorted in place) goes into the trash of its storage
     /// (<c>.matphoto-trash/&lt;stamp&gt;/…</c>, with its sidecar), a device never uploads it again (<see cref="BackupService.ImportedAsync"/>); a file copied or
-    /// uploaded into the data volume is just left out.
+    /// uploaded into the data volume is just left out. The only copy another device of the person relies on goes to that one (<see cref="BackupService.HandOverAsync"/>).
     /// </summary>
-    private static async Task DiscardAsync(ImportSession session, IStorageProvider? source, ImportItem item, string stamp, HashSet<string> left, CancellationToken ct)
+    private async Task DiscardAsync(AppDbContext db, ImportSession session, IStorageProvider? source, Storage? sourceStorage, ImportItem item, string stamp, HashSet<string> left)
     {
         if (source is not null && (session.MoveFiles || session.Inbox || ImportService.IsInPlace(session)))
         {
-            await ImportFolders.TrashFileAsync(source, item.SourcePath, stamp, ct);
+            var backup = session.Inbox && sourceStorage is not null
+                ? await db.BackupItems.AsNoTracking().FirstOrDefaultAsync(b => b.StorageId == sourceStorage.Id && b.Path == item.SourcePath && b.State == BackupState.Waiting)
+                : null;
+            if (backup is null || await BackupService.HandOverAsync(db, connections, sourceStorage!, backup, CancellationToken.None) is null)
+            {
+                await ImportFolders.TrashFileAsync(source, item.SourcePath, stamp, CancellationToken.None);
+            }
+
             left.Add(AlbumNames.ParentOf(item.SourcePath));
         }
 
@@ -720,13 +1067,46 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
         CancellationToken ct)
     {
         var items = await db.ImportItems.Where(i => i.ImportSessionId == session.Id).ToListAsync(ct);
-        var imported = items.Where(i => i.State == ImportItemState.Imported).Select(i => i.Id).ToHashSet();
+        var imported = items.Where(i => i.State == ImportItemState.Imported && i.TargetPath is not null).ToDictionary(i => i.Id);
         var stamp = ImportFolders.Stamp();
-        foreach (var item in items.Where(i => i.State == ImportItemState.Ready && (i.DuplicateOfMediaId is not null || (i.DuplicateOfItemId is { } twin && imported.Contains(twin)))))
+
+        // the library may have lost the photo since the analysis (a review waits for days) – its record, or its file, which no scan has seen yet –: then this file is
+        // no copy but the last one, it waits for the next sorting. A storage that does not answer proves nothing
+        var known = items.Where(i => i.State == ImportItemState.Ready && i.DuplicateOfMediaId is not null).Select(i => i.DuplicateOfMediaId!.Value).Distinct().ToList();
+        var photos = await db.Media.Where(m => known.Contains(m.Id)).Select(m => new { m.Id, m.StorageId, m.Path }).ToDictionaryAsync(m => m.Id, ct);
+        var files = new BackupService.StoredFiles(db, connections);
+        var waited = new Dictionary<long, TimeSpan>(); // for a storage that hangs: a minute in all, not with every file
+        async Task<bool> IsThereAsync(long storageId, string path, long size)
         {
+            if (waited.GetValueOrDefault(storageId) > TimeSpan.FromMinutes(1))
+            {
+                return false;
+            }
+
+            var began = System.Diagnostics.Stopwatch.GetTimestamp();
+            var answer = await files.HasAsync(storageId, path, size, ct);
+            if (answer is null)
+            {
+                waited[storageId] = waited.GetValueOrDefault(storageId) + System.Diagnostics.Stopwatch.GetElapsedTime(began);
+            }
+
+            return answer == true;
+        }
+
+        foreach (var item in items.Where(i => i.State == ImportItemState.Ready))
+        {
+            var there = item.DuplicateOfMediaId is { } photo
+                ? photos.TryGetValue(photo, out var copy) && await IsThereAsync(copy.StorageId, copy.Path, item.Size)
+                : item.DuplicateOfItemId is { } twin && imported.TryGetValue(twin, out var other)
+                    && await IsThereAsync(other.TargetStorageId ?? storage.Id, other.TargetPath!, item.Size);
+            if (!there)
+            {
+                continue;
+            }
+
             try
             {
-                await ImportFolders.TrashFileAsync(source, item.SourcePath, stamp, ct);
+                await ImportFolders.TrashFileAsync(source, item.SourcePath, stamp, CancellationToken.None);
                 item.State = ImportItemState.Skipped;
                 left.Add(AlbumNames.ParentOf(item.SourcePath));
             }
@@ -736,8 +1116,8 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             }
         }
 
-        await db.SaveChangesAsync(ct);
-        await BackupService.ImportedAsync(db, session, items, groups.ToDictionary(g => g.Id), ct);
+        await db.SaveChangesAsync(CancellationToken.None);
+        await BackupService.ImportedAsync(db, session, items, groups.ToDictionary(g => g.Id), CancellationToken.None);
         var top = ImportFolders.TopOf(storage, session.SourcePath ?? string.Empty);
         var lower = top?.ToLowerInvariant();
         return top is not null && await db.ImportFolders.AnyAsync(f => f.StorageId == storage.Id && f.Path.ToLower() == lower && f.DeviceId != null, ct)
@@ -748,9 +1128,11 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
     /// <summary>
     /// Moves the folders below the source of the import that the files left and that hold nothing else now (only what a system leaves: <c>@eaDir</c>,
     /// <c>.DS_Store</c>, <c>Thumbs.db</c>) into the trash of the storage (<c>.matphoto-trash/&lt;date&gt;/&lt;path&gt;</c>), the deepest first, so their parents
-    /// can follow. The source folder itself stays (an inbox is used again). Answers the folders moved.
+    /// can follow. The source folder itself stays (an inbox is used again). Answers the folders moved. <paramref name="filling"/>: a phone may be sending a photo into
+    /// one of them at this moment, and it would go into the trash with it – so what a system left goes there alone, and the storage removes the folder only when
+    /// it is empty (one that cannot – WebDAV – keeps it).
     /// </summary>
-    private async Task<List<string>> TrashEmptyFoldersAsync(IStorageProvider source, IEnumerable<string> left, string root, CancellationToken ct)
+    private async Task<List<string>> TrashEmptyFoldersAsync(IStorageProvider source, IEnumerable<string> left, string root, bool filling, CancellationToken ct)
     {
         var candidates = new HashSet<string>(StringComparer.Ordinal);
         foreach (var folder in left)
@@ -759,6 +1141,35 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             {
                 candidates.Add(path);
             }
+        }
+
+        var stamp = ImportFolders.Stamp();
+        if (filling)
+        {
+            foreach (var folder in candidates.OrderByDescending(p => p.Count(c => c == '/')).ThenBy(p => p, StringComparer.Ordinal))
+            {
+                try
+                {
+                    var entries = await source.ListAsync(folder, ct);
+                    if (entries.All(MediaFormats.IsLeftover))
+                    {
+                        foreach (var entry in entries)
+                        {
+                            var target = await ImportFolders.TrashTargetAsync(source, stamp, entry.Path, ct);
+                            await StorageFolders.EnsureAsync(source, AlbumNames.ParentOf(target), ct);
+                            await source.MoveAsync(entry.Path, target, overwrite: false, ct);
+                        }
+
+                        await source.RemoveEmptyFolderAsync(folder, ct);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    log.LogInformation("The empty folder {Folder} stays: {Message}", folder, StorageErrors.Message(ex));
+                }
+            }
+
+            return [];
         }
 
         // empty: nothing but leftovers and folders that are empty themselves (the deepest are looked at first); only the topmost of them moves
@@ -778,7 +1189,6 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
             }
         }
 
-        var stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
         var trashed = new List<string>();
         foreach (var folder in empty.Where(f => !empty.Contains(AlbumNames.ParentOf(f))).Order(StringComparer.Ordinal))
         {
@@ -903,25 +1313,6 @@ public sealed class ImportWorker(IServiceScopeFactory scopes, StorageConnections
                 log.LogInformation("The sidecar {Path} stays: {Message}", path, StorageErrors.Message(ex));
             }
         }
-    }
-
-    /// <summary>A name that is free in the folder: <c>IMG_0001.jpg</c>, else <c>IMG_0001 (2).jpg</c> …</summary>
-    private static async Task<string> FreeNameAsync(IStorageProvider target, string folder, string fileName, CancellationToken ct)
-    {
-        var name = AlbumNames.Clean(fileName);
-        var stem = Path.GetFileNameWithoutExtension(name);
-        var extension = Path.GetExtension(name);
-        for (var n = 1; n < 1000; n++)
-        {
-            var candidate = n == 1 ? name : $"{stem} ({n}){extension}";
-            var path = folder.Length == 0 ? candidate : $"{folder}/{candidate}";
-            if (await target.GetAsync(path, ct) is null)
-            {
-                return path;
-            }
-        }
-
-        throw new StorageException(StorageError.Conflict);
     }
 
     private async Task FailAsync(long id, Exception error, CancellationToken ct)

@@ -10,7 +10,8 @@ namespace MatPhoto.Pages.Import;
 
 /// <summary>
 /// The start of an import: on top what waits for the person (Wartet auf dich) – the folders of the import folders of the libraries (their web uploads and the
-/// backups of their devices; for an administrator also the folders nobody owns; Einsortieren starts the import, a folder with an open review goes on with it)
+/// backups of their devices – sorted by themselves with one button, or year by year –; for an administrator also the folders nobody owns; Einsortieren starts
+/// the import, a folder with an open review goes on with it)
 /// and the other imports left in review –, then files of this device (chosen, a whole folder, or dropped; <c>import.js</c> sends them one by one into the import
 /// folder of the library chosen and starts the analysis), or a folder of a storage, copied or moved. Either way the next page is the review.
 /// </summary>
@@ -85,6 +86,33 @@ public sealed class IndexModel(AppDbContext db, LibrarySettings settings, Storag
         return LocalRedirect($"/Import/Review/{outcome.Value:n}");
     }
 
+    /// <summary>A year of the backup of a device (null: all of it): its import starts, or its open review goes on.</summary>
+    public async Task<IActionResult> OnPostDeviceAsync(long id, int? year)
+    {
+        var sorted = await BackupService.SortAsync(db, UserId, id, year, HttpContext.RequestAborted);
+        if (!sorted.Ok)
+        {
+            FlashError(sorted.Message ?? Text.T("Import.Error.Waiting"));
+            return RedirectToPage();
+        }
+
+        worker.Wake();
+        return LocalRedirect($"/Import/Review/{sorted.Value!.Token:n}");
+    }
+
+    /// <summary>The one button that does it all: the backup of a device is sorted by itself, what waits first.</summary>
+    public async Task<IActionResult> OnPostAutoAsync(long id)
+    {
+        if (!await BackupService.SetAutoSortAsync(db, UserId, id, on: true, HttpContext.RequestAborted))
+        {
+            return NotFound();
+        }
+
+        var name = (await BackupService.ViewAsync(db, UserId, id, HttpContext.RequestAborted))?.Name ?? string.Empty;
+        Flash(Text.T("Import.WaitingFor.AutoStarted", name));
+        return RedirectToPage();
+    }
+
     private async Task LoadAsync()
     {
         var ct = HttpContext.RequestAborted;
@@ -95,7 +123,7 @@ public sealed class IndexModel(AppDbContext db, LibrarySettings settings, Storag
         var fixedId = (await InstanceSettingsAsync()).ImportStorageId?.ToString(CultureInfo.InvariantCulture);
         UploadLibrary = Libraries.FirstOrDefault(l => l.Value == fixedId)?.Value ?? Libraries.FirstOrDefault()?.Value ?? string.Empty;
         Waiting = await ImportFolders.WaitingAsync(db, connections, UserId, ct);
-        var listed = Waiting.Where(w => w.Review is not null).Select(w => w.Review!.Value).ToHashSet();
+        var listed = Waiting.SelectMany(w => (w.Periods ?? []).Select(p => p.Review).Append(w.Review)).OfType<Guid>().ToHashSet();
         Open = (await ImportService.OpenAsync(db, UserId, ct)).Where(o => !listed.Contains(o.Token)).ToList();
     }
 

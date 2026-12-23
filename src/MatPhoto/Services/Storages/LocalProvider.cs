@@ -121,6 +121,10 @@ public sealed class LocalProvider : IStorageProvider
             {
                 throw new StorageException(StorageError.ReadOnly);
             }
+            catch (IOException ex) when (StorageErrors.IsFull(ex))
+            {
+                throw new StorageException(StorageError.Full, null, ex);
+            }
         }
     }
 
@@ -388,6 +392,10 @@ public sealed class LocalProvider : IStorageProvider
         catch (IOException ex) when (IsExisting(ex))
         {
             throw new StorageException(StorageError.Conflict);
+        }
+        catch (IOException ex) when (StorageErrors.IsFull(ex))
+        {
+            throw new StorageException(StorageError.Full, null, ex);
         }
     }
 

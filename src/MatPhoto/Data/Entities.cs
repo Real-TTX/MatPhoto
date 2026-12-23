@@ -322,6 +322,9 @@ public enum DateSource
     FileName = 2,
     FileDate = 3,
     Folder = 4,
+
+    /// <summary>The phone said it with the backup: the file itself has none.</summary>
+    Device = 5,
 }
 
 /// <summary>
@@ -1186,13 +1189,13 @@ public sealed class Device : Entity
     /// <summary>What it backs up, as the device chose it (JSON: albums, videos, screenshots, since, wifiOnly) – kept to be shown.</summary>
     public string? Selection { get; set; }
 
-    /// <summary>Its new files are sorted into albums by themselves, with the suggestions unchanged (30 minutes after its last upload, at most hourly).</summary>
+    /// <summary>Its new files are sorted into albums by themselves, with the suggestions unchanged (<c>AutoSorting</c>: whole months, the newest first).</summary>
     public bool AutoSort { get; set; }
 
     /// <summary>When it uploaded a file last (UTC).</summary>
     public DateTime? LastBackupDate { get; set; }
 
-    /// <summary>When the automatic sorting started an import of it last (UTC).</summary>
+    /// <summary>When the automatic sorting could not start an import of it (UTC): it tries again an hour later.</summary>
     public DateTime? AutoSortDate { get; set; }
 
     /// <summary>The connection it called with last (<see cref="AppToken"/>): removing the device disconnects it.</summary>
@@ -1255,6 +1258,12 @@ public sealed class BackupItem : Entity
     /// not take it. The automatic sorting leaves it out; an import a person starts takes it, and the end of that run sets or clears it again.
     /// </summary>
     public DateTime? SkippedDate { get; set; }
+
+    /// <summary>A favourite of the phone: its person's heart goes to the photo once the scan has recorded what an import made of it, then this is false again.</summary>
+    public bool Favorite { get; set; }
+
+    /// <summary>The person's own albums on the phone it is in, a JSON list of their names (null: none): the import names an album after the one most of its photos share.</summary>
+    public string? Albums { get; set; }
 }
 
 /// <summary>What happened: a scan, an import, an album renamed, a photo moved into the trash … (the log of the administration).</summary>

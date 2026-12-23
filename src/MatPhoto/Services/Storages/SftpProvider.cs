@@ -150,7 +150,20 @@ public sealed class SftpProvider(StorageSettings settings, ConnectionPool<SftpCl
         }
 
         await EnsureParentAsync(c, targetPath, ct);
-        await c.RenameFileAsync(source, target, ct);
+        try
+        {
+            await c.RenameFileAsync(source, target, ct);
+        }
+        catch (SshException) when (!caseOnly)
+        {
+            // the server never writes over a file here and says only "Failure": the name was taken at the same moment – the caller takes the next one
+            if (await c.ExistsAsync(source, ct) && await c.ExistsAsync(target, ct))
+            {
+                throw new StorageException(StorageError.Conflict);
+            }
+
+            throw;
+        }
     }, ct);
 
     public Task DeleteAsync(string path, CancellationToken ct) => Run(async c =>

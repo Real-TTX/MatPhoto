@@ -297,7 +297,7 @@ public sealed class VideoWorker(IServiceScopeFactory scopes, VideoTools tools, V
                 {
                     job = await NextAsync(ct);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (!ex.IsEndOf(ct))
                 {
                     log.LogWarning(ex, "The videos to prepare could not be read for a moment.");
                 }

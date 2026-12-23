@@ -9,6 +9,59 @@ public sealed class StorageProviderTests
 {
     private static readonly CancellationToken None = CancellationToken.None;
 
+    /// <summary>A phone sends several photos at once into a month nobody has made yet: whoever is second finds the folder there, whatever words the server has for it.</summary>
+    [Theory]
+    [InlineData(StorageError.Conflict)]
+    [InlineData(StorageError.Remote)] // SFTP: "Failure"
+    [InlineData(StorageError.AccessDenied)] // FTP: 550
+    public async Task A_folder_another_request_makes_at_the_same_moment_is_just_there(StorageError said)
+    {
+        using var bed = new TempFolder();
+        var root = bed.Make("storage");
+        var made = new List<string>();
+        await StorageFolders.EnsureAsync(new Raced(new LocalProvider(root, null), said, makes: true), "Imports/2026/2026.12", None, made);
+        Assert.True(Directory.Exists(Path.Combine(root, "Imports", "2026", "2026.12")));
+        Assert.Empty(made); // the folders of the other request: never taken away again
+
+        // nobody made it: what the server said stays the error
+        var refusing = new Raced(new LocalProvider(bed.Make("refusing"), null), StorageError.Remote, makes: false);
+        Assert.Equal(StorageError.Remote, (await Assert.ThrowsAsync<StorageException>(() => StorageFolders.EnsureAsync(refusing, "Imports", None))).Code);
+    }
+
+    /// <summary>A storage where another request makes each folder first, and the server refuses ours in its own words.</summary>
+    private sealed class Raced(IStorageProvider inner, StorageError said, bool makes) : IStorageProvider
+    {
+        public MatPhoto.Data.StorageKind Kind => inner.Kind;
+
+        public bool HasPermissions => inner.HasPermissions;
+
+        public Task CheckAsync(CancellationToken ct) => inner.CheckAsync(ct);
+
+        public Task<IReadOnlyList<StorageEntry>> ListAsync(string path, CancellationToken ct) => inner.ListAsync(path, ct);
+
+        public Task<StorageEntry?> GetAsync(string path, CancellationToken ct) => inner.GetAsync(path, ct);
+
+        public Task<Stream> OpenReadAsync(string path, long offset, CancellationToken ct) => inner.OpenReadAsync(path, offset, ct);
+
+        public Task WriteAsync(string path, Stream content, long? length, bool overwrite, CancellationToken ct) => inner.WriteAsync(path, content, length, overwrite, ct);
+
+        public async Task CreateFolderAsync(string path, CancellationToken ct)
+        {
+            if (makes)
+            {
+                await inner.CreateFolderAsync(path, ct);
+            }
+
+            throw new StorageException(said, "Failure");
+        }
+
+        public Task MoveAsync(string from, string to, bool overwrite, CancellationToken ct) => inner.MoveAsync(from, to, overwrite, ct);
+
+        public Task DeleteAsync(string path, CancellationToken ct) => inner.DeleteAsync(path, ct);
+
+        public Task<StorageSpace?> SpaceAsync(CancellationToken ct) => inner.SpaceAsync(ct);
+    }
+
     [Fact]
     public async Task A_local_folder_lists_reads_writes_moves_copies_and_deletes()
     {
@@ -157,6 +210,15 @@ public sealed class StorageProviderTests
         using (var forbidden = new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden))
         {
             Assert.Equal(StorageError.AccessDenied, Assert.Throws<StorageException>(() => WebDavProvider.EnsureSuccess(forbidden)).Code);
+        }
+
+        // a full disk is no fault of the file: Full, while a file larger than the server takes stays TooLarge
+        Assert.Equal(StorageError.Full, Assert.Throws<StorageException>(() => SmbProvider.Check(SMBLibrary.NTStatus.STATUS_DISK_FULL)).Code);
+        using (var full = new HttpResponseMessage(System.Net.HttpStatusCode.InsufficientStorage))
+        using (var large = new HttpResponseMessage(System.Net.HttpStatusCode.RequestEntityTooLarge))
+        {
+            Assert.Equal(StorageError.Full, Assert.Throws<StorageException>(() => WebDavProvider.EnsureSuccess(full)).Code);
+            Assert.Equal(StorageError.TooLarge, Assert.Throws<StorageException>(() => WebDavProvider.EnsureSuccess(large)).Code);
         }
 
         // FTP: a 550 that names the missing right (in any words and case) is AccessDenied, any other one a file that is not there

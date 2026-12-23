@@ -230,6 +230,9 @@ namespace MatPhoto.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<string>("Albums")
+                        .HasColumnType("text");
+
                     b.Property<string>("Asset")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -248,6 +251,9 @@ namespace MatPhoto.Data.Migrations
 
                     b.Property<long>("DeviceId")
                         .HasColumnType("bigint");
+
+                    b.Property<bool>("Favorite")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("FileName")
                         .IsRequired()

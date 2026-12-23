@@ -317,7 +317,8 @@ public sealed class WebDavProvider : IStorageProvider
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new StorageException(StorageError.AccessDenied, $"{(int)response.StatusCode} {response.ReasonPhrase}"),
             HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed or HttpStatusCode.MethodNotAllowed => new StorageException(StorageError.Conflict),
             HttpStatusCode.Locked => new StorageException(StorageError.Locked, "423 Locked"),
-            HttpStatusCode.InsufficientStorage or HttpStatusCode.RequestEntityTooLarge => new StorageException(StorageError.TooLarge, $"{(int)response.StatusCode} {response.ReasonPhrase}"),
+            HttpStatusCode.InsufficientStorage => new StorageException(StorageError.Full),
+            HttpStatusCode.RequestEntityTooLarge => new StorageException(StorageError.TooLarge, $"{(int)response.StatusCode} {response.ReasonPhrase}"),
             _ => new StorageException(StorageError.Remote, $"{(int)response.StatusCode} {response.ReasonPhrase}"),
         };
     }

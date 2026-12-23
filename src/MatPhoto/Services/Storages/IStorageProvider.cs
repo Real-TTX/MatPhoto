@@ -66,6 +66,9 @@ public enum StorageError
     NotSupported,
     InsideItself,
     TooLarge,
+
+    /// <summary>The disk (or the quota) of the storage is full: no fault of the file, it goes once there is room.</summary>
+    Full,
     FolderMissing,
 
     /// <summary>The detail is the whole message (an error of a drive during a copy into it, already worded).</summary>
