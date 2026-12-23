@@ -1,0 +1,80 @@
+@page "/Trash"
+@model MatPhoto.Pages.Trash.IndexModel
+@{
+    ViewData["Title"] = L["Trash.Title"].Value;
+    ViewData["PageSub"] = L.N("Albums.Photos", Model.Trash.Total);
+    ViewData["NavKey"] = "trash";
+    var rows = Model.Trash.Items;
+    var canRestore = rows.Any(r => r.CanRestore);
+}
+
+@if (rows.Count == 0)
+{
+    <div class="mat-list">
+        <partial name="_Empty" model="@(new EmptyStateModel("trash", L["Trash.Empty"].Value, L["Trash.EmptyText"].Value, true, null, null, null))" />
+    </div>
+}
+else
+{
+    <form id="trash-form" method="post" data-selectable>
+        <input type="hidden" name="At" value="@Model.Pager.Page" />
+        @if (canRestore)
+        {
+            <div class="mat-bulk md-selbar" data-bulk-bar hidden>
+                <span class="mat-bulk__count"><span data-bulk-count></span> @L["Trash.Selected"]</span>
+                <button type="submit" class="mat-btn mat-btn--secondary mat-btn--sm" asp-page-handler="Restore">@Ui.Icon("rotate")<span>@L["Trash.Restore"]</span></button>
+            </div>
+        }
+        <div class="mat-card">
+            <ul class="mat-itemlist md-trash">
+                @if (canRestore)
+                {
+                    <li class="mat-itemlist__divider"><label class="mat-item__main"><input type="checkbox" class="mat-item__check" data-select-all /><span class="mat-item__title">@L["Trash.SelectAll"]</span></label></li>
+                }
+                @foreach (var r in rows)
+                {
+                    var from = r.Album.Length > 0 ? r.Album : r.Storage;
+                    <li class="mat-item">
+                        <label class="mat-item__main">
+                            @if (r.CanRestore)
+                            {
+                                <input type="checkbox" class="mat-item__check" name="Ids" value="@r.Id" data-select-row />
+                            }
+                            <span class="mat-item__lead">
+                                <span class="md-thumb md-trash__thumb">
+                                    @if (r.Hash is { Length: >= 12 } hash)
+                                    {
+                                        <img src="/trash/@r.Id/thumb?v=@hash[..12]" alt="" loading="lazy" decoding="async" />
+                                    }
+                                    else
+                                    {
+                                        @Ui.Icon(r.Type == MediaType.Video ? "video" : "image")
+                                    }
+                                </span>
+                            </span>
+                            <span class="mat-item__body">
+                                <span class="mat-item__title">@r.FileName</span>
+                                <span class="mat-item__text">@from@(Model.SeveralLibraries && from != r.Storage ? $" · {r.Storage}" : "")</span>
+                                <span class="mat-item__text">@Dates.Stamp(r.TrashedDate, Model.Zone) · @Ui.Bytes(r.Size)</span>
+                            </span>
+                        </label>
+                        @if (r.CanRestore)
+                        {
+                            <span class="mat-item__aside">
+                                <button type="submit" class="mat-btn mat-btn--ghost mat-btn--sm md-trash__back" asp-page-handler="Restore" name="Only" value="@r.Id" aria-label="@L["Trash.RestoreNamed", r.FileName]" data-tip="@L["Trash.Restore"]">@Ui.Icon("rotate")<span>@L["Trash.Restore"]</span></button>
+                            </span>
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    </form>
+    <partial name="_Pager" model="Model.Pager" />
+    @if (Model.Trash.CanEmpty > 0)
+    {
+        <div class="mat-btn-row">
+            <input type="hidden" form="trash-form" name="Newest" value="@Model.Trash.Newest" />
+            <button type="submit" form="trash-form" class="mat-btn mat-btn--danger" asp-page-handler="Empty" data-confirm="@L.N("Trash.EmptyAsk", Model.Trash.CanEmpty)" data-confirm-title="@L["Trash.EmptyAll"]" data-confirm-ok="@L["Trash.EmptyAll"]">@Ui.Icon("trash")<span>@L["Trash.EmptyAll"]</span></button>
+        </div>
+    }
+}

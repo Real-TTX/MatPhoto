@@ -36,7 +36,7 @@ public sealed class StorageMonitor(IServiceScopeFactory scopes, StorageConnectio
                     {
                         await CheckAllAsync(stoppingToken);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
                     {
                         logger.LogWarning(ex, "The check of the storage locations failed; it tries again later.");
                     }

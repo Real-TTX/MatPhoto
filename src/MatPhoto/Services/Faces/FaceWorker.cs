@@ -50,7 +50,7 @@ public sealed class FaceWorker(IServiceScopeFactory scopes, FaceEngine engine, T
                 {
                     looked += await SyncSidecarsAsync(stoppingToken);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
                 {
                     log.LogWarning(ex, "The names of the sidecars could not be brought in line for a moment.");
                 }
@@ -74,7 +74,7 @@ public sealed class FaceWorker(IServiceScopeFactory scopes, FaceEngine engine, T
                             sinceGrouping = 0;
                         }
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (!ex.IsEndOf(stoppingToken))
                     {
                         log.LogWarning(ex, "The face recognition failed for a moment.");
                     }

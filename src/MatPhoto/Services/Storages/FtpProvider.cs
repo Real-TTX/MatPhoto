@@ -387,6 +387,10 @@ public sealed class FtpProvider(StorageSettings settings, ConnectionPool<AsyncFt
         {
             throw new StorageException(CodeOf550(ex.Message), ex.Message, ex);
         }
+        catch (FtpCommandException ex) when (ex.CompletionCode is "452" or "552")
+        {
+            throw new StorageException(StorageError.Full, null, ex);
+        }
         catch (Exception ex) when (ex is TimeoutException)
         {
             lease.Broken = true;

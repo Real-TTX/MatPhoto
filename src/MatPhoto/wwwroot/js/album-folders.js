@@ -1,38 +1,52 @@
-/* MatPhoto: the folder field of an album (Albums/Edit) suggests the folders of the storage chosen above it (the page writes a datalist per storage, which names
-   the storage), and the hint "The folder is called … and lies in NAS / 2023" follows what is typed: the name the date and the title, the place the storage chosen
-   and the folder typed – the whole path the save makes, never a new place beside an old name; the form says whether the folder sent is one of the suggestions. */
+/* MatPhoto: the place of an album on its page Albums/Edit is chosen in the picker of the albums ("Liegt in"; the last entry makes a new folder by its name), and the
+   hint "The folder is called … and lies in NAS / 2023" follows what is chosen and typed: the name the date and the title, the place the storage and the folder –
+   the whole path the save makes, never a new place beside an old name. */
+import { pickAlbum } from './album-picker.js';
+import { t } from './util.js';
+
 (function () {
-  'use strict';
-  var input = document.getElementById('ParentFolder');
-  if (!input) { return; }
+  var button = document.querySelector('[data-place]');
+  if (!button) { return; }
+  var form = button.closest('form');
+  var input = form.querySelector('input[name="ParentFolder"]');
+  var offered = form.querySelector('input[name="ParentFolderOffered"]');
+  var storages = JSON.parse(button.getAttribute('data-storages') || '{}');
   var place = document.querySelector('[data-album-place]');
   var name = document.querySelector('[data-album-name]');
   var date = document.getElementById('Date');
   var title = document.getElementById('Title');
   var radios = document.querySelectorAll('input[type="radio"][name="StorageId"]');
-  var list = input.getAttribute('list');
   var months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   var days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
-  function follow() {
+  function storage() {
     var chosen = document.querySelector('input[type="radio"][name="StorageId"]:checked');
-    if (chosen) {
-      list = 'album-folders-' + chosen.value;
-      input.setAttribute('list', list);
-    }
-
-    show();
+    return chosen ? chosen.value : Object.keys(storages)[0] || '';
   }
 
-  /* the folder as typed, its parts trimmed ("/" and empty: the top), after the name of the storage – as the page writes it */
+  /* the folder chosen (its parts trimmed, empty: the top) on the button, and after the name of the storage in the hint – as the page writes it */
   function show() {
-    if (!place) { return; }
-    var data = list ? document.getElementById(list) : null;
-    var storage = data ? data.getAttribute('data-storage') || '' : '';
     var folder = input.value.replace(/\\/g, '/').split('/').map(function (part) { return part.trim(); })
       .filter(function (part) { return part.length > 0; }).join('/');
-    place.textContent = folder.length ? storage + ' / ' + folder : storage;
+    button.querySelector('[data-place-text]').textContent = folder || t('Albums.Top');
+    if (place) { place.textContent = folder ? (storages[storage()] || '') + ' / ' + folder : storages[storage()] || ''; }
   }
+
+  function set(folder, wasOffered) {
+    input.value = folder;
+    offered.value = wasOffered ? 'true' : 'false';
+    show();
+    return null;
+  }
+
+  button.addEventListener('click', function () {
+    var album = Number(button.getAttribute('data-album')) || null;
+    pickAlbum({
+      title: t('Albums.PlaceTitle'), top: true, folder: true,
+      ask: { for: 'place', storage: Number(storage()), album: album },
+      choose: function (choice) { return Promise.resolve(choice.top ? set('', true) : choice.folder ? set(choice.folder, false) : set(choice.path, true)); }
+    }).then(function () { button.focus(); });
+  });
 
   function pad(value, width) {
     var text = String(value);
@@ -76,25 +90,14 @@
     name.textContent = prefix && cleaned ? prefix + ' ' + cleaned : prefix || cleaned;
   }
 
-  /* when the form is sent: whether the folder is one of the suggestions of the storage chosen – a folder that was there when the page was made; gone by the
-     time of the save (a move or a trash of another person), the server does not make it again at its old place */
-  var offered = input.form ? input.form.querySelector('input[type="hidden"][name="ParentFolderOffered"]') : null;
-  if (offered) {
-    input.form.addEventListener('submit', function () {
-      var data = list ? document.getElementById(list) : null;
-      var value = input.value;
-      offered.value = data && Array.prototype.some.call(data.options, function (option) { return option.value === value; }) ? 'true' : 'false';
-    });
-  }
-
-  radios.forEach(function (radio) { radio.addEventListener('change', follow); });
-  input.addEventListener('input', show);
+  /* another storage has other folders: its top */
+  radios.forEach(function (radio) { radio.addEventListener('change', function () { set('', true); }); });
   [date, title].forEach(function (field) {
     if (field) {
       field.addEventListener('input', naming);
       field.addEventListener('change', naming);
     }
   });
-  follow();
+  show();
   naming();
 })();

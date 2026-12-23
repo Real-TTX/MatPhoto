@@ -182,7 +182,7 @@ public static class AppApiEndpoints
                 return NotFound();
             }
 
-            return await VideoEndpoints.PlayAsync(http, db, media, rendition: false, "a" + me.RequiredId, share: false, worker, cache, tools, connections);
+            return await VideoEndpoints.PlayAsync(http, db, media, rendition: http.Request.Query["r"] == "1", "a" + me.RequiredId, share: false, worker, cache, tools, connections);
         });
 
         lib.MapMethods("{lib}/media/{id}/render", ["GET", "HEAD"], async (string lib, string id, HttpContext http, AppDbContext db, CurrentUser me, VideoWorker worker,
@@ -302,6 +302,13 @@ public static class AppApiEndpoints
                 Result(await AlbumService.TrashAtAsync(db, connections, me.RequiredId, storageId, input!.Path, http.RequestAborted), _ => Results.Json(new { ok = true }, Json)));
         });
 
+        lib.MapPost("{lib}/albums/merge", async (string lib, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) =>
+        {
+            var (input, error) = await BodyAsync<ApiAlbumMergeInput>(http, named: true);
+            return error ?? await WithLibraryAsync(lib, db, me, http, async storageId =>
+                Result(await AlbumService.MergeAtAsync(db, connections, me.RequiredId, storageId, input!.From, input.Into, http.RequestAborted), merge => Results.Json(merge, Json)));
+        });
+
         // ---- moving, the trash ------------------------------------------------------------------------------------------------------------
         lib.MapPost("{lib}/media/move", async (string lib, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) =>
         {
@@ -317,8 +324,7 @@ public static class AppApiEndpoints
             }
 
             return await WithLibraryAsync(lib, db, me, http, async storageId =>
-                await ResultAsync(await MediaActions.MoveAsync(db, connections, me.RequiredId, storageId, ids, input.AlbumPath, http.RequestAborted),
-                    async moved => Results.Json(await AppLibrary.ToApiAsync(db, me.RequiredId, moved.ToList(), http.RequestAborted), Json)));
+                Result(await AppLibrary.MoveMediaAsync(db, connections, me.RequiredId, storageId, ids, input.AlbumPath, http.RequestAborted), moved => Results.Json(moved, Json)));
         });
 
         lib.MapPost("{lib}/media/trash", async (string lib, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) =>
@@ -438,7 +444,7 @@ public static class AppApiEndpoints
             WithDeviceAsync(http, db, me, async device => Results.Json(await AppLibrary.DevicesAsync(db, me.RequiredId, device, http.RequestAborted), Json)));
 
         // what the server knows of files of the device (by its ids of them, by their content): a reinstalled app or a second app uploads nothing twice
-        backup.MapPost("known", (HttpContext http, AppDbContext db, CurrentUser me) => WithDeviceAsync(http, db, me, async device =>
+        backup.MapPost("known", (HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections) => WithDeviceAsync(http, db, me, async device =>
         {
             var (input, error) = await BodyAsync<ApiKnownInput>(http, named: true);
             if (error is not null)
@@ -451,7 +457,7 @@ public static class AppApiEndpoints
                 return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.BackupKnown", AppLibrary.MaxKnown), "items");
             }
 
-            return Results.Json(AppLibrary.ToApi(await BackupService.KnownAsync(db, me.RequiredId, device, questions, http.RequestAborted)), Json);
+            return Results.Json(AppLibrary.ToApi(await BackupService.KnownAsync(db, connections, me.RequiredId, device, questions, http.RequestAborted)), Json);
         }));
 
         backup.MapPost("files", (HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections, LibrarySettings settings, IConfiguration configuration) =>
@@ -473,7 +479,7 @@ public static class AppApiEndpoints
                 return Results.Bytes(data, "image/jpeg");
             }));
 
-        // the import of the waiting files (all, or those named): its review is import/{token}, as every import – or the open review of them (reopened)
+        // the import of the waiting files (all, those of a year, or those named): its review is import/{token}, as every import – or the open review of them (reopened)
         backup.MapPost("sort", (HttpContext http, AppDbContext db, CurrentUser me, ImportWorker worker) => WithDeviceAsync(http, db, me, async device =>
         {
             var (body, error) = await OptionalBodyAsync(http);
@@ -487,7 +493,13 @@ public static class AppApiEndpoints
                 return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.BackupItems"), "items");
             }
 
-            var sorted = await BackupService.SortAsync(db, me.RequiredId, device, ids.Length == 0 ? null : ids, automatic: false, http.RequestAborted);
+            var (year, valid) = AppLibrary.YearOf(body);
+            if (!valid || (year is not null && ids.Length > 0))
+            {
+                return Error(StatusCodes.Status400BadRequest, AppLibrary.BackupFieldText("year"), "year");
+            }
+
+            var sorted = await BackupService.SortAsync(db, me.RequiredId, device, ids.Length == 0 ? null : ids, automatic: false, year, http.RequestAborted);
             if (sorted.Ok)
             {
                 worker.Wake(); // the analysis starts now
@@ -549,8 +561,8 @@ public static class AppApiEndpoints
     });
 
     /// <summary>
-    /// One file of a backup (multipart: the text fields <c>asset</c>, <c>resource</c>, <c>takenDate</c>, <c>modified</c> and the file part <c>file</c>, in any
-    /// order): answers its record – <c>waiting</c> with its path, or <c>there</c> (nothing was written).
+    /// One file of a backup (multipart: the text fields <c>asset</c>, <c>resource</c>, <c>takenDate</c>, <c>modified</c>, <c>favorite</c>, <c>albums</c> and the
+    /// file part <c>file</c>, in any order): answers its record – <c>waiting</c> with its path, or <c>there</c> (nothing was written).
     /// </summary>
     private static async Task<IResult> BackupFileAsync(HttpContext http, AppDbContext db, CurrentUser me, Device device, StorageConnections connections, LibrarySettings settings,
         string dataDirectory)
@@ -574,7 +586,12 @@ public static class AppApiEndpoints
             return Error(StatusCodes.Status413PayloadTooLarge, Text.T("Api.Error.TooLarge", Ui.Bytes(max)), "file");
         }
 
-        string? asset = null, resource = null, taken = null, modified = null, fileName = null, temp = null;
+        if (await NoRoomAsync(http, db, me, connections, device.LibraryId.Value, dataDirectory) is { } full)
+        {
+            return full;
+        }
+
+        string? asset = null, resource = null, taken = null, modified = null, favorite = null, albums = null, fileName = null, temp = null;
         try
         {
             var reader = new MultipartReader(boundary, http.Request.Body) { HeadersLengthLimit = 16 * 1024 };
@@ -605,11 +622,17 @@ public static class AppApiEndpoints
                 else
                 {
                     using var text = new StreamReader(section.Body);
-                    var buffer = new char[4096];
+                    var buffer = new char[name == "albums" ? AppLibrary.MaxPhoneAlbums : 4096];
                     var read = await text.ReadBlockAsync(buffer, ct);
                     var value = new string(buffer, 0, read).Trim();
                     switch (name)
                     {
+                        case "favorite":
+                            favorite = value;
+                            break;
+                        case "albums":
+                            albums = value;
+                            break;
                         case "asset":
                             asset = value;
                             break;
@@ -653,7 +676,20 @@ public static class AppApiEndpoints
                 return Error(StatusCodes.Status400BadRequest, AppLibrary.BackupFieldText("modified"), "modified");
             }
 
-            var stored = await BackupService.StoreAsync(db, connections, me.RequiredId, device, new BackupUpload(asset, resource, original, takenDate, modifiedDate), temp, ct);
+            if (!string.IsNullOrEmpty(favorite) && favorite is not ("true" or "false"))
+            {
+                return Error(StatusCodes.Status400BadRequest, AppLibrary.BackupFieldText("favorite"), "favorite");
+            }
+
+            List<string>? inAlbums = null;
+            if (!string.IsNullOrEmpty(albums) && (inAlbums = AppLibrary.PhoneAlbumsOf(albums)) is null)
+            {
+                return Error(StatusCodes.Status400BadRequest, AppLibrary.BackupFieldText("albums"), "albums");
+            }
+
+            // the whole file is here: it is stored, also when the app is gone by now (iOS lets go of a background upload whenever it likes)
+            var stored = await BackupService.StoreAsync(db, connections, me.RequiredId, device,
+                new BackupUpload(asset, resource, original, takenDate, modifiedDate, favorite == "true", inAlbums), temp, CancellationToken.None);
             return Result(stored, item => Results.Json(AppLibrary.ToApi(item), Json));
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException && !ct.IsCancellationRequested)
@@ -682,8 +718,35 @@ public static class AppApiEndpoints
     }
 
     /// <summary>
+    /// 507 for an upload that has no room: in the data volume, which takes the body first, or on the disk of a local library (the others say it when they are
+    /// written to: asking them costs a connection per photo). Said before the body is read – a video of gigabytes need not travel for it.
+    /// </summary>
+    private static async Task<IResult?> NoRoomAsync(HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections, long libraryId, string dataDirectory)
+    {
+        if (http.Request.ContentLength is not { } length)
+        {
+            return null;
+        }
+
+        try
+        {
+            var room = new DriveInfo(Path.GetFullPath(dataDirectory)).AvailableFreeSpace >= length;
+            if (room && await StorageAccess.FindAsync(db, me.RequiredId, libraryId, ct: http.RequestAborted) is { Storage: { Kind: StorageKind.Local } library })
+            {
+                room = await connections.Create(library).SpaceAsync(http.RequestAborted) is not { } space || space.Free >= length;
+            }
+
+            return room ? null : Error(StatusCodes.Status507InsufficientStorage, Text.T("Storages.Error.Full"), "space");
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or StorageException)
+        {
+            return null; // a disk that does not say how much is free: the write finds out
+        }
+    }
+
+    /// <summary>
     /// The body of an upload could not be read: a malformed multipart is 400 (`malformed`); a body that broke off (the connection, a timeout) is 408 –
-    /// nothing wrong with the file, the app sends it again. Both are logged.
+    /// nothing wrong with the file, the app sends it again. Both are logged. A data volume that is full while it takes the body says so (507).
     /// </summary>
     private static IResult BodyFailed(HttpContext http, Exception ex, string malformed)
     {
@@ -692,6 +755,12 @@ public static class AppApiEndpoints
         {
             log?.LogInformation("An upload of {Path} was no readable multipart: {Message}", http.Request.Path.Value, ex.Message);
             return Error(StatusCodes.Status400BadRequest, malformed, "file");
+        }
+
+        if (ex is IOException io && StorageErrors.IsFull(io))
+        {
+            log?.LogWarning("An upload of {Path} ({Length} bytes) found no room in the data volume.", http.Request.Path.Value, http.Request.ContentLength);
+            return Error(StatusCodes.Status507InsufficientStorage, Text.T("Storages.Error.Full"), "space");
         }
 
         log?.LogInformation("An upload of {Path} ({Length} bytes) broke off: {Message}", http.Request.Path.Value, http.Request.ContentLength, ex.Message);
@@ -947,6 +1016,11 @@ public static class AppApiEndpoints
             return Error(StatusCodes.Status413PayloadTooLarge, Text.T("Api.Error.TooLarge", Ui.Bytes(max)), "file");
         }
 
+        if (await NoRoomAsync(http, db, me, connections, found.Storage.Id, dataDirectory) is { } full)
+        {
+            return full;
+        }
+
         string? albumPath = null, fileName = null, temp = null, sidecar = null;
         DateTimeOffset? modified = null;
         var keep = false;
@@ -1015,7 +1089,7 @@ public static class AppApiEndpoints
                 return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Multipart"), temp is null ? "file" : "albumPath");
             }
 
-            var change = await AppLibrary.ImportAsync(db, connections, indexer, me.RequiredId, found.Storage.Id, albumPath, fileName, modified, temp, sidecar, keep, ct);
+            var change = await AppLibrary.ImportAsync(db, connections, indexer, me.RequiredId, found.Storage.Id, albumPath, fileName, modified, temp, sidecar, keep, CancellationToken.None);
             return await ResultAsync(change, async upload =>
             {
                 if (upload.Duplicate)
@@ -1094,6 +1168,7 @@ public static class AppApiEndpoints
         ChangeStatus.Forbidden => Error(StatusCodes.Status403Forbidden, change.Message ?? Text.T("Api.Error.Forbidden"), change.Field),
         ChangeStatus.Invalid => Error(StatusCodes.Status400BadRequest, change.Message ?? Text.T("Common.CheckForm"), change.Field),
         ChangeStatus.Conflict => Error(StatusCodes.Status409Conflict, change.Message ?? Text.T("Api.Error.Conflict"), change.Field),
+        ChangeStatus.Full => Error(StatusCodes.Status507InsufficientStorage, change.Message ?? Text.T("Storages.Error.Full"), "space"),
         _ => Error(StatusCodes.Status500InternalServerError, change.Message ?? Text.T("Api.Error.Storage"), change.Field),
     };
 

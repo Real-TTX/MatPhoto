@@ -522,7 +522,7 @@ public sealed class LibraryDbTests : IAsyncLifetime
         Assert.Equal("Urlaube", found.Items.Single(a => a.Name == "2024.07.14 Gardasee").Parent);
         Assert.Equal("Gardasee", found.Items.Single(a => a.Name == "Tag 2").Parent);
         Assert.Equal(1, found.Items.Single(a => a.Name == "2024.07.14 Gardasee").Albums);
-        Assert.Equal(5, found.Total); // every album with photos in it or below it; Leer is empty
+        Assert.Equal(6, found.Total); // every album, the empty Leer too
         Assert.Equal(0, (await AlbumService.ListAsync(db, ben.Id, new AlbumCriteria(null, null, null, "date", true, 1, 48))).Total);
 
         // the page of Urlaube: the albums directly inside it (the empty one too, last), nothing above it
@@ -940,6 +940,56 @@ public sealed class LibraryDbTests : IAsyncLifetime
         Assert.All(await db.Media.AsNoTracking().Where(m => photos.Contains(m.Id)).ToListAsync(), m => Assert.StartsWith("Urlaube/2024.07.14 Gardasee/", m.Path, StringComparison.Ordinal));
         Assert.Equal(0, (await ScanAsync(storage.Id)).Removed);
         Assert.Equal(photos, await db.Media.AsNoTracking().Where(m => m.Path.StartsWith("Urlaube/")).OrderBy(m => m.Id).Select(m => m.Id).ToListAsync());
+    }
+
+    [DbFact]
+    public async Task The_new_files_of_an_import_are_read_before_the_library_is_listed()
+    {
+        var (storage, _, _) = await SetUpNestingAsync();
+        var db = _database!.Db;
+        var (connections, _) = AlbumTools();
+        Task<List<string>> PathsAsync() => db.Media.AsNoTracking().OrderBy(m => m.Path).Select(m => m.Path).ToListAsync();
+        var before = await PathsAsync();
+
+        // an import put two photos into a new album; a third came into it from elsewhere, and an album went from the NAS
+        const string Album = "2026/2026.12.19 Kassel";
+        foreach (var (name, colours) in new[] { ("A.JPG", "red-blue"), ("B.JPG", "green-yellow"), ("Fremd.JPG", "black-white") })
+        {
+            PictureNamed($"{Album}/{name}", colours, new DateTime(2026, 12, 19, 10, 0, 0));
+        }
+
+        var gone = before.Where(p => p.StartsWith("2024/2024.07.14 Gardasee/", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(gone);
+        Directory.Delete(Path.Combine(Photos, "2024", "2024.07.14 Gardasee"), recursive: true);
+
+        List<string>? first = null;
+        var read = 0;
+        connections.WrapForTests = inner => new Hooked(inner)
+        {
+            BeforeList = async path =>
+            {
+                if (path.Length == 0 && first is null)
+                {
+                    first = await PathsAsync();
+                    read = await db.Media.AsNoTracking().CountAsync(m => m.Path.StartsWith(Album + "/") && m.ThumbState == ThumbState.Ready && m.Album!.MediaCount == 2);
+                }
+            },
+        };
+        try
+        {
+            _services!.GetRequiredService<LibraryScanner>().Request(storage.Id, [$"{Album}/A.JPG", $"{Album}/B.JPG", "2026/Weg/C.JPG"]);
+            var progress = await ScanAsync(storage.Id);
+            Assert.Equal(("done", 3, gone.Count), (progress.Phase, progress.Added, progress.Removed));
+        }
+        finally
+        {
+            connections.WrapForTests = null;
+        }
+
+        // the two were there with their pictures before the library was listed; everything else waited for that
+        Assert.Equal(before.Append($"{Album}/A.JPG").Append($"{Album}/B.JPG").Order(StringComparer.Ordinal), first!.Order(StringComparer.Ordinal));
+        Assert.Equal(2, read);
+        Assert.Equal(before.Except(gone).Concat([$"{Album}/A.JPG", $"{Album}/B.JPG", $"{Album}/Fremd.JPG"]).Order(StringComparer.Ordinal), (await PathsAsync()).Order(StringComparer.Ordinal));
     }
 
     [DbFact]
@@ -2995,8 +3045,8 @@ public sealed class LibraryDbTests : IAsyncLifetime
         // nothing beside itself, nothing twice
         Assert.Equal(["IMG_1.jpg", "IMG_2.jpg"], Directory.GetFiles(Path.Combine(Photos, "2023.11.09 Hochzeit Julius")).Select(Path.GetFileName).Order());
         Assert.True(File.Exists(Path.Combine(Photos, "2024", "2024.07.14 Gardasee", "PXL_1.jpg")));
-        Assert.True(File.Exists(Path.Combine(Photos, "2010.01.27 Urlaub", "a.jpg")));
-        var cameraFolder = camera.Name;
+        Assert.True(File.Exists(Path.Combine(Photos, "2010", "2010.01.27 Urlaub", "a.jpg")));
+        var cameraFolder = "2025/" + camera.Name; // the library has a folder of a year already
         Assert.True(File.Exists(Path.Combine(Photos, cameraFolder, "IMG_9.jpg")));
 
         // the camera's folders held only what a NAS leaves: into the trash; "2010 Urlaub" keeps its notes, only its day folder goes
@@ -3014,6 +3064,95 @@ public sealed class LibraryDbTests : IAsyncLifetime
         Assert.Equal(favourite.Id, moved.Id);
         Assert.Equal($"{cameraFolder}/IMG_9.jpg", moved.Path);
         Assert.True(await db.Favorites.AnyAsync(f => f.MediaId == favourite.Id && f.UserId == anna.Id));
+    }
+
+    /// <summary>
+    /// A photo in the folder Zoo that is a favourite, and the import of that folder that puts it into the album in it (<c>Zoo/Tiere</c>, which a scan lists after its
+    /// parent); the new albums of the import would go into <paramref name="target"/> (null: the library itself). Decided, not run yet.
+    /// </summary>
+    private async Task<(long Favourite, long Session)> ZooAsync(Storage storage, User anna, long? target)
+    {
+        Picture(Path.Combine(Photos, "Zoo", "IMG_9.jpg"), "#e0e020-#202080", new DateTime(2025, 5, 1, 12, 0, 0));
+        Picture(Path.Combine(Photos, "Zoo", "Tiere", "IMG_8.jpg"), "#a0a0a0-#20e020", new DateTime(2025, 5, 1, 9, 0, 0));
+        _services!.GetRequiredService<LibrarySettings>().Reload(new SystemSetting());
+        await ScanAsync(storage.Id);
+        var db = _database!.Db;
+        var favourite = await db.Media.Where(m => m.FileName == "IMG_9.jpg").Select(m => m.Id).SingleAsync();
+        await LibraryService.SetFavoriteAsync(db, anna.Id, [favourite], true);
+        var album = await db.Albums.Where(a => a.Path == "Zoo/Tiere").Select(a => a.Id).SingleAsync();
+        var token = (await ImportService.CreateFromStorageAsync(db, anna.Id, storage.Id, "Zoo", move: true)).Value;
+        var session = await db.ImportSessions.Where(s => s.Token == token).Select(s => s.Id).SingleAsync();
+        await _services!.GetRequiredService<ImportWorker>().RunAsync(session, CancellationToken.None);
+        db.ChangeTracker.Clear();
+        var view = (await ImportService.GetAsync(db, anna.Id, token))!;
+        var (_, errors) = await ImportService.DecideAsync(db, anna.Id, token, new ImportDecision(target ?? storage.Id, view.TargetFolder,
+            view.Groups.Select(g => new ImportGroupDecision(g.Id, g.Name, true, album)).ToList()), start: true);
+        Assert.Empty(errors);
+        db.ChangeTracker.Clear();
+        return (favourite, session);
+    }
+
+    /// <summary>The photo of the zoo is the record it was, in its album, still a favourite.</summary>
+    private async Task IsStillTheFavouriteAsync(User anna, long favourite)
+    {
+        var db = _database!.Db;
+        db.ChangeTracker.Clear();
+        var photo = await db.Media.AsNoTracking().SingleAsync(m => m.FileName == "IMG_9.jpg");
+        Assert.Equal((favourite, "Zoo/Tiere/IMG_9.jpg"), (photo.Id, photo.Path));
+        Assert.True(await db.Favorites.AnyAsync(f => f.MediaId == favourite && f.UserId == anna.Id));
+    }
+
+    [DbFact]
+    public async Task A_photo_an_import_moves_in_its_library_while_a_scan_lists_keeps_its_record()
+    {
+        var (storage, anna, _) = await SetUpAsync();
+        var (favourite, session) = await ZooAsync(storage, anna, target: null);
+
+        // the scan has seen the photo in its folder, not yet the album it goes into, when the import runs
+        var ran = false;
+        var connections = _services!.GetRequiredService<StorageConnections>();
+        connections.WrapForTests = inner => new Hooked(inner)
+        {
+            AfterList = async path =>
+            {
+                if (path == "Zoo" && !ran)
+                {
+                    ran = true;
+                    await _services!.GetRequiredService<ImportWorker>().RunAsync(session, CancellationToken.None);
+                }
+            },
+        };
+        try
+        {
+            Assert.Equal("done", (await ScanAsync(storage.Id)).Phase);
+        }
+        finally
+        {
+            connections.WrapForTests = null;
+        }
+
+        Assert.True(File.Exists(Path.Combine(Photos, "Zoo", "Tiere", "IMG_9.jpg")));
+        await ScanAsync(storage.Id);
+        await IsStillTheFavouriteAsync(anna, favourite);
+    }
+
+    [DbFact]
+    public async Task A_photo_an_import_into_another_library_leaves_in_its_own_keeps_its_record()
+    {
+        var (storage, anna, _) = await SetUpAsync();
+        var db = _database!.Db;
+        Directory.CreateDirectory(Path.Combine(_folder!.Root, "second"));
+        var second = db.Storages.Add(new Storage { Name = "Zweite", Kind = StorageKind.Local, RootPath = Path.Combine(_folder.Root, "second"), IsLibrary = true }).Entity;
+        await db.SaveChangesAsync();
+        db.StorageAccess.Add(new StorageAccessEntry { StorageId = second.Id, UserId = anna.Id, Role = AccessRole.Editor });
+        await db.SaveChangesAsync();
+
+        // new albums go into the other library, but this photo into one of its own: the scan reads what the import brought before it lists the library
+        var (favourite, session) = await ZooAsync(storage, anna, second.Id);
+        await _services!.GetRequiredService<ImportWorker>().RunAsync(session, CancellationToken.None);
+        Assert.True(File.Exists(Path.Combine(Photos, "Zoo", "Tiere", "IMG_9.jpg")));
+        await ScanAsync(storage.Id);
+        await IsStillTheFavouriteAsync(anna, favourite);
     }
 
     [DbFact]
@@ -3409,7 +3548,7 @@ public sealed class LibraryDbTests : IAsyncLifetime
             p => p.StartsWith("Imports", StringComparison.Ordinal));
         Assert.True(await ImportService.CancelAsync(db, anna.Id, inPlace.Value, Path.Combine(_folder!.Root, "data")));
 
-        // its import: grouped by time and place (its folders name no album), moved within the storage; the folders left empty go, the import folder stays
+        // its import: photos of fifteen years, one album per month (its folders name no album), moved within the storage; the folders left empty go, the import folder stays
         var token = await ImportService.CreateFromStorageAsync(db, admin.Id, storage.Id, "Imports/Handy", move: false);
         Assert.True(token.Ok);
         var view = await RunImportAsync(token.Value, admin.Id, storage.Id);
@@ -3419,8 +3558,8 @@ public sealed class LibraryDbTests : IAsyncLifetime
         Assert.Equal(2, view.ImportedCount);
         Assert.Equal(2, view.Groups.Count);
         Assert.DoesNotContain(view.Groups, g => g.Reason == "folder");
-        Assert.True(File.Exists(Path.Combine(Photos, "2010.01.27", "a.jpg")));
-        Assert.True(File.Exists(Path.Combine(Photos, "2025.05.01", "b.jpg")));
+        Assert.True(File.Exists(Path.Combine(Photos, "2010", view.Groups[0].Name, "a.jpg")));
+        Assert.True(File.Exists(Path.Combine(Photos, "2025", view.Groups[1].Name, "b.jpg")));
         Assert.False(Directory.Exists(Path.Combine(Photos, "Imports", "Handy")));
         Assert.True(Directory.Exists(Path.Combine(Photos, "Imports")));
         Assert.Empty(await ImportFolders.WaitingAsync(db, connections, admin.Id));
@@ -3491,8 +3630,8 @@ public sealed class LibraryDbTests : IAsyncLifetime
         await worker.RunAsync(session.Id, CancellationToken.None);
         db.ChangeTracker.Clear();
         Assert.Equal((ImportState.Done, 1), ((await ImportService.GetAsync(db, anna.Id, token))!.State, (await ImportService.GetAsync(db, anna.Id, token))!.ImportedCount));
-        Assert.True(File.Exists(Path.Combine(Photos, summer.Name, "UP.JPG")));
-        Assert.True(File.Exists(Path.Combine(Photos, summer.Name, "UP.JPG.xmp")));
+        Assert.True(File.Exists(Path.Combine(Photos, AlbumSuggestions.FolderFor("{year}", summer.Name, summer.StartDate), "UP.JPG")));
+        Assert.True(File.Exists(Path.Combine(Photos, AlbumSuggestions.FolderFor("{year}", summer.Name, summer.StartDate), "UP.JPG.xmp")));
         Assert.False(Directory.Exists(Path.Combine(Photos, web, "Sommer")));
         Assert.True(File.Exists(Path.Combine(Photos, web, "OLD.JPG")));
 
@@ -3511,7 +3650,7 @@ public sealed class LibraryDbTests : IAsyncLifetime
         var rest = await ImportService.CreateFromStorageAsync(db, anna.Id, storage.Id, web, move: false);
         Assert.True(rest.Ok);
         Assert.Equal(1, (await RunImportAsync(rest.Value, anna.Id, storage.Id)).ImportedCount);
-        Assert.True(File.Exists(Path.Combine(Photos, "2015.03.01", "OLD.JPG")));
+        Assert.True(File.Exists(Path.Combine(Photos, "2015", "2015.03.01", "OLD.JPG")));
         Assert.False(Directory.Exists(Path.Combine(Photos, web)));
         db.ChangeTracker.Clear();
         Assert.False(await db.ImportFolders.AnyAsync(f => f.Path == web));

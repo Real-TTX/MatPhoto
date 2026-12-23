@@ -325,7 +325,8 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
         => format.Length is > 0 and <= 40 && format.All(c => c is 'y' or 'M' or 'd' or '.' or '-' or '_' or ' ') && format.Contains("yyyy", StringComparison.Ordinal);
 
     /// <summary>
-    /// The housekeeping: ended sessions go; imports that were cancelled, failed or left waiting for a week go with their uploads; temporary files of the indexer older
+    /// The housekeeping: ended sessions go; imports that were cancelled, failed or left waiting for a week go with their uploads – not the review of an import
+    /// folder: its files lie in the library, nothing piles up, and a person may take longer than a week for the photos of years –; temporary files of the indexer older
     /// than a day go; the renditions of the videos are kept to the size of their cache, those no record has go.
     /// </summary>
     public async Task<CleanUpResult> CleanUpAsync(CancellationToken ct = default)
@@ -341,7 +342,7 @@ public sealed class InstanceService(AppDbContext db, AccountService accounts, Ma
 
         // an upload into an import folder left unfinished a day (the page closed while it sent) lets go of its files: they wait under "Wartet auf dich"
         var old = await db.ImportSessions
-            .Where(s => ((s.State == ImportState.Cancelled || s.State == ImportState.Failed || s.State == ImportState.Collecting || s.State == ImportState.Review) && s.UpdateDate < weekAgo)
+            .Where(s => ((s.State == ImportState.Cancelled || s.State == ImportState.Failed || s.State == ImportState.Collecting || (s.State == ImportState.Review && !s.Inbox)) && s.UpdateDate < weekAgo)
                 || (s.Inbox && s.State == ImportState.Collecting && s.UpdateDate < dayAgo))
             .ToListAsync(ct);
         foreach (var session in old)

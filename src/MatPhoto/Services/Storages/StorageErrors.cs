@@ -39,11 +39,37 @@ public static class StorageErrors
                 return (StorageError.Timeout, null);
             case UnauthorizedAccessException:
                 return (StorageError.AccessDenied, null);
-            case IOException:
-                return (StorageError.Remote, null);
+            case IOException io:
+                return (IsFull(io) ? StorageError.Full : StorageError.Remote, null);
             default:
-                Log?.LogWarning(ex, "A storage location failed in an unexpected way.");
+                Write(log => log.LogWarning(ex, "A storage location failed in an unexpected way."));
                 return (StorageError.Remote, ex.Message);
+        }
+    }
+
+    /// <summary>Whether a file could not be written because the disk or the quota is full: ENOSPC and EDQUOT (28, 122; macOS 69), the codes of Windows.</summary>
+    public static bool IsFull(IOException ex)
+        => OperatingSystem.IsWindows() ? (ex.HResult & 0xFFFF) is 112 or 39 or 1295 : ex.HResult is 28 or 122 || (OperatingSystem.IsMacOS() && ex.HResult == 69);
+
+    /// <summary>
+    /// The error of a write that failed: <see cref="StorageError.Full"/> when the server only said that it failed and has no room for so many bytes, else the
+    /// error as it is.
+    /// </summary>
+    public static async Task<Exception> OfWriteAsync(IStorageProvider provider, Exception ex, long length)
+    {
+        if (ex is OperationCanceledException || Classify(ex).Code is not (StorageError.Remote or StorageError.TooLarge))
+        {
+            return ex;
+        }
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            return await provider.SpaceAsync(timeout.Token) is { } space && space.Free < length ? new StorageException(StorageError.Full, null, ex) : ex;
+        }
+        catch (Exception)
+        {
+            return ex; // a storage that does not say how much is free: what it said about the write stands
         }
     }
 

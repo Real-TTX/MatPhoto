@@ -742,7 +742,7 @@ public sealed class SmbProvider(StorageSettings settings, ConnectionPool<SmbSess
             case NTStatus.STATUS_OBJECT_NAME_INVALID:
                 throw new StorageException(StorageError.InvalidPath, status.ToString());
             case NTStatus.STATUS_DISK_FULL:
-                throw new StorageException(StorageError.TooLarge, status.ToString());
+                throw new StorageException(StorageError.Full);
             default:
                 throw new StorageException(StorageError.Remote, status.ToString());
         }

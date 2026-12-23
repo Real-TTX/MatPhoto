@@ -1,6 +1,7 @@
 using MatPhoto.Data;
 using MatPhoto.Services.Library;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace MatPhoto.Pages.Albums;
 
@@ -20,6 +21,9 @@ public sealed class ViewModel(AppDbContext db) : AppPageModel
     /// <summary>Whether it has photos of its own to show (by the photos, not by the count a scan writes at its end).</summary>
     public bool OwnPhotos { get; private set; } = true;
 
+    /// <summary>Whether a link to it was given away that still works: merging the album into another one ends it, so the question before says so.</summary>
+    public bool IsShared { get; private set; }
+
     public async Task<IActionResult> OnGetAsync(long id)
     {
         if (await AlbumService.PageAsync(db, UserId, id, HttpContext.RequestAborted) is not { } page)
@@ -28,6 +32,8 @@ public sealed class ViewModel(AppDbContext db) : AppPageModel
         }
 
         (Album, Parents, Children, OwnPhotos) = (page.Album, page.Parents, page.Children, page.OwnPhotos);
+        var yesterday = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-1); // still today somewhere
+        IsShared = await db.Shares.AnyAsync(s => s.AlbumId == id && (s.ExpiresDate == null || s.ExpiresDate >= yesterday), HttpContext.RequestAborted);
         return Page();
     }
 }

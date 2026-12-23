@@ -39,6 +39,10 @@ public static partial class AlbumNames
         return (new DateOnly(year, month, day), match.Groups[4].Value.Trim());
     }
 
+    /// <summary>Whether a name begins with a year (<c>2025 Ostsee</c>): it says its date itself.</summary>
+    public static bool StartsWithYear(string name) => name.Length > 4 && (name.StartsWith("19", StringComparison.Ordinal) || name.StartsWith("20", StringComparison.Ordinal))
+        && char.IsAsciiDigit(name[2]) && char.IsAsciiDigit(name[3]) && !char.IsAsciiDigit(name[4]);
+
     /// <summary>A folder name in the pattern of the installation (<c>yyyy.MM.dd</c> + title); without a date only the title.</summary>
     public static string Compose(DateOnly? date, string? title, string dateFormat)
     {

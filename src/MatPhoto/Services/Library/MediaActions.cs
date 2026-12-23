@@ -7,9 +7,15 @@ namespace MatPhoto.Services.Library;
 /// <summary>What happened to photos that were to be moved into the trash.</summary>
 public sealed record TrashResult(int Moved, int Refused, IReadOnlyList<string> Errors);
 
+/// <summary>A photo that moved: the album it lay in before and the name it had there (what "Rückgängig" needs).</summary>
+public sealed record MovedPhoto(long Id, long AlbumId, string Name);
+
+/// <summary>What a move of photos did (<see cref="MediaActions.MoveSomeAsync"/>): the photos where they are now, those that moved with their place before, and why some did not.</summary>
+public sealed record MoveResult(long AlbumId, IReadOnlyList<Media> Media, IReadOnlyList<MovedPhoto> Moved, IReadOnlyList<string> Errors);
+
 /// <summary>
 /// Changes of photos on their storage. MatPhoto never deletes a file for good: "Delete" moves it into the trash folder of its storage
-/// (<c>.matphoto-trash/&lt;date&gt;/&lt;the path it had&gt;</c>, never scanned), from where it can be put back by hand. It needs the role Editor on the storage.
+/// (<c>.matphoto-trash/&lt;date&gt;/&lt;the path it had&gt;</c>, never scanned), from where it can be put back (<see cref="TrashService"/>). It needs the role Editor on the storage.
 /// </summary>
 public static class MediaActions
 {
@@ -130,20 +136,54 @@ public static class MediaActions
     public static async Task<LibraryChange<IReadOnlyList<Media>>> MoveAsync(AppDbContext db, StorageConnections connections, long userId, long storageId,
         IReadOnlyCollection<long> mediaIds, string? albumPath, CancellationToken ct = default)
     {
+        var moved = await MoveSomeAsync(db, connections, userId, storageId, mediaIds, albumPath, null, null, ct);
+        await CountAsync(db, storageId, moved);
+        return !moved.Ok ? LibraryChange<IReadOnlyList<Media>>.Fail(moved.Status, moved.Message, moved.Field)
+            : moved.Value!.Errors.Count > 0 ? LibraryChange<IReadOnlyList<Media>>.Fail(ChangeStatus.Failed, string.Join(" ", moved.Value.Errors))
+            : LibraryChange<IReadOnlyList<Media>>.Success(moved.Value.Media);
+    }
+
+    /// <summary>The pairs and the numbers of a library after <see cref="MoveSomeAsync"/>, once its storage is free again: they read every photo of the library.</summary>
+    internal static async Task CountAsync(AppDbContext db, long storageId, LibraryChange<MoveResult> moved)
+    {
+        if (moved.Ok)
+        {
+            await LibraryScanner.PairLivePhotosAsync(db, storageId, CancellationToken.None);
+            await LibraryScanner.RecountAlbumsAsync(db, storageId, CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// THE move of photos (<see cref="MoveAsync"/> of the apps and the moves of the web, <see cref="AlbumService.MoveToAsync"/>): what moved, where each photo lay
+    /// before, and what could not move. The album by its path, or by its id (<paramref name="albumId"/>: one that is there, never made again when it is gone).
+    /// <paramref name="names"/>: the photos go back, each under the name it had. The caller counts afterwards (<see cref="CountAsync"/>), once for several moves.
+    /// </summary>
+    internal static async Task<LibraryChange<MoveResult>> MoveSomeAsync(AppDbContext db, StorageConnections connections, long userId, long storageId,
+        IReadOnlyCollection<long> mediaIds, string? albumPath, long? albumId, IReadOnlyDictionary<long, string>? names, CancellationToken ct)
+    {
         var found = await StorageAccess.FindAsync(db, userId, storageId, ct: ct);
         if (found is not { Storage.IsLibrary: true })
         {
-            return LibraryChange<IReadOnlyList<Media>>.Fail(ChangeStatus.NotFound);
+            return LibraryChange<MoveResult>.Fail(ChangeStatus.NotFound);
         }
 
         if (found.Value.Role < AccessRole.Editor)
         {
-            return LibraryChange<IReadOnlyList<Media>>.Fail(ChangeStatus.Forbidden, Localization.Text.T("Marks.Error.ReadOnly"));
+            return LibraryChange<MoveResult>.Fail(ChangeStatus.Forbidden, Localization.Text.T("Marks.Error.ReadOnly"));
         }
 
-        if (AlbumService.CleanPath(albumPath, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders)) is not { } folder || ImportFolders.Holds(found.Value.Storage, folder))
+        // an album by its id has its path as the scan recorded it, whatever its name; a path of an app is checked
+        var named = albumId is { } known
+            ? await db.Albums.AsNoTracking().Where(a => a.Id == known && a.StorageId == storageId).Select(a => a.Path).FirstOrDefaultAsync(ct)
+            : await AlbumService.ResolvePathAsync(db, storageId, albumPath, MediaFormats.ParseExcluded(found.Value.Storage.ExcludeFolders), ct);
+        if (named is null && albumId is not null)
         {
-            return LibraryChange<IReadOnlyList<Media>>.Fail(ChangeStatus.Invalid, Localization.Text.T("Albums.Error.Folder"), "albumPath");
+            return LibraryChange<MoveResult>.Fail(ChangeStatus.NotFound, Localization.Text.T("Albums.Error.Gone"));
+        }
+
+        if (named is not { } folder || ImportFolders.Holds(found.Value.Storage, folder))
+        {
+            return LibraryChange<MoveResult>.Fail(ChangeStatus.Invalid, Localization.Text.T("Albums.Error.Folder"), "albumPath");
         }
 
         var provider = connections.Create(found.Value.Storage);
@@ -154,7 +194,7 @@ public static class MediaActions
         {
             if (await db.Media.CountAsync(m => m.StorageId == storageId && mediaIds.Contains(m.Id), ct) != mediaIds.Distinct().Count())
             {
-                return LibraryChange<IReadOnlyList<Media>>.Fail(ChangeStatus.NotFound);
+                return LibraryChange<MoveResult>.Fail(ChangeStatus.NotFound);
             }
 
             if (folder.Length > 0)
@@ -164,16 +204,23 @@ public static class MediaActions
 
             try
             {
+                if (albumId is { } id && !await db.Albums.AnyAsync(a => a.Id == id && a.Path == folder, ct))
+                {
+                    // renamed or trashed while this waited for the storage: not made again at its old place
+                    return LibraryChange<MoveResult>.Fail(ChangeStatus.Conflict, Localization.Text.T("Api.Error.Conflict"));
+                }
+
                 await StorageFolders.EnsureAsync(provider, folder, ct);
                 album = await AlbumService.EnsureRecordAsync(db, storageId, folder, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                return LibraryChange<IReadOnlyList<Media>>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex));
+                return LibraryChange<MoveResult>.Fail(ChangeStatus.Failed, StorageErrors.Message(ex));
             }
         }
 
         var media = new List<Media>();
+        var moved = new List<MovedPhoto>();
         var errors = new List<string>();
         foreach (var id in mediaIds.Distinct())
         {
@@ -208,20 +255,28 @@ public static class MediaActions
             Media? video = null;
             try
             {
-                var target = await TrashService.FreePathAsync(db, provider, storageId, into.Length == 0 ? m.FileName : $"{into}/{m.FileName}", CancellationToken.None);
+                var before = new MovedPhoto(m.Id, m.AlbumId, m.FileName);
+                var file = names?.GetValueOrDefault(m.Id) is { } old && IsNameOf(old, m.FileName) ? old : m.FileName;
+
+                // the video of a Live Photo keeps the name of its photo, so the two stay one: a name free for both. And never the name of a short video that is there
+                // alone: the two would become a Live Photo, that video gone from the grid and into the trash with the photo
+                video = m.LiveVideoId is { } videoId ? await db.Media.FirstOrDefaultAsync(x => x.Id == videoId, CancellationToken.None) : null;
+                var target = await TrashService.FreePathAsync(db, provider, storageId, into.Length == 0 ? file : $"{into}/{file}",
+                    async path => (video is not null && await TrashService.IsTakenAsync(db, provider, storageId, Beside(path, video), CancellationToken.None))
+                        || (names is null && await PairsWithOtherAsync(db, album.Id, m, path)), CancellationToken.None);
                 change.Touch(target);
                 await MoveFileAsync(provider, m, target, album.Id, CancellationToken.None);
-                if (m.LiveVideoId is { } videoId && (video = await db.Media.FirstOrDefaultAsync(x => x.Id == videoId, CancellationToken.None)) is not null)
+                moved.Add(before);
+
+                // the log also says which albums a person used last (AlbumService.Choices): a photo that goes back uses none
+                ActivityLog.Add(db, userId, "move", m.FileName, $"{m.Path}", storageId: storageId, albumId: names is null ? album.Id : null, mediaId: m.Id);
+                if (video is not null)
                 {
-                    // the video keeps the name of its photo, so the two stay a Live Photo
-                    var name = Path.GetFileNameWithoutExtension(m.FileName) + Path.GetExtension(video.FileName);
-                    var videoTarget = await TrashService.FreePathAsync(db, provider, storageId, into.Length == 0 ? name : $"{into}/{name}", CancellationToken.None);
+                    var videoTarget = Beside(target, video);
                     change.Touch(video.Path);
                     change.Touch(videoTarget);
                     await MoveFileAsync(provider, video, videoTarget, album.Id, CancellationToken.None);
                 }
-
-                ActivityLog.Add(db, userId, "move", m.FileName, $"{m.Path}", storageId: storageId, albumId: album.Id, mediaId: m.Id);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -237,15 +292,36 @@ public static class MediaActions
             }
         }
 
-        // the pairs and the numbers once the storage is free again: they read every photo of the library
-        await LibraryScanner.PairLivePhotosAsync(db, storageId, CancellationToken.None);
-        await LibraryScanner.RecountAlbumsAsync(db, storageId, CancellationToken.None);
-        if (errors.Count > 0)
+        return LibraryChange<MoveResult>.Success(new MoveResult(album.Id, media, moved, errors));
+    }
+
+    /// <summary>
+    /// Whether a photo may get the name <paramref name="old"/> back: the one a move made <paramref name="now"/> of (<c>IMG_1 (2).jpg</c> of <c>IMG_1.jpg</c>), or its own.
+    /// </summary>
+    internal static bool IsNameOf(string old, string now)
+    {
+        var (was, isNow) = (Path.GetFileNameWithoutExtension(old), Path.GetFileNameWithoutExtension(now));
+        return was.Length > 0 && !old.AsSpan().ContainsAny('/', '\\') && string.Equals(Path.GetExtension(old), Path.GetExtension(now), StringComparison.Ordinal)
+            && (was == isNow || (isNow.StartsWith(was + " (", StringComparison.Ordinal) && isNow.EndsWith(')') && isNow[(was.Length + 2)..^1] is { Length: > 0 } n && n.All(char.IsAsciiDigit)));
+    }
+
+    /// <summary>The path of the video of a Live Photo beside its photo: the same name with its own extension.</summary>
+    private static string Beside(string photo, Media video) => photo[..^Path.GetExtension(photo).Length] + Path.GetExtension(video.FileName);
+
+    /// <summary>Whether a photo under this name would become a Live Photo with a video of the album that is none (or a short video with a photo there).</summary>
+    private static async Task<bool> PairsWithOtherAsync(AppDbContext db, long albumId, Media m, string path)
+    {
+        if (m.Type == MediaType.Video && m.DurationMs > LibraryScanner.LiveVideoMs)
         {
-            return LibraryChange<IReadOnlyList<Media>>.Fail(ChangeStatus.Failed, string.Join(" ", errors));
+            return false;
         }
 
-        return LibraryChange<IReadOnlyList<Media>>.Success(media);
+        var stem = Path.GetFileNameWithoutExtension(path);
+        var start = stem.ToLowerInvariant() + ".";
+        var there = db.Media.AsNoTracking().Where(x => x.AlbumId == albumId && x.FileName.ToLower().StartsWith(start));
+        there = m.Type == MediaType.Video ? there.Where(x => x.Type == MediaType.Photo)
+            : there.Where(x => x.Type == MediaType.Video && (x.Traits & MediaTraits.LiveVideo) == 0 && (x.DurationMs == null || x.DurationMs <= LibraryScanner.LiveVideoMs));
+        return (await there.Select(x => x.FileName).ToListAsync()).Exists(n => string.Equals(Path.GetFileNameWithoutExtension(n), stem, StringComparison.OrdinalIgnoreCase));
     }
 
     private static async Task MoveFileAsync(IStorageProvider provider, Media m, string target, long albumId, CancellationToken ct)

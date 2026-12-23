@@ -227,6 +227,21 @@ public sealed class AppVideoApiTests : IAsyncLifetime
         var waiting = await api.GetAsync($"libraries/{Library}/media/{clip.Id}/play");
         Assert.Equal(HttpStatusCode.Accepted, waiting.StatusCode);
         Assert.Equal(TimeSpan.FromSeconds(2), waiting.Headers.RetryAfter?.Delta);
+
+        // a video only some devices play (HEVC): the original, and with r=1 – the app could not play it – a rendition of it
+        using (var scope = _factory!.Services.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<AppDbContext>().Media.Where(m => m.FileName == "MVI_0001.MOV")
+                .ExecuteUpdateAsync(u => u.SetProperty(m => m.PlayMode, PlayMode.Browser));
+        }
+
+        play = await api.GetAsync($"libraries/{Library}/media/{mov.Id}/play");
+        Assert.Equal((HttpStatusCode.OK, "original"), (play.StatusCode, Assert.Single(play.Headers.GetValues(VideoEndpoints.PlayHeader))));
+        Assert.Equal(HttpStatusCode.Accepted, (await api.GetAsync($"libraries/{Library}/media/{mov.Id}/play?r=1")).StatusCode);
+        await _factory!.Services.GetRequiredService<VideoWorker>().MakeAsync(long.Parse(mov.Id, System.Globalization.CultureInfo.InvariantCulture), forced: true, CancellationToken.None);
+        play = await api.GetAsync($"libraries/{Library}/media/{mov.Id}/play?r=1");
+        Assert.Equal((HttpStatusCode.OK, "rendition"), (play.StatusCode, Assert.Single(play.Headers.GetValues(VideoEndpoints.PlayHeader))));
+
         var photo = await MediaAsync(api, "IMG_2041.JPG");
         await ErrorAsync(await api.GetAsync($"libraries/{Library}/media/{photo.Id}/play"), HttpStatusCode.NotFound);
         await ErrorAsync(await api.GetAsync($"libraries/{Library}/media/{photo.Id}/render"), HttpStatusCode.NotFound);

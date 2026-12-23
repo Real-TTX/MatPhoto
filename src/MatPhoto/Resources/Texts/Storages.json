@@ -113,6 +113,7 @@
   "Storages.Error.NotSupported": { "en": "The server does not support this.", "de": "Der Server unterstützt das nicht." },
   "Storages.Error.InsideItself": { "en": "A folder cannot go into itself.", "de": "Ein Ordner kann nicht in sich selbst." },
   "Storages.Error.TooLarge": { "en": "Too large: larger than allowed, or there is not enough space.", "de": "Zu groß: größer als erlaubt, oder es ist nicht genug Platz." },
+  "Storages.Error.Full": { "en": "There is no space left on the server.", "de": "Auf dem Server ist kein Platz mehr." },
   "Storages.Error.FolderMissing": { "en": "The folder of the storage location does not exist on the server.", "de": "Der Ordner des Speicherorts existiert auf dem Server nicht." },
   "Storages.Error.Worded": { "en": "Something went wrong.", "de": "Etwas ist schiefgegangen." },
   "Storages.Error.Remote": { "en": "The server answered with an error.", "de": "Der Server hat mit einem Fehler geantwortet." },

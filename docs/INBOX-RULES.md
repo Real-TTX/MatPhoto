@@ -228,6 +228,6 @@ model it was made by (MatPhoto: `Media.EmbeddingModel`); a swap makes them again
 - **"Abgelehnt" is the mark of a throwaway photo** (decided 9.12.2026): one gesture, Lightroom understands it. A photo culled with *Abgelehnt* in Lightroom
   leaves the timeline too – that is what Lightroom's reject means as well.
 - The timer is **off** by default.
-- MatPhoto's web has no page of the trash: its menu shows *Abgelehnt* below *Duplikate* (built 9.12.2026). X in the web's viewer always rejects (Lightroom's key;
+- MatPhoto's web shows *Abgelehnt* below *Duplikate* (built 9.12.2026) and *Papierkorb* below it (23.12.2026). X in the web's viewer always rejects (Lightroom's key;
   before it switched the reject off again), U takes the flag away; in the grid P, X and U act on the selection or the tile with the focus (X selected a tile before).
 - The image model is SigLIP 2 base (the user, 10.12.2026, after [INBOX-MODEL-TEST.md](INBOX-MODEL-TEST.md)); the first pair (CLIP) was swapped the same day.

@@ -33,9 +33,13 @@ public sealed record ApiBackupPage(IReadOnlyList<ApiBackupItem> Items, string? N
 /// <summary>
 /// A folder of an import folder with new files (the top of the page Import): <c>kind</c> <c>web</c>, <c>device</c> or <c>other</c> (nobody's: administrators);
 /// <c>count</c> the files no import holds, <c>held</c> those an import holds, <c>review</c> the token of the account's open review of it (Weiter prüfen) or null.
+/// Of a device: a Live Photo counts once, <c>periods</c> are its years (the newest first), <c>autoSort</c> whether it is sorted by itself.
 /// </summary>
 public sealed record ApiWaitingFolder(string Library, string LibraryName, string Path, string Name, string Kind, string? Device, string? DeviceName, int Count, long Bytes, bool Owned,
-    string? Review = null, int Held = 0);
+    string? Review = null, int Held = 0, IReadOnlyList<ApiWaitingPeriod>? Periods = null, bool? AutoSort = null);
+
+/// <summary>A year of the waiting files of a device (<c>backup/sort { year }</c>): <c>review</c> the open review of that year alone.</summary>
+public sealed record ApiWaitingPeriod(int Year, int Count, string? Review, int Held);
 
 /// <summary>What a device asks about its files (<c>backup/known</c>).</summary>
 public sealed record ApiKnownInput(IReadOnlyList<ApiKnownQuestion>? Items);
@@ -323,7 +327,20 @@ public static partial class AppLibrary
     public static async Task<IReadOnlyList<ApiWaitingFolder>> WaitingFoldersAsync(AppDbContext db, StorageConnections connections, long userId, CancellationToken ct = default)
         => (await ImportFolders.WaitingAsync(db, connections, userId, ct)).Select(f => new ApiWaitingFolder(IdText(f.StorageId), f.StorageName, f.Path, f.Name,
             f.Kind switch { ImportFolderKind.Web => "web", ImportFolderKind.Device => "device", _ => "other" }, f.DeviceId is { } device ? IdText(device) : null, f.DeviceName,
-            f.Count, f.Bytes, f.Owned, f.Review?.ToString("n"), f.Held)).ToList();
+            f.Count, f.Bytes, f.Owned, f.Review?.ToString("n"), f.Held, f.Periods?.Select(p => new ApiWaitingPeriod(p.Year, p.Count, p.Review?.ToString("n"), p.Held)).ToList(),
+            f.AutoSort)).ToList();
+
+    /// <summary>The year of a body (<c>backup/sort { "year": 2025 }</c>): null when it has none; not ok when it is no year.</summary>
+    public static (int? Year, bool Ok) YearOf(JsonElement body)
+    {
+        var found = body.ValueKind == JsonValueKind.Object ? body.EnumerateObject().Where(p => p.Name.Equals("year", StringComparison.OrdinalIgnoreCase)).Select(p => p.Value).ToList() : [];
+        return found switch
+        {
+            [] or [{ ValueKind: JsonValueKind.Null }] => (null, true),
+            [{ ValueKind: JsonValueKind.Number } value] when value.TryGetInt32(out var year) && year is > 1800 and < 2200 => (year, true),
+            _ => (null, false),
+        };
+    }
 
     /// <summary>
     /// The ids of a body (<c>{ "items": ["12", 13] }</c>, strings or numbers): null when there is no such list or an id is none; an empty list when
@@ -396,6 +413,23 @@ public static partial class AppLibrary
     /// <summary>A moment a device sent (<c>takenDate</c>, <c>modified</c>): ISO 8601, without a zone counted as UTC; null when it is none.</summary>
     public static DateTimeOffset? MomentOf(string? text)
         => DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var moment) && moment.Year is > 1900 and < 2200 ? moment : null;
+
+    /// <summary>The most characters of <c>albums</c>, the names of the phone's albums a file is in.</summary>
+    public const int MaxPhoneAlbums = 32 * 1024;
+
+    /// <summary>The names of <c>albums</c> (a JSON list of texts), empty ones left out; null when it is none.</summary>
+    public static List<string>? PhoneAlbumsOf(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<List<string?>>(json)?.Select(name => name?.Trim() ?? string.Empty).Where(name => name.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(50).ToList();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>The words of the field of a backup that is not what was expected.</summary>
     public static string BackupFieldText(string? field) => Text.T("Api.Error.BackupField", field ?? "?");

@@ -10,10 +10,11 @@ namespace MatPhoto.Services.Library;
 /// A folder of an import folder with files that wait to be sorted (the top of the page Import, <c>import/waiting</c>): a web upload, the backup of a device, or – for
 /// an administrator – a folder nobody owns (<paramref name="Owned"/> false, no <paramref name="Kind"/>). <paramref name="Count"/> leaves out the files an import
 /// that has not ended holds (<paramref name="Held"/>); <paramref name="Review"/>: the import of the person that is not done with it (collecting, analysing, in
-/// review) – the person goes on there (Weiter prüfen) –, <paramref name="ReviewState"/> how far it is.
+/// review) – the person goes on there (Weiter prüfen) –, <paramref name="ReviewState"/> how far it is. The backup of a device says its years besides
+/// (<paramref name="Periods"/>, the newest first), counts a Live Photo once, and whether it is sorted by itself (<paramref name="AutoSort"/>).
 /// </summary>
 public sealed record WaitingFolder(long StorageId, string StorageName, string Path, string Name, ImportFolderKind? Kind, long? DeviceId, string? DeviceName, int Count, long Bytes,
-    bool Owned, int Held = 0, Guid? Review = null, ImportState? ReviewState = null);
+    bool Owned, int Held = 0, Guid? Review = null, ImportState? ReviewState = null, IReadOnlyList<WaitingPeriod>? Periods = null, bool? AutoSort = null);
 
 /// <summary>The import folder of a library as its tab Import shows it: the folder (null: none) and why there can be none.</summary>
 public sealed record ImportFolderSetting(long StorageId, string Name, string? Path, bool IsLibrary, bool IsReadOnly);
@@ -135,23 +136,36 @@ public static class ImportFolders
     /// <summary>
     /// The newest import of a person that is not done with a folder of an import folder of a library (collecting, analysing or in review; its source is the
     /// folder, a folder in it or a folder it lies in), or null: the review where the person goes on (Weiter prüfen) instead of a second import of the same files.
+    /// <paramref name="files"/>: only when it holds one of them (the review of the whole folder has nothing of a year that came later). A portion of the automatic
+    /// sorting being analysed is nobody's review – unless <paramref name="allHeld"/>: then it is what became of the files.
     /// </summary>
-    public static async Task<Guid?> OpenReviewAsync(AppDbContext db, long userId, long storageId, string folder, CancellationToken ct = default)
-        => ReviewOf(await OpenReviewsAsync(db, userId, storageId, ct), folder)?.Token;
+    public static async Task<Guid?> OpenReviewAsync(AppDbContext db, long userId, long storageId, string folder, CancellationToken ct = default, IReadOnlyCollection<string>? files = null,
+        bool allHeld = false)
+    {
+        foreach (var review in (await OpenReviewsAsync(db, userId, storageId, ct, allHeld)).Where(r => Covers(r, folder)))
+        {
+            if (files is null || await db.ImportItems.AnyAsync(i => i.ImportSession!.Token == review.Token && files.Contains(i.SourcePath), ct))
+            {
+                return review.Token;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>The imports of a person that are not done with folders of the import folder of a library, newest first.</summary>
-    private static async Task<List<OpenReview>> OpenReviewsAsync(AppDbContext db, long userId, long storageId, CancellationToken ct)
-        => (await db.ImportSessions.AsNoTracking().Where(s => s.UserId == userId && s.SourceStorageId == storageId && s.Inbox && Open.Contains(s.State))
+    private static async Task<List<OpenReview>> OpenReviewsAsync(AppDbContext db, long userId, long storageId, CancellationToken ct, bool automatic = false)
+        => (await db.ImportSessions.AsNoTracking().Where(s => s.UserId == userId && s.SourceStorageId == storageId && s.Inbox && Open.Contains(s.State)
+                && (automatic || !s.Automatic || s.State == ImportState.Review))
             .OrderByDescending(s => s.CreateDate).ThenByDescending(s => s.Id).Select(s => new { s.Token, s.SourcePath, s.State }).ToListAsync(ct))
             .Select(s => new OpenReview(s.Token, (s.SourcePath ?? string.Empty).Trim('/'), s.State)).ToList();
 
     private sealed record OpenReview(Guid Token, string Path, ImportState State);
 
-    private static OpenReview? ReviewOf(List<OpenReview> reviews, string folder)
-    {
-        var path = folder.Trim('/');
-        return reviews.FirstOrDefault(r => r.Path.Length > 0 && (Below(path, r.Path) || Below(r.Path, path)));
-    }
+    private static OpenReview? ReviewOf(List<OpenReview> reviews, string folder) => reviews.FirstOrDefault(r => Covers(r, folder));
+
+    private static bool Covers(OpenReview review, string folder)
+        => folder.Trim('/') is var path && review.Path.Length > 0 && (Below(path, review.Path) || Below(review.Path, path));
 
     /// <summary>Whether a person may import a folder below the import folder: their own (by its record), or one nobody owns when they are an administrator.</summary>
     public static async Task<bool> MayImportAsync(AppDbContext db, long userId, long storageId, string top, CancellationToken ct = default)
@@ -185,13 +199,19 @@ public static class ImportFolders
             foreach (var folder in records.Where(f => f.UserId == userId && f.DeviceId is not null).OrderBy(f => f.Path, StringComparer.CurrentCultureIgnoreCase))
             {
                 var files = await db.BackupItems.Where(b => b.DeviceId == folder.DeviceId && b.StorageId == storage.Id && b.State == BackupState.Waiting && b.Path != null)
-                    .Select(b => new { b.Path, b.Size }).ToListAsync(ct);
-                var free = files.Where(f => !held.Contains(f.Path!)).ToList();
+                    .Select(b => new BackupItem { Path = b.Path, Size = b.Size, Asset = b.Asset, TakenDate = b.TakenDate, CreateDate = b.CreateDate }).ToListAsync(ct);
+                var photos = files.GroupBy(f => f.Asset, StringComparer.Ordinal).Select(g => (Year: BackupPeriods.YearOf(g.First()), Free: g.Any(f => !held.Contains(f.Path!)))).ToList();
                 var review = ReviewOf(reviews, folder.Path);
-                if (free.Count > 0 || review is not null)
+                if (photos.Any(p => p.Free) || review is not null)
                 {
+                    var years = photos.GroupBy(p => p.Year).OrderByDescending(g => g.Key).Select(g =>
+                    {
+                        var own = reviews.FirstOrDefault(r => string.Equals(r.Path, $"{folder.Path}/{g.Key}", StringComparison.OrdinalIgnoreCase));
+                        return new WaitingPeriod(g.Key, g.Count(p => p.Free), own?.Token, g.Count(p => !p.Free), own?.State);
+                    }).ToList();
                     result.Add(new WaitingFolder(storage.Id, storage.Name, folder.Path, AlbumNames.FolderName(folder.Path), ImportFolderKind.Device, folder.DeviceId,
-                        folder.Device?.Name, free.Count, free.Sum(f => f.Size), true, files.Count - free.Count, review?.Token, review?.State));
+                        folder.Device?.Name, photos.Count(p => p.Free), files.Where(f => !held.Contains(f.Path!)).Sum(f => f.Size), true, photos.Count(p => !p.Free), review?.Token, review?.State,
+                        years, folder.Device?.AutoSort));
                 }
             }
 
@@ -381,32 +401,139 @@ public static class ImportFolders
     }
 
     /// <summary>
-    /// Writes a file of the data volume into a folder of a storage under its name, or – when that is taken – <c>name (2).ext</c> …, never over a file there.
-    /// Answers the path written.
+    /// Writes a file of the data volume into a folder of a storage under its name, or – when that is taken – <c>name (2).ext</c> …, never over a file there, whole
+    /// or not at all (<see cref="WriteWholeAsync"/>), with the time <paramref name="modified"/>. Answers the path written. <paramref name="taken"/>: a name
+    /// something else still goes by, though no file has it any more.
     /// </summary>
-    internal static async Task<string> WriteFreeAsync(IStorageProvider provider, string folder, string fileName, string localFile, CancellationToken ct)
+    internal static async Task<string> WriteFreeAsync(IStorageProvider provider, string folder, string fileName, string localFile, DateTime modified, CancellationToken ct,
+        Func<string, Task<bool>>? taken = null)
     {
-        var name = AlbumNames.Clean(fileName, AlbumNames.MaxFileName);
+        await using var content = File.OpenRead(localFile);
+        return await WritePartAsync(provider, folder, content, content.Length, modified,
+            part => MoveFreeAsync(provider, part, folder, AlbumNames.Clean(fileName, AlbumNames.MaxFileName), ct, taken), ct);
+    }
+
+    /// <summary>
+    /// Writes a file under a hidden temporary name beside its place and gives it its name when every byte is there: a copy that breaks off never lies there under
+    /// the name of a photo, and leaves nothing behind. Never over a file there.
+    /// </summary>
+    internal static Task WriteWholeAsync(IStorageProvider provider, string path, Stream content, long length, DateTime? modified, CancellationToken ct)
+        => WritePartAsync(provider, AlbumNames.ParentOf(path), content, length, modified, async part =>
+        {
+            await provider.MoveAsync(part, path, overwrite: false, ct);
+            return path;
+        }, ct);
+
+    private static async Task<string> WritePartAsync(IStorageProvider provider, string folder, Stream content, long length, DateTime? modified, Func<string, Task<string>> place,
+        CancellationToken ct)
+    {
+        var name = $"{PartStart}{Guid.NewGuid():n}{PartEnd}";
+        var part = folder.Length == 0 ? name : $"{folder}/{name}";
+        string path;
+        try
+        {
+            await provider.WriteAsync(part, content, length, overwrite: false, ct);
+            if (!BackupService.IsWhole(provider, await provider.GetAsync(part, ct), length))
+            {
+                throw new StorageException(StorageError.Remote);
+            }
+
+            path = await place(part);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                if (await provider.GetAsync(part, CancellationToken.None) is not null)
+                {
+                    await provider.DeleteAsync(part, CancellationToken.None);
+                }
+            }
+            catch (Exception)
+            {
+                // the storage is gone: the part goes with a later scan (RemovePartsAsync)
+            }
+
+            var error = await StorageErrors.OfWriteAsync(provider, ex, length);
+            if (ReferenceEquals(error, ex))
+            {
+                throw;
+            }
+
+            throw error;
+        }
+
+        try
+        {
+            if (modified is { } time && provider.LocalPathOf(path) is { } local)
+            {
+                File.SetLastWriteTimeUtc(local, DateTime.SpecifyKind(time, DateTimeKind.Utc));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // a mount that takes no times: the file is there all the same
+        }
+
+        return path;
+    }
+
+    private const string PartStart = ".matphoto-";
+    private const string PartEnd = ".tmp"; // not .part: Nextcloud and ownCloud refuse such a name
+
+    /// <summary>Deletes what a server stopped in the middle of a copy left among the files listed (<see cref="WriteWholeAsync"/>): not touched for a day.</summary>
+    internal static async Task RemovePartsAsync(IStorageProvider provider, IEnumerable<StorageEntry> entries, CancellationToken ct)
+    {
+        foreach (var entry in entries.Where(IsOldPart))
+        {
+            try
+            {
+                await provider.DeleteAsync(entry.Path, ct);
+            }
+            catch (StorageException ex)
+            {
+                StorageErrors.Write(log => log.LogInformation("The unfinished copy {Path} stays: {Message}", entry.Path, StorageErrors.Message(ex)));
+            }
+        }
+    }
+
+    internal static bool IsOldPart(StorageEntry entry)
+        => !entry.IsFolder && entry.Name.StartsWith(PartStart, StringComparison.Ordinal) && entry.Name.EndsWith(PartEnd, StringComparison.Ordinal)
+            && entry.Modified > DateTime.UnixEpoch && entry.Modified < DateTime.UtcNow.AddDays(-1); // a server that names no time: perhaps written just now
+
+    /// <summary>Moves a file of a storage into a folder under a name, or – when that is taken – <c>name (2).ext</c> …, never over a file there. Answers its new path.</summary>
+    internal static async Task<string> MoveFreeAsync(IStorageProvider provider, string from, string folder, string name, CancellationToken ct,
+        Func<string, Task<bool>>? taken = null)
+    {
         var stem = Path.GetFileNameWithoutExtension(name);
         var extension = Path.GetExtension(name);
         for (var n = 1; n < 1000; n++)
         {
             var candidate = n == 1 ? name : $"{stem} ({n}){extension}";
             var path = folder.Length == 0 ? candidate : $"{folder}/{candidate}";
-            if (await provider.GetAsync(path, ct) is not null)
+            if (await provider.GetAsync(path, ct) is not null || (taken is not null && await taken(path)))
             {
                 continue;
             }
 
             try
             {
-                await using var content = File.OpenRead(localFile);
-                await provider.WriteAsync(path, content, content.Length, overwrite: false, ct);
+                await provider.MoveAsync(from, path, overwrite: false, ct);
                 return path;
             }
             catch (StorageException ex) when (ex.Code == StorageError.Conflict)
             {
                 // written by another request a moment ago: the next name
+            }
+            catch (StorageException) when (!ct.IsCancellationRequested)
+            {
+                // the answer of a remote server got lost: moved all the same?
+                if (await provider.GetAsync(from, ct) is null && await provider.GetAsync(path, ct) is not null)
+                {
+                    return path;
+                }
+
+                throw;
             }
         }
 
@@ -480,6 +607,9 @@ public static class ImportFolders
         if (old is not null && folder is not null && !string.Equals(old, folder, StringComparison.Ordinal))
         {
             var provider = connections.Create(storage);
+
+            // the folder and the records of its files together: the daily look at the backups would let go of files whose folder has another name already
+            using var change = await LibraryChanges.BeginAsync(db, storageId, ct);
             try
             {
                 if (await provider.GetAsync(old, ct) is { IsFolder: true })
@@ -490,7 +620,7 @@ public static class ImportFolders
                     }
 
                     await StorageFolders.EnsureAsync(provider, AlbumNames.ParentOf(folder), ct);
-                    await provider.MoveAsync(old, folder, overwrite: false, ct);
+                    await provider.MoveAsync(old, folder, overwrite: false, CancellationToken.None);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -498,13 +628,13 @@ public static class ImportFolders
                 return Outcome<string?>.Fail(StorageErrors.Message(ex), "ImportPath");
             }
 
-            await MovePathsAsync(db, storageId, old, folder, ct);
+            await MovePathsAsync(db, storageId, old, folder, CancellationToken.None);
         }
 
         storage.ImportPath = folder ?? string.Empty;
         storage.UpdateState = SoftEntity.Updated;
         ActivityLog.Add(db, adminId, "storage", storage.Name, "import folder: " + (folder ?? "-"), storageId: storageId);
-        await db.SaveChangesAsync(ct);
+        await db.SaveChangesAsync(CancellationToken.None);
         return Outcome<string?>.Success(folder);
     }
 
@@ -515,7 +645,7 @@ public static class ImportFolders
         var cut = old.Length;
         await db.ImportFolders.Where(f => f.StorageId == storageId && f.Path.StartsWith(below))
             .ExecuteUpdateAsync(u => u.SetProperty(f => f.Path, f => folder + f.Path.Substring(cut)), ct);
-        await db.BackupItems.Where(b => b.StorageId == storageId && b.State == BackupState.Waiting && b.Path!.StartsWith(below))
+        await db.BackupItems.Where(b => b.StorageId == storageId && (b.State == BackupState.Waiting || b.State == BackupState.There) && b.Path!.StartsWith(below))
             .ExecuteUpdateAsync(u => u.SetProperty(b => b.Path, b => folder + b.Path!.Substring(cut)), ct);
         await db.ImportItems.Where(i => i.ImportSession!.SourceStorageId == storageId && i.ImportSession.Inbox && Active.Contains(i.ImportSession.State) && i.SourcePath.StartsWith(below))
             .ExecuteUpdateAsync(u => u.SetProperty(i => i.SourcePath, i => folder + i.SourcePath.Substring(cut)), ct);

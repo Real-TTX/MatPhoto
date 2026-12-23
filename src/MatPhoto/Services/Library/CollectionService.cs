@@ -228,6 +228,11 @@ public static class CollectionService
         }
 
         collection.UpdateState = SoftEntity.Updated;
+        if (order.Count > 0)
+        {
+            collection.UpdateDate = DateTime.UtcNow; // the apps learn of a list by its revision, which only a change of its own row raises
+        }
+
         await db.SaveChangesAsync(ct);
         return order.Count;
     }
@@ -249,6 +254,11 @@ public static class CollectionService
         }
 
         collection.UpdateState = SoftEntity.Updated;
+        if (removed > 0)
+        {
+            collection.UpdateDate = DateTime.UtcNow; // see AddAsync
+        }
+
         await db.SaveChangesAsync(ct);
         return removed;
     }

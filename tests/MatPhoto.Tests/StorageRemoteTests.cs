@@ -107,6 +107,10 @@ public sealed class StorageRemoteTests : IDisposable
             var names = (await provider.ListAsync($"{top}/new/deep", None)).Select(e => e.Name).Order(StringComparer.Ordinal).ToArray();
             Assert.Equal(new[] { "a.txt", "b.txt" }, names); // no temporary names left
 
+            // eight at once into a month nobody has made yet, as a phone sends its photos: SFTP answers the second "make this folder" with a bare "Failure"
+            await Task.WhenAll(Enumerable.Range(0, 8).Select(i => WriteAsync(provider, $"{top}/2026/2026.12/{i}.txt", Text("x"), 1, overwrite: false, None)));
+            Assert.Equal(8, (await provider.ListAsync($"{top}/2026/2026.12", None)).Count);
+
             var a = await provider.GetAsync($"{top}/new/deep/a.txt", None);
             Assert.NotNull(a);
             Assert.Equal(10, a.Size);

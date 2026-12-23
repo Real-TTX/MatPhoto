@@ -91,7 +91,21 @@ export function debounce(fn, ms) {
   return run;
 }
 
-/** A toast of the toolkit. */
-export function toast(message, tone = 'info') {
-  if (window.MatUi?.toast) window.MatUi.toast(message, { tone });
+/** A toast of the toolkit; <actions> are a link ({ text, href }) or a button ({ text, run }) under its text, and it stays longer for them. */
+export function toast(message, tone = 'info', actions = []) {
+  if (!window.MatUi?.toast) return;
+  window.MatUi.toast(message, { tone, timeout: actions.length ? 12000 : undefined });
+  if (!actions.length) return;
+  const node = [...document.querySelectorAll('.mat-toast')].at(-1);
+  node?.querySelector('.mat-alert__body')?.append(el('div', { class: 'md-toast__actions' }, actions.map(a => a.href
+    ? el('a', { class: 'mat-btn mat-btn--secondary mat-btn--sm', href: a.href, text: a.text })
+    : el('button', { type: 'button', class: 'mat-btn mat-btn--secondary mat-btn--sm', text: a.text, onclick: () => { node.querySelector('.mat-alert__close')?.click(); a.run(); } }))));
 }
+
+/** A toast on the page that opens next. */
+toast.next = (message, tone = 'info') => { try { sessionStorage.setItem('md-toast', JSON.stringify([message, tone])); } catch { /* no storage: no message */ } };
+try {
+  const waiting = JSON.parse(sessionStorage.getItem('md-toast') || 'null');
+  sessionStorage.removeItem('md-toast');
+  if (waiting) toast(waiting[0], waiting[1]);
+} catch { /* no storage */ }

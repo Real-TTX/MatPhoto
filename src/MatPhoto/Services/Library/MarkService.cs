@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace MatPhoto.Services.Library;
 
-/// <summary>How a change of the library ended (the app API turns it into 200, 400, 403, 404, 409).</summary>
+/// <summary>How a change of the library ended (the app API turns it into 200, 400, 403, 404, 409, 500, 507).</summary>
 public enum ChangeStatus
 {
     Ok,
@@ -24,6 +24,9 @@ public enum ChangeStatus
 
     /// <summary>The storage refused or failed (the message says what it said).</summary>
     Failed,
+
+    /// <summary>The storage has no room for it (507, the field <c>space</c>).</summary>
+    Full,
 }
 
 /// <summary>The answer of a change of the library: the value, or why not (a message for people, the field it is about).</summary>
@@ -34,6 +37,12 @@ public sealed record LibraryChange<T>(ChangeStatus Status, T? Value = default, s
     public static LibraryChange<T> Success(T value) => new(ChangeStatus.Ok, value);
 
     public static LibraryChange<T> Fail(ChangeStatus status, string? message = null, string? field = null) => new(status, default, message, field);
+
+    /// <summary>A storage that failed in the words for people; a full one says so (<see cref="ChangeStatus.Full"/>).</summary>
+    public static LibraryChange<T> Failed(Exception ex, string? field = null)
+        => StorageErrors.Classify(ex).Code == StorageError.Full
+            ? Fail(ChangeStatus.Full, StorageErrors.Message(ex), "space")
+            : Fail(ChangeStatus.Failed, StorageErrors.Message(ex), field);
 }
 
 /// <summary>

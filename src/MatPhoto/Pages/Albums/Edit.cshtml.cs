@@ -12,11 +12,14 @@ namespace MatPhoto.Pages.Albums;
 /// <summary>
 /// Create or change an album. The album is a folder: its name is the date and the title (<c>2023.11.09 Hochzeit Julius</c>), a new album makes the folder in the
 /// chosen storage and folder, a new name and another folder it lies in ("Liegt in": a folder or an album of the same storage) move the folder in one step. The
-/// folder field suggests the folders of the storage (a datalist; free text stays possible). Delete moves the folder into the trash folder of the storage.
+/// place is chosen in the picker of the albums (album-picker.js), a new folder is typed there. Delete moves the folder into the trash folder of the storage.
 /// </summary>
 public sealed class EditModel(AppDbContext db, StorageConnections connections, LibrarySettings settings) : AppPageModel
 {
     [BindProperty(SupportsGet = true)] public long? Id { get; set; }
+
+    /// <summary>"Neues Album hier": the album a new one goes into.</summary>
+    [BindProperty(SupportsGet = true)] public long? In { get; set; }
 
     [BindProperty] public string StorageId { get; set; } = string.Empty;
 
@@ -29,7 +32,7 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections, L
     [BindProperty] public string ParentFolderShown { get; set; } = string.Empty;
 
     /// <summary>
-    /// Whether the folder field holds one of the folders the page offered (album-folders.js sets it when the form is sent): such a folder was there when the page
+    /// Whether the folder field holds one of the folders of the picker (album-folders.js) or the album of <see cref="In"/>: such a folder was there when the page
     /// was made, and gone now it is not made again (<see cref="AlbumInput.ParentOffered"/>).
     /// </summary>
     [BindProperty] public bool ParentFolderOffered { get; set; }
@@ -52,11 +55,9 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections, L
 
     public List<Choice> Storages { get; private set; } = [];
 
-    /// <summary>
-    /// The suggestions of the folder field, per storage (the id of the datalist is <c>album-folders-&lt;storage&gt;</c>; it names the storage for the hint
-    /// "lies in", which follows the storage chosen and the folder typed: album-folders.js).
-    /// </summary>
-    public List<(string StorageId, string StorageName, IReadOnlyList<string> Folders)> FolderLists { get; private set; } = [];
+    /// <summary>The names of the storages the album can lie in by their ids (JSON), for the hint "lies in" (album-folders.js).</summary>
+    public string StorageNames => System.Text.Json.JsonSerializer.Serialize(
+        _album is { } a ? new Dictionary<string, string> { [StorageId] = a.StorageName } : Storages.ToDictionary(s => s.Value, s => s.Label));
 
     /// <summary>The name of the folder after the save: its own while the date and the title are as they are (<see cref="AlbumNames.NameFor"/>).</summary>
     public string Example => _album is { Path.Length: > 0 } a
@@ -100,7 +101,7 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections, L
             Title = album.Title;
             Description = album.Description ?? string.Empty;
             ParentFolder = ParentFolderShown = AlbumNames.ParentOf(album.Path);
-            await ShowAsync(album);
+            Show(album);
             return Page();
         }
 
@@ -111,6 +112,12 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections, L
         }
 
         StorageId = Storages[0].Value;
+        if (In is { } into && await AlbumService.GetAsync(db, UserId, into, HttpContext.RequestAborted) is { CanEdit: true } above
+            && above.StorageId.ToString(CultureInfo.InvariantCulture) is var library && Storages.Any(s => s.Value == library))
+        {
+            (StorageId, ParentFolder, ParentFolderOffered) = (library, above.Path, true);
+        }
+
         Date = Dates.Iso(Today);
         Heading = Text.T("Albums.New");
         return Page();
@@ -142,7 +149,7 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections, L
                 }
 
                 errors.ForEach(e => ModelState.AddModelError(e.Field, e.Message));
-                await ShowAsync(now);
+                Show(now);
                 return Page();
             }
 
@@ -191,7 +198,7 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections, L
     public static string? ParentToSave(AlbumDetail? album, string? field, string? shown)
         => album is { Path.Length: > 0 } && !string.Equals(field ?? string.Empty, shown ?? string.Empty, StringComparison.Ordinal) ? field ?? string.Empty : null;
 
-    private async Task ShowAsync(AlbumDetail album)
+    private void Show(AlbumDetail album)
     {
         Heading = album.Title.Length > 0 ? album.Title : album.Name;
         FolderName = album.Name;
@@ -199,21 +206,11 @@ public sealed class EditModel(AppDbContext db, StorageConnections connections, L
         IsRoot = album.Path.Length == 0;
         StorageId = album.StorageId.ToString(CultureInfo.InvariantCulture);
         _album = album;
-        if (!IsRoot)
-        {
-            // never the album itself or what lies below it
-            FolderLists = [(StorageId, album.StorageName, await AlbumService.FoldersAsync(db, UserId, album.StorageId, album.Path, HttpContext.RequestAborted))];
-        }
     }
 
     private async Task LoadTargetsAsync()
     {
         var targets = await AlbumService.TargetsAsync(db, UserId, HttpContext.RequestAborted);
         Storages = targets.Select(g => new Choice(g.Id.ToString(CultureInfo.InvariantCulture), g.Name, Services.Storages.StorageAdmin.KindName(g.Kind))).ToList();
-        FolderLists = [];
-        foreach (var target in targets)
-        {
-            FolderLists.Add((target.Id.ToString(CultureInfo.InvariantCulture), target.Name, await AlbumService.FoldersAsync(db, UserId, target.Id, ct: HttpContext.RequestAborted)));
-        }
     }
 }

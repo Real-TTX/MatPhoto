@@ -144,14 +144,24 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   }
   const reviewUrl = page.url().split('#')[0];
   const groupsOf = () => page.locator('.md-group').evaluateAll(s => s.map(g => ({
-    id: g.dataset.group, title: g.querySelector('[data-group-title]').textContent.trim(), files: g.querySelectorAll('[data-kind="group"]').length, action: g.dataset.action })));
+    id: g.dataset.group, title: g.querySelector('[data-group-title]').textContent.trim(), action: g.dataset.action,
+    files: JSON.parse(document.querySelector('[data-review-files]').textContent).groups[g.dataset.group].length })));
+  // the tiles of an album are made when it comes near the window
+  const ready = async (p = page) => {
+    for (const strip of await p.locator('.md-group [data-import-strip]').all()) {
+      await strip.scrollIntoViewIfNeeded();
+      await strip.locator('.md-strip__item').first().waitFor();
+    }
+    await p.locator('.md-group').first().scrollIntoViewIfNeeded();
+  };
   // a select of the toolkit (a picker): open it, choose
   const pick = async (id, value) => {
     const wrap = page.locator(`#${id}`).locator('xpath=ancestor::div[contains(concat(" ", @class, " "), " mat-picker ")][1]');
     await wrap.locator('.mat-picker__trigger').click();
     await wrap.locator(`.mat-picker__option[data-value="${value}"]`).click();
   };
-  const submitted = async click => { await Promise.all([page.waitForNavigation(), click()]); await page.waitForSelector('.md-group'); };
+  const submitted = async click => { await Promise.all([page.waitForNavigation(), click()]); await page.waitForSelector('.md-group'); await ready(); };
+  await ready();
   let groups = await groupsOf();
   log('suggested', groups);
   const [munich, berlin] = groups.filter(g => g.files >= 6);
@@ -220,7 +230,7 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   await page.waitForTimeout(300);
   await shot('web-review-selection');
   await page.locator('[data-menu-toggle="review-move-menu"]').click();
-  await submitted(() => page.locator(`#review-move-menu [data-move-to="${screenshots.id}"]`).click());
+  await submitted(() => page.locator(`#review-move-menu [data-album="${screenshots.id}"]`).click());
   groups = await groupsOf();
   check(groups.find(g => g.id === screenshots.id)?.files === screenshots.files + 1, 'the photo moved into the other album');
   check(groups.find(g => g.id === berlin.id)?.action === 'skip', 'the skip was saved before the move');
@@ -233,14 +243,14 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   await boxes(munich.id).nth(2).click({ modifiers: ['Shift'] });
   check(await page.locator('[data-sel-count]').textContent() === '3 ausgewählt', 'Shift selects a range');
   await page.locator('[data-menu-toggle="review-move-menu"]').click();
-  await submitted(() => page.locator('#review-move-menu [data-move-to="new"]').click());
+  await submitted(() => page.locator('#review-move-menu [data-album="new"]').click());
   const before = groups;
   groups = await groupsOf();
   const added = groups.find(g => !before.some(b => b.id === g.id));
   check(added && added.files === 3 && groups.length === before.length + 1, 'Neues Album aus Auswahl makes an album of the three');
   check(page.url().endsWith(`#group-${added?.id}`), 'the page shows the new album');
-  await page.locator(`[data-menu-toggle="group-menu-${added.id}"]`).click();
-  await submitted(() => page.locator(`#group-menu-${added.id} button[value="${added.id}:${munich.id}"]`).click());
+  await page.locator(`#group-${added.id} [data-menu-toggle="review-merge-menu"]`).click();
+  await submitted(() => page.locator(`#review-merge-menu [data-album="${munich.id}"]`).click());
   groups = await groupsOf();
   check(groups.length === before.length && groups.find(g => g.id === munich.id)?.files === munich.files - 1, 'Zusammenführen mit merges the album back');
 
@@ -248,7 +258,7 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
   await page.fill('input[name="TargetFolder"]', 'Imports/x');
   await boxes(munich.id).nth(0).check();
   await page.locator('[data-menu-toggle="review-move-menu"]').click();
-  await submitted(() => page.locator(`#review-move-menu [data-move-to="${screenshots.id}"]`).click());
+  await submitted(() => page.locator(`#review-move-menu [data-album="${screenshots.id}"]`).click());
   const action = await page.locator('form[data-import-review]').getAttribute('action');
   check(page.url().includes('handler=Move') && await page.locator('[data-validation-summary]').count() === 1, 'a move into the import folder is refused on the page');
   check(action === new URL(reviewUrl).pathname, 'after a refusal the form posts to the page itself: ' + action);
@@ -271,7 +281,7 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
     log('shot', name);
   };
   await page.goto(reviewUrl);
-  await page.waitForTimeout(800);
+  await ready();
   await page.evaluate(() => document.querySelectorAll('details').forEach(d => { d.open = true; }));
   await whole(page, 'web-review-desktop-light');
   await page.emulateMedia({ colorScheme: 'dark' });
@@ -282,7 +292,8 @@ if (fs.existsSync(inbox) && !fs.existsSync(waiting)) {
     const p3 = await small.newPage();
     p3.on('pageerror', e => errors.push('phone pageerror ' + e.message));
     await p3.goto(reviewUrl);
-    await p3.waitForTimeout(1200);
+    await ready(p3);
+    await p3.waitForTimeout(600);
     await whole(p3, `web-review-phone-${scheme}`);
     if (scheme === 'light') {
       await p3.locator('.md-group [data-select]').nth(1).tap();
