@@ -19,7 +19,7 @@ Nothing is ever deleted for good: "delete" moves into `.matphoto-trash/` of the 
 background after a scan or at once when somebody plays it; the viewer has a player of its own.
 
 Part of the Mat family on **MatPlatform 2.4** (MatDesign `docs/APP-MODEL.md`): MatPhoto **consumes** `identity.oidc` (sign-in through **MatIdentity**) and
-`mail.smtp` (**MatSMTP**), both optional; it **contributes** the launcher Photos (quick actions Import, Albums, Explore, Favourites) and two admin widgets. **People**:
+`mail.smtp` (**MatSMTP**) and `image.edit` (**MatPixel**: "In MatPixel öffnen" in the viewer), all optional; it **contributes** the launcher Photos (quick actions Import, Albums, Explore, Favourites) and two admin widgets. **People**:
 faces are found and grouped into people on the server itself (YuNet + SFace of the OpenCV model zoo with ONNX Runtime, CPU only; off until an administrator switches
 it on); the names are MWG face regions in the sidecars, shared with ThixPhoto, Lightroom and digiKam (`PeopleSidecars`, `docs/APP-API.md`). Other AI features are not part of it yet. **Apps**: the desktop app **ThixPhoto** works on MatPhoto libraries through the API for apps
 (`/api/apps/v1`, device sign-in, bearer tokens; contract: ThixPhoto's `docs/MATPHOTO-API.md`, notes in `docs/APP-API.md`), and so does the iOS app
@@ -151,6 +151,10 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   `BackupSortTests`: the backup of a phone on its way into albums – portions, years, a restart in the middle, never a photo lost, doubled or apart from its
   video –, the review by the API and by its page (a Live Photo as one, a review changed elsewhere refused with nothing saved, any album by its path, a folder
   that cannot be made, 400 albums with 7,000 files saved, merged and imported), a favourite and the albums of the phone.
+  `AppApiTests.Pixel.cs`: "In MatPixel öffnen" against a fake MatPixel (no button without a connection or for a Viewer; the session with the key, the original read, two
+  saves: a copy beside the original with its date, camera, place and words, then its file replaced; the album or the copy moved, renamed, changed by somebody, trashed;
+  a name taken; the right taken, the library read-only, the account off: 403; another photo's token, one that is over: 401; no whole picture 400, too large 413) and the
+  apps' `developed`/`edited`. `PictureExifTests`: the EXIF put into a JPEG and a PNG, the pixels unchanged. `AppApiTests.Albums.cs` also: `media?album=`.
   The host of these tests runs no background service (they scan,
   analyse and import when they mean to).
   `StorageProviderTests`: the local folder as a location, an empty folder removed alone (one with a hidden file stays), the pool, the words of every error, a lock (SMB, WebDAV) is `Locked`, an FTP 550 is AccessDenied
@@ -282,7 +286,7 @@ src/MatPhoto
   Program.cs                 composition root: services, cookie auth (+ MatIdentity), antiforgery header, razor conventions, rate limit, static files, endpoints
   Infrastructure.cs          HealthCheck (--healthcheck), Database.MigrateWithRetry, SecurityHeaders (CSP), MaintenanceService (InstanceService.CleanUpAsync every 6 h)
   Data/                      Entities.cs (User, UserSession, Storage(+StorageAccess), Album, Media (+ marks with RejectedAt, Develop, DevelopHash, SidecarReader, SidecarFailures, Revision),
-                             MediaFavorite, Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item,
+                             MediaFavorite, EditedCopy (the copy an editor made of a photo, its session and the content written last), Collection(+Item; Uid, StorageId, SmartFilter for the collections of apps), Share, DuplicateDismissal, ImportSession/Group/Item,
                              Activity, SystemSetting (+ DevelopKeys, VideoPrepare, VideoCacheGb, FaceGrouping), TrashItem, AppToken, DeviceLink, ImportFolder (a folder of the
                              import folder of a library and whose it is: web | device), Device (a phone of a person by its X-Mat-Device id: library, selection – a text, with `notBackedUp` (INBOX-RULES step 2) up to 400,000 characters –,
                              AutoSort), BackupItem (a file of a device: asset + resource, hash, size, path, Waiting | Imported | There | Discarded, MediaId,
@@ -298,7 +302,7 @@ src/MatPhoto
                              `Imports` for every library that is not read-only – not where albums lie in `Imports` or the default import folder is there; FaceQuality:
                              `Face.AlignError`, `SystemSetting.FaceGrouping`, every photo with faces looked at once more; RejectedAt: `Media.RejectedAt`,
                              `Storage.RejectedTrashDays`, the index of the rejected photos per library, the trigger also counts `RejectedAt`; InboxRules:
-                             `Storage.InboxRules`, `ImportSession.InboxRules/RejectedCount/DiscardedCount`, `ImportGroup.Fate`, `ImportItem.Fate/RuleIndex/RuleDismissed`; DeviceSelectionText: `Device.Selection` a text without a length; ImageModel: `Storage.ImageModel`, `Media.ImageEmbedding` real[] + `EmbeddingState`, `ImportItem.ImageEmbedding`; ImageModelSiglip2: `Media.EmbeddingModel`, CLIP's embeddings emptied; ImportSorting: `BackupItem.SkippedDate`, `ImportItem.TargetStorageId`; BackupHints: `BackupItem.Favorite`, `BackupItem.Albums`)
+                             `Storage.InboxRules`, `ImportSession.InboxRules/RejectedCount/DiscardedCount`, `ImportGroup.Fate`, `ImportItem.Fate/RuleIndex/RuleDismissed`; DeviceSelectionText: `Device.Selection` a text without a length; ImageModel: `Storage.ImageModel`, `Media.ImageEmbedding` real[] + `EmbeddingState`, `ImportItem.ImageEmbedding`; ImageModelSiglip2: `Media.EmbeddingModel`, CLIP's embeddings emptied; ImportSorting: `BackupItem.SkippedDate`, `ImportItem.TargetStorageId`; BackupHints: `BackupItem.Favorite`, `BackupItem.Albums`; EditedCopy: the table)
   Services/Apps/             the API for apps: AppApiEndpoints (/api/apps/v1, thin), AppLibrary (business layer: libraries, pages with a cursor, one photo, the change feed,
                              the heart of the account, collections, the upload; the parts AppLibrary.People/Import/Explore/Backup: the iOS app's people, smart import,
                              Explore and the backup of a device – `backup/*` with the header X-Mat-Device, `import/waiting` – over PeopleService, ImportService,
@@ -312,7 +316,8 @@ src/MatPhoto
                              LibraryService (grids by MediaScope in month buckets, details, favourites, Explore, search, the towns the search suggests), AlbumService (folders: the list – the albums
                              at the top, a search of all –, the page of an album – its crumbs, the albums inside –, the folder suggestions, create, THE move – another
                              name and/or another folder or album, the web's save and the apps' rename –, trash; by path for the apps), CollectionService (lists), ShareService (links for people without an account), DuplicateService (exact + similar,
-                             dismiss), MediaActions (trash, move), AlbumService.Choices (what the picker offers), AlbumService.Moves (a move, a new album of photos, "Rückgängig", a merge: the page
+                             dismiss), EditedCopies (a photo out to an editor and its copy back in: web and apps), PictureExif (the EXIF put into that copy), ImageEditService (the session at
+                             MatPixel and its token), EditEndpoints (/live/media/{id}/edit, /api/v1/edit/{id}/content|copy), MediaActions (trash, move), AlbumService.Choices (what the picker offers), AlbumService.Moves (a move, a new album of photos, "Rückgängig", a merge: the page
                              asks step by step, the apps' `albums/merge` – `MergeAtAsync`, by the paths – does all steps), TrashService (recorded trash: list, the page, restore, empty), RejectedService (the rejected photos: the view Abgelehnt, "Alle in den Papierkorb", the
                              timer of a library), InboxRules + InboxRuleService (the rules of the inbox of a library: JSON, match, reason, read and save), MarkService (marks and development: sidecar first,
                              then the record; the scan's sync of sidecars), Marks (PhotoMarks, DevelopSettings with Merge, MarkFilter), XmpSidecar (FORMAT.md of
@@ -447,6 +452,13 @@ activity `rejected`. A photo put back from the trash that is still rejected gets
 `TrashService.RestoreAsync`, web and apps: sidecar and record – the timer would else trash it again at its next pass; ThixPhoto alike); a reject without a
 moment stays without one. Keys: X rejects, U takes the flag away, P picks – in the viewer and in the grid on the selection or the focused tile; a photo that leaves the
 grid it is shown in goes out of it (the viewer goes on with the next one).
+**A photo in an editor** (MatPixel's `docs/EDIT.md`, `docs/APP-API.md` "A photo in an editor"): `EditedCopies` is the one way out and back, for MatPixel in the browser
+(`ImageEditService`, `EditEndpoints`) and the apps (`…/developed`, `…/edited`). Out: a JPEG, PNG or WebP without a development is the original itself, else a JPEG of quality
+95 in full size, one at a time (`EditedCopies.One` beside the gate of `ImageRenderer`) and never cached; a RAW with `whole` (the camera's JPEG only at 90 % of the sensor, as
+MatPhoto Desktop). Back: a new photo in the album of the original (`Edit.CopyName` in the language of the session, the apps' German) with the shot's EXIF and the words of the original,
+never its development, stars or flag; the next save replaces the file of the copy `EditedCopy` remembers for the session (or that the app names) – only while its content is
+the one written last, else a new copy: a file somebody made is never overwritten. The token (DataProtection, seven days) names photo, person, right, session, language and public
+address; the right is read again at every request. The public address of the photo's page is `/Albums/View/{album}#m{id}`.
 **Rules of the inbox and the fates of the review** (`docs/INBOX-RULES.md`, step 3; the JSON is ThixPhoto's `.thixphoto/inbox-rules.json`): a library keeps its
 rules in `Storage.InboxRules` (null = the default, screenshots suggested; `InboxRules`: parse with the field of the first error, write, `Match` – the first enabled
 rule that fits, every condition named, a list by one entry –, `Reason`; `InboxRuleService`: a person who sees the library reads them, its Editor or an

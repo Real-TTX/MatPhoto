@@ -209,6 +209,7 @@ a.md-card:focus-visible .md-card__media { box-shadow: var(--mat-focus-ring); }
 html.md-viewer-open, html.md-viewer-open body { overflow: hidden; }
 .md-viewer { position: fixed; inset: 0; z-index: 1000; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); background: rgba(0, 0, 0, var(--md-viewer-dim, 1)); color: #f3f2ee; outline: none; }
 .md-viewer[hidden] { display: none; }
+.mat-toasts { z-index: 1001; } /* above the viewer: what it says of a failure would lie behind it */
 .md-viewer__bar { display: flex; align-items: center; gap: var(--mat-space-2); padding: max(var(--mat-space-2), env(safe-area-inset-top)) max(var(--mat-space-3), env(safe-area-inset-right)) var(--mat-space-2) max(var(--mat-space-3), env(safe-area-inset-left)); background: #000; transition: opacity var(--mat-dur) var(--mat-ease); }
 .md-viewer.is-bare .md-viewer__bar, .md-viewer.is-bare .md-viewer__nav { opacity: 0; pointer-events: none; }
 .md-viewer__title { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; }

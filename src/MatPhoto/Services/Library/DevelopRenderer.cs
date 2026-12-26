@@ -67,8 +67,11 @@ public sealed class DevelopRenderer(ThumbnailCache cache, StorageConnections con
         return await task.Value.WaitAsync(ct);
     }
 
-    /// <summary>The photo developed in full size as a JPEG (the download of the developed photo); null when it cannot be read.</summary>
-    public async Task<byte[]?> FullAsync(Media media, CancellationToken ct)
+    /// <summary>
+    /// The photo developed in full size as a JPEG (the download of the developed photo); null when it cannot be read. <paramref name="whole"/>: for an editor – every
+    /// pixel of a RAW (<see cref="ImageRenderer.Decode"/>).
+    /// </summary>
+    public async Task<byte[]?> FullAsync(Media media, CancellationToken ct, int quality = 92, bool whole = false)
     {
         if (media.Storage is null || media.Type != MediaType.Photo)
         {
@@ -81,11 +84,11 @@ public sealed class DevelopRenderer(ThumbnailCache cache, StorageConnections con
         {
             return await ImageRenderer.GatedAsync(() =>
             {
-                var image = Load(bytes, media.Path, 0);
+                var image = Load(bytes, media.Path, 0, whole);
                 image = DevelopEngine.Develop(image, develop);
                 using (image)
                 {
-                    return ImageRenderer.Jpeg(image, 92);
+                    return ImageRenderer.Jpeg(image, quality);
                 }
             }, ct);
         }
@@ -127,7 +130,7 @@ public sealed class DevelopRenderer(ThumbnailCache cache, StorageConnections con
     }
 
     /// <summary>The picture of a file as it is shown (turned by the camera, sRGB, on white).</summary>
-    private static MagickImage Load(byte[] bytes, string path, int decodeSize)
+    private static MagickImage Load(byte[] bytes, string path, int decodeSize, bool whole = false)
     {
         var format = MediaFormats.Of(path);
         var orientation = 1;
@@ -137,7 +140,7 @@ public sealed class DevelopRenderer(ThumbnailCache cache, StorageConnections con
             orientation = MetadataReader.Read(stream, format).Orientation;
         }
 
-        var image = ImageRenderer.Decode(bytes, Path.GetExtension(path), decodeSize, orientation, out _, out _);
+        var image = ImageRenderer.Decode(bytes, Path.GetExtension(path), decodeSize, orientation, out _, out _, whole);
         ImageRenderer.Normalize(image);
         return image;
     }

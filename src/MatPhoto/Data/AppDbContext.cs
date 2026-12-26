@@ -31,6 +31,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
 
     public DbSet<DuplicateDismissal> DuplicateDismissals => Set<DuplicateDismissal>();
 
+    public DbSet<EditedCopy> EditedCopies => Set<EditedCopy>();
+
     public DbSet<Share> Shares => Set<Share>();
 
     public DbSet<Person> People => Set<Person>();
@@ -321,6 +323,17 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options, Current
         {
             e.ToTable("DuplicateDismissal");
             e.HasIndex(x => new { x.FirstMediaId, x.SecondMediaId }).IsUnique();
+        });
+
+        b.Entity<EditedCopy>(e =>
+        {
+            e.ToTable("EditedCopy");
+            e.HasIndex(x => x.OriginalMediaId);
+            e.HasIndex(x => x.CopyMediaId).IsUnique();
+            e.HasIndex(x => x.Session).IsUnique();
+            e.HasOne(x => x.OriginalMedia).WithMany().HasForeignKey(x => x.OriginalMediaId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.CopyMedia).WithMany().HasForeignKey(x => x.CopyMediaId).OnDelete(DeleteBehavior.Cascade);
+            e.Property(x => x.ContentHash).HasMaxLength(64);
         });
 
         b.Entity<Person>(e =>

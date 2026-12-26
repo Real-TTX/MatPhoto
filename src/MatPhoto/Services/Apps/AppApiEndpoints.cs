@@ -30,7 +30,7 @@ public sealed record MediaIdsInput(string[]? Ids, string? AlbumPath);
 /// the rights of its person (a Viewer gets 403 for every change); the cookie of the browser is never accepted here. Errors are JSON
 /// <c>{ "message", "field" }</c> with the usual codes (401, 403, 404, 409, 413).
 /// </summary>
-public static class AppApiEndpoints
+public static partial class AppApiEndpoints
 {
     public const string Prefix = "/api/apps/v1";
 
@@ -403,6 +403,8 @@ public static class AppApiEndpoints
             Microsoft.Extensions.Configuration.IConfiguration configuration) => UploadAsync(lib, http, db, me, connections, indexer, settings, configuration["DataDirectory"] ?? "/data"))
             .WithMetadata(new Microsoft.AspNetCore.Mvc.DisableRequestSizeLimitAttribute());
 
+        MapEdited(lib);
+
         // ---- collections -------------------------------------------------------------------------------------------------------------------
         lib.MapGet("{lib}/collections", async (string lib, AppDbContext db, CurrentUser me, CancellationToken ct) =>
             await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found
@@ -597,7 +599,7 @@ public static class AppApiEndpoints
             return Error(StatusCodes.Status413PayloadTooLarge, Text.T("Api.Error.TooLarge", Ui.Bytes(max)), "file");
         }
 
-        if (await NoRoomAsync(http, db, me, connections, device.LibraryId.Value, dataDirectory) is { } full)
+        if (await NoRoomAsync(http, db, me.RequiredId, connections, device.LibraryId.Value, dataDirectory) is { } full)
         {
             return full;
         }
@@ -732,7 +734,7 @@ public static class AppApiEndpoints
     /// 507 for an upload that has no room: in the data volume, which takes the body first, or on the disk of a local library (the others say it when they are
     /// written to: asking them costs a connection per photo). Said before the body is read – a video of gigabytes need not travel for it.
     /// </summary>
-    private static async Task<IResult?> NoRoomAsync(HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections, long libraryId, string dataDirectory)
+    private static async Task<IResult?> NoRoomAsync(HttpContext http, AppDbContext db, long userId, StorageConnections connections, long libraryId, string dataDirectory)
     {
         if (http.Request.ContentLength is not { } length)
         {
@@ -742,7 +744,7 @@ public static class AppApiEndpoints
         try
         {
             var room = new DriveInfo(Path.GetFullPath(dataDirectory)).AvailableFreeSpace >= length;
-            if (room && await StorageAccess.FindAsync(db, me.RequiredId, libraryId, ct: http.RequestAborted) is { Storage: { Kind: StorageKind.Local } library })
+            if (room && await StorageAccess.FindAsync(db, userId, libraryId, ct: http.RequestAborted) is { Storage: { Kind: StorageKind.Local } library })
             {
                 room = await connections.Create(library).SpaceAsync(http.RequestAborted) is not { } space || space.Free >= length;
             }
@@ -1027,7 +1029,7 @@ public static class AppApiEndpoints
             return Error(StatusCodes.Status413PayloadTooLarge, Text.T("Api.Error.TooLarge", Ui.Bytes(max)), "file");
         }
 
-        if (await NoRoomAsync(http, db, me, connections, found.Storage.Id, dataDirectory) is { } full)
+        if (await NoRoomAsync(http, db, me.RequiredId, connections, found.Storage.Id, dataDirectory) is { } full)
         {
             return full;
         }
@@ -1172,7 +1174,7 @@ public static class AppApiEndpoints
 
     private static async Task<IResult> ResultAsync<T>(LibraryChange<T> change, Func<T, Task<IResult>> ok) => change.Ok ? await ok(change.Value!) : Result(change, _ => Results.Empty);
 
-    private static IResult Result<T>(LibraryChange<T> change, Func<T, IResult> ok) => change.Status switch
+    internal static IResult Result<T>(LibraryChange<T> change, Func<T, IResult> ok) => change.Status switch
     {
         ChangeStatus.Ok => ok(change.Value!),
         ChangeStatus.NotFound => change.Field is null ? NotFound() : Error(StatusCodes.Status404NotFound, change.Message ?? Text.T("Api.Error.NotFound"), change.Field),
@@ -1232,7 +1234,7 @@ public static class AppApiEndpoints
         ex.Path is { Length: > 2 } path && path.StartsWith("$.", StringComparison.Ordinal) ? path[2..].Split(['.', '['])[0] : null;
 
     /// <summary>The address of MatPhoto the person opens (the public address of the administration, else the one of the request).</summary>
-    private static async Task<string> BaseUrlAsync(HttpContext http, AppDbContext db)
+    internal static async Task<string> BaseUrlAsync(HttpContext http, AppDbContext db)
     {
         var configured = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(
             db.SystemSettings.Where(s => s.Id == 1).Select(s => s.PublicUrl), http.RequestAborted);
@@ -1242,7 +1244,7 @@ public static class AppApiEndpoints
     }
 
     /// <summary>The API answers with its own JSON: the status pages of the browser (an HTML page for 404) stay out of it.</summary>
-    private static ValueTask<object?> PlainErrors(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    internal static ValueTask<object?> PlainErrors(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         if (context.HttpContext.Features.Get<IStatusCodePagesFeature>() is { } pages)
         {

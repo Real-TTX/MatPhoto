@@ -114,6 +114,7 @@
   "Activity.EmptyText": { "en": "Scans, imports and changes of albums show up here.", "de": "Scans, Importe und Änderungen an Alben erscheinen hier." },
   "Activity.Action.scan": { "en": "Scan", "de": "Scan" },
   "Activity.Action.import": { "en": "Import", "de": "Import" },
+  "Activity.Action.edited": { "en": "Edited copy", "de": "Bearbeitete Kopie" },
   "Activity.Action.album": { "en": "Album", "de": "Album" },
   "Activity.Action.trash": { "en": "Moved to the trash", "de": "In den Papierkorb" },
   "Activity.Action.rejected": { "en": "Rejected photos to the trash", "de": "Abgelehnte in den Papierkorb" },

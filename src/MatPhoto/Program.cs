@@ -60,7 +60,7 @@ builder.Services.AddStorages();
 builder.Services.AddLibrary();
 
 // The Mat platform contract (MatDesign docs/PLATFORM.md, contract 2): /api, /api/health, /api/state, /api/configure, /api/actions with MAT_API_KEY or a token of
-// MatIdentity, the bindings of what MatPhoto consumes (identity.oidc, mail.smtp; shown in Administration â†’ Connections) and the contributions to a shell. The
+// MatIdentity, the bindings of what MatPhoto consumes (identity.oidc, mail.smtp, image.edit; shown in Administration â†’ Connections) and the contributions to a shell. The
 // package MatPlatform (a copy in MatPlatform/) serves the endpoints; MatPhotoPlatform describes MatPhoto and supplies the values through the services.
 // MAT_PUBLIC_URL fixes the public address.
 var publicUrl = MatPlatformSettings.From(builder.Configuration, MatPhotoPlatform.AppId).AppPublicUrl;
@@ -230,6 +230,7 @@ app.MapGet("/health", async (AppDbContext db) => await db.Database.CanConnectAsy
 
 app.MapLibraryEndpoints();
 app.MapVideoEndpoints();
+app.MapEditEndpoints();
 MatPhoto.Services.Apps.AppApiEndpoints.MapAppApi(app);
 app.MapMatPlatform();
 app.MapRazorPages();

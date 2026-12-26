@@ -424,6 +424,28 @@ public static class ImportFolders
             return path;
         }, ct);
 
+    /// <summary>
+    /// Puts a file in the place of the one at <paramref name="path"/>, whole or not at all as <see cref="WriteWholeAsync"/>: whoever reads it has the one before or the new
+    /// one. A protocol that does not rename onto a file writes in place.
+    /// </summary>
+    internal static async Task ReplaceWholeAsync(IStorageProvider provider, string path, Func<Stream> open, CancellationToken ct)
+    {
+        try
+        {
+            await using var content = open();
+            await WritePartAsync(provider, AlbumNames.ParentOf(path), content, content.Length, null, async part =>
+            {
+                await provider.MoveAsync(part, path, overwrite: true, ct);
+                return path;
+            }, ct);
+        }
+        catch (StorageException ex) when (ex.Code is StorageError.Conflict or StorageError.NotSupported)
+        {
+            await using var content = open();
+            await provider.WriteAsync(path, content, content.Length, overwrite: true, ct);
+        }
+    }
+
     private static async Task<string> WritePartAsync(IStorageProvider provider, string folder, Stream content, long length, DateTime? modified, Func<string, Task<string>> place,
         CancellationToken ct)
     {

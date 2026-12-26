@@ -867,6 +867,7 @@ class Viewer {
     this.infoButton = button('info', t('Viewer.Info'), 'info', { 'aria-pressed': 'false' });
     this.moveButton = button('move', t('Grid.Move'), 'folder', { hidden: true });
     this.trashButton = button('trash', t('Grid.Trash'), 'trash');
+    this.pixelButton = button('pixel', t('Viewer.OpenInPixel'), 'palette', { hidden: true });
     this.editedButton = button('edited', t('Viewer.DownloadEdited'), 'sliders', { hidden: true });
     this.videoEditButton = button('videoedit', t('Viewer.EditVideo'), 'edit', { hidden: true });
     this.liveButton = el('button', { type: 'button', class: 'md-viewer__live', dataset: { v: 'live' }, hidden: true }, icon('live'), el('span', { text: 'LIVE' }));
@@ -889,6 +890,7 @@ class Viewer {
           this.grid.canDownload ? button('download', t('Viewer.Download'), 'download') : null,
           share ? null : this.editedButton,
           share ? null : this.videoEditButton,
+          share ? null : this.pixelButton,
           share ? null : this.trashButton,
           this.infoButton)),
       el('div', { class: 'md-viewer__body' }, this.stage, this.prev, this.next, this.info));
@@ -1000,6 +1002,7 @@ class Viewer {
     this.favButton.setAttribute('aria-pressed', d.favorite ? 'true' : 'false');
     this.favButton.classList.toggle('is-on', d.favorite);
     this.trashButton.hidden = this.moveButton.hidden = !d.canEdit;
+    this.pixelButton.hidden = !d.pixel;
     // a video: its edits are made in the edit mode, its downloads are in the menu of the download
     this.editedButton.hidden = !d.developed || d.type === 'video';
     this.videoEditButton.hidden = !d.video?.canEdit;
@@ -1182,6 +1185,19 @@ class Viewer {
         break;
       }
       case 'list': await addToList([id]); this.show(id); break;
+      case 'pixel': {
+        // the tab opens with the click (a browser blocks one that opens later), the server says where it goes
+        const tab = window.open('', '_blank');
+        if (tab) tab.opener = null;
+        try {
+          const { url } = await request('POST', `/live/media/${id}/edit`);
+          if (tab) tab.location.replace(url); else window.location.assign(url);
+        } catch (e) {
+          tab?.close();
+          toast(e.body?.error || t('Grid.Failed'), 'danger');
+        }
+        break;
+      }
       case 'edited': {
         // the photo with its development, in full size (made by the server; the original stays as it is)
         const a = el('a', { href: `/media/${id}/developed`, download: '' });

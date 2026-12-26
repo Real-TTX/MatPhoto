@@ -28,6 +28,7 @@ connection and the other connected apps with the time they were last used, and d
 | Sign-in, tokens, the bearer authentication | `Services/Apps/AppAccess.cs` (`AppAccess`, `AppTokenHandler`), pages `Pages/Account/Devices` (+ `DeviceRemove`), `Pages/Account/AppLink` |
 | Marks and development | `Services/Library/Marks.cs` (`PhotoMarks`, `DevelopSettings`, `MarkFilter`), `MarkService.cs`, `XmpSidecar.cs` |
 | Developed pictures | `Services/Library/DevelopEngine.cs` (ThixPhoto's pipeline on ImageMagick pixels), `DevelopRenderer.cs` (cache, on demand) |
+| A photo in an editor and its copy | `Services/Apps/AppApiEndpoints.Edited.cs` (`developed`, `edited`), business layer `Services/Library/EditedCopies.cs` (the same for MatPixel in the browser), `PictureExif.cs`; table `EditedCopy` |
 | Trash, moves, albums by path | `TrashService.cs`, `MediaActions.MoveAsync`, `AlbumService.CreateAtAsync/RenameAtAsync/TrashAtAsync` (a rename is `AlbumService.MoveAsync`, the move of the web too) |
 | Change feed | the sequence `LibraryRevision` and the triggers of the migration `AppApi` (`MediaRevisionDevelopHash`: also the key of the developed pictures) |
 | Sidecars read again (the update), one photo on demand | `MarkService.SyncAsync` (the scan, `SidecarFailures`), `MarkService.ReadIfUnreadAsync` (`GET media/{id}`), `LibraryScanner.DueAsync` |
@@ -240,6 +241,30 @@ Every Media carries **`contentHash`**: the SHA-256 of the file as MatPhoto's ind
 A collection of ThixPhoto is a MatPhoto list that belongs to the library (`Collection.StorageId`, its id is the GUID of the device, `Collection.Uid`): it shows
 under Lists in the web too; a smart one (`smartFilter`) shows every photo of its library that matches. A list made in the web belongs to no library: the apps
 get it with its photos of the library asked (and an empty one in every library), and change it like their own.
+
+## A photo in an editor: `developed` and `edited` (built 2026-12-26)
+
+An app that opens a photo in an image editor on the computer (MatPhoto Desktop with MatPixel) gets the picture and brings the finished copy back. The original never
+changes. Additions to version 1; an older MatPhoto answers **404** without `message` to both.
+
+- **`GET libraries/{lib}/media/{id}/developed`** → the photo in full size as it is shown. A JPEG, PNG or WebP without a development is the file itself, byte for byte
+  (`image/jpeg`, `image/png`, `image/webp`; it may be turned by its EXIF orientation); every other one – a photo with a development, HEIC, TIFF, a RAW … – a JPEG of
+  quality 95, upright, sRGB, made for this request (seconds for a large photo; one at a time on the server, kept nowhere). A RAW gives the JPEG of its camera only when that has
+  at least 90 % of the long edge of the sensor, else its sensor data developed. `ETag` is `"<pictureVersion>"`, `Cache-Control: private, no-cache`: with
+  `If-None-Match` an unchanged picture is **304**, before anything is made. A Viewer may. **404** for a video; **422** when the photo cannot be drawn; **500** when the
+  storage does not answer.
+- **`POST libraries/{lib}/media/{id}/edited?copy=<id>`** with the picture as the raw body (`Content-Type: image/jpeg` or `image/png`; the bytes decide, not the
+  header) → **200** with the Media of the copy.
+  - Without `copy` a new photo in the album the original lies in now, named `<name without ending> (bearbeitet).jpg` or `.png` (a name that is taken gets ` (2)`). It has the
+    date, the camera and the position of the original in its EXIF (written into the file without encoding the picture again; orientation 1, no thumbnail) and its title,
+    caption, keywords, creator and copyright in a sidecar of its own; no development, no stars, flag, colour, heart or faces.
+  - `copy` is the id of the copy an earlier call for this photo answered: its file is replaced where it is now (renamed or moved meanwhile), the id, the album and the marks
+    stay; a PNG after a JPEG changes the ending. A copy that is gone (deleted, in the trash), that somebody else changed since, or an id that is no copy of this photo:
+    nothing is touched, a new copy is made – so an app keeps the id of every answer for the next save.
+  - **403** a Viewer or a read-only library; **404** for a video or a photo that is gone; **400** `file` no whole JPEG or PNG; **413** `file` more than an upload may have; **507**
+    `space`; **408** the body broke off. It is finished once the body is there, also when the app stops waiting.
+
+Both come through the change feed as any new or changed photo. The web has the same with **MatPixel** in the browser: see [below](#in-the-web).
 
 ## Videos (decided 2026-12-05)
 
@@ -616,3 +641,9 @@ sets stars, flag, colour or a keyword for many photos at once; tiles show the ma
 finds keywords, titles and captions. A developed photo is shown developed everywhere and can be downloaded developed. A video is edited in the viewer ("Video
 bearbeiten", an Editor: the range with two handles and I/O, the turn, the mirror, the sound, the cover picture with T, back to the original; `POST /live/media/{id}/video`
 sends the fields that changed) and downloaded as the original, edited ("Bearbeitet (MP4)") or – one no browser plays – "Als MP4".
+
+**"In MatPixel öffnen"** (the palette in the viewer; since 26.12.2026): shown when the capability `image.edit` is connected (MatPixel's `docs/EDIT.md`; `Services/Library/ImageEditService.cs`),
+for a photo an Editor may change, never on a shared link. `POST /live/media/{id}/edit` starts a session at MatPixel with the key of the connection and answers `{ "url" }`, which a
+new tab opens. MatPixel's server then reads the photo with `GET /api/v1/edit/{id}/content` and saves the copy with `PUT /api/v1/edit/{id}/copy` → `{ "name", "place", "url" }`
+(`Services/Library/EditEndpoints.cs`), both with the token of the session as a bearer token (protected, seven days; the right of the person is checked at every request). Errors there are
+`{ "error" }` in the language of the session: 401 no token of this photo or over, 403 the right is gone, 404 the photo is gone, and those of `edited` above.

@@ -89,6 +89,7 @@ Versions: release `<major>.<minor>.<build>-<date>` (branch `main`), development 
 
 MatPhoto speaks the platform contract of the family (MatPlatform 2.4, `/api`): sign-in through **MatIdentity** and mail through **MatSMTP** (both optional,
 connected by **Mattiverse** or by their variables), the launcher *Photos* with quick actions, and the widgets *Library* and *Active users* for administrators.
+With **MatPixel** connected, the viewer opens a photo there ("Open in MatPixel") and the finished copy comes back beside the original.
 `MAT_PUBLIC_URL` fixes the public address. MatPhoto does its whole job without any variable.
 
 ## Not yet
