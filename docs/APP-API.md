@@ -125,6 +125,24 @@ names the development does not have are left out; a body that is no object, has 
 | `enhance`, `sky`, `goldenHour`, `foliage`, `glow` (Verstärken, Himmel, Goldene Stunde, Laub, Leuchten: ThixPhoto's own) | 0 … 100 | `thixphoto:Enhance`, `thixphoto:Sky`, `thixphoto:GoldenHour`, `thixphoto:Foliage`, `thixphoto:Glow` |
 | `rotation` (0 … 3), `flipHorizontal`, `angle` (−45 … +45), `cropLeft`, `cropTop`, `cropRight`, `cropBottom` (0 … 1) | | `thixphoto:Rotation`, `thixphoto:FlipHorizontal`, `thixphoto:Angle`, `thixphoto:Crop*` |
 
+### "Verbessern": the looks and the drafts (built 2026-12-26)
+
+The page "Verbessern" (a few sliders and a row of looks) of the web viewer and of MatPhoto for iOS. It sets the fields above and nothing else; a look is a set
+of their values, not a field. A library with **`canDevelop`: true** (`GET libraries`; an Editor) has both addresses, an older MatPhoto sends none.
+
+- **`GET libraries/{lib}/media/{id}/develop`** → `{ "develop": { every field above with its value }, "looks": [{ "key": "auto", "name": "Automatisch",
+  "develop": { every field } }] }` – the development as the sidecar says it (read first when its reading is not confirmed). The keys `auto`, `crisp`,
+  `dramatic-sky`, `golden-hour`, `clear-view`, `cinema`, `bw-classic` and their values are those of MatPhoto Desktop (`PhotoToneService.Looks` here,
+  `LookService` there: change both). A look replaces every tone field and leaves `rotation`, `flipHorizontal`, `angle` and the crop as they are.
+- **`GET libraries/{lib}/media/{id}/draft?edge=1280&s={"sky":50}`** → a JPEG of at most `edge` pixels (80 … 2048, 1280 when it is left out) with the tone of
+  `s` (the fields that are not 0, as JSON, percent-encoded; none: the photo without a tone – "before") on the turn and the crop the photo has; what `s` says of
+  those is left out. Made from the preview in the cache, never from the original, in 20 to 200 ms, two at once; stored nowhere (`no-store`). An app asks for
+  one at a time and always for the newest values. **400** `s` (no tone, more than 4000 characters), **404** without a preview.
+- **403** for a Viewer, **400** `develop` for a video. Saved is with `PUT …/develop`: only the fields that changed.
+
+The web has the same without the library in the address: `GET` and `POST /live/media/{id}/develop` (the `POST` answers the detail of the viewer), `GET
+/media/{id}/draft`; never on a shared link.
+
 A value is written only when it is not its default; what cannot be negative is written without a sign (`crs:GrainAmount="30"`), the other sliders with one
 (`crs:Texture="-20"`), as Adobe does. The key of the developed pictures (`Media.DevelopHash`) takes the tools that came with ThixPhoto's Verstärken, Himmel,
 Farbstimmung … only when one of them is used, like ThixPhoto's stamp: photos developed before keep their key and their cached pictures.
@@ -638,7 +656,8 @@ Step 3 of `docs/INBOX-RULES.md` (the format of the rules is there, "Step 3 – w
 The viewer shows and sets the marks (stars, pick/reject, colour, keywords with suggestions, title, caption; keys 0–5, P, X, U, 6–9 like Lightroom – P, X and U
 also in the grid on the selection or the tile with the focus); the selection
 sets stars, flag, colour or a keyword for many photos at once; tiles show the marks; every grid has a filter (stars, flag, colour, kept in the address); the search
-finds keywords, titles and captions. A developed photo is shown developed everywhere and can be downloaded developed. A video is edited in the viewer ("Video
+finds keywords, titles and captions. A developed photo is shown developed everywhere and can be downloaded developed. An Editor improves a photo in the viewer
+("Verbessern", the wand or E: seven sliders, the looks under the photo, before and after with Y, back to the original). A video is edited in the viewer ("Video
 bearbeiten", an Editor: the range with two handles and I/O, the turn, the mirror, the sound, the cover picture with T, back to the original; `POST /live/media/{id}/video`
 sends the fields that changed) and downloaded as the original, edited ("Bearbeitet (MP4)") or – one no browser plays – "Als MP4".
 

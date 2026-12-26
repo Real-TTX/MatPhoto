@@ -99,6 +99,51 @@ public sealed class DevelopRenderer(ThumbnailCache cache, StorageConnections con
         }
     }
 
+    /// <summary>The longest edge of a draft: what the page asks for lies between.</summary>
+    public const int MinDraftEdge = 80, MaxDraftEdge = 2048;
+
+    // two drafts at once, apart from the pictures of a scan: a slider answers while a library is read (a draft starts from the preview, a few megabytes)
+    private static readonly SemaphoreSlim Drafts = new(2);
+
+    /// <summary>
+    /// A photo with another tone while somebody tries it ("Verbessern"): a JPEG of at most <paramref name="edge"/> pixels, made from the preview in the cache – the
+    /// original is not read – with the turn and the crop of the photo, and stored nowhere. Null when the photo has no preview.
+    /// </summary>
+    public async Task<byte[]?> DraftAsync(Media media, DevelopSettings tone, int edge, CancellationToken ct)
+    {
+        if (media.Type != MediaType.Photo || !ThumbnailCache.IsHash(media.ContentHash) || await cache.ReadAsync(media.ContentHash, ThumbKind.Preview, ct) is not { } preview)
+        {
+            return null;
+        }
+
+        var develop = DevelopSettings.FromJson(media.Develop).WithToneOf(tone.Clamped());
+        var size = (uint)Math.Clamp(edge, MinDraftEdge, MaxDraftEdge);
+        // a crop takes a part of the photo: so much more is developed that the part still fills the draft
+        var share = Math.Max(0.1, Math.Max(develop.CropRight - develop.CropLeft, develop.CropBottom - develop.CropTop));
+        var work = (uint)Math.Ceiling(size / share);
+        await Drafts.WaitAsync(ct);
+        try
+        {
+            var image = ImageRenderer.Decode(preview, ".jpg", (int)work, 1, out _, out _);
+            image.Resize(new MagickGeometry(work, work) { Greater = true });
+            image = DevelopEngine.Develop(image, develop);
+            using (image)
+            {
+                image.Resize(new MagickGeometry(size, size) { Greater = true });
+                return ImageRenderer.Jpeg(image, 85);
+            }
+        }
+        catch (MagickException ex)
+        {
+            log.LogInformation("No draft of {Path}: {Message}", media.Path, ex.Message);
+            return null;
+        }
+        finally
+        {
+            Drafts.Release();
+        }
+    }
+
     private async Task<bool> RenderAsync(Storage storage, string path, string key, DevelopSettings develop)
     {
         try

@@ -11,8 +11,11 @@ namespace MatPhoto.Services.Apps;
 
 // The shapes of the API for apps (ThixPhoto's docs/MATPHOTO-API.md, version 1), camelCase on the wire.
 
-/// <summary>A library of the account; <paramref name="RejectedTrashDays"/>: after how many days its rejected photos go into the trash by themselves (0 = never).</summary>
-public sealed record ApiLibrary(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat, int RejectedTrashDays = 0);
+/// <summary>
+/// A library of the account; <paramref name="RejectedTrashDays"/>: after how many days its rejected photos go into the trash by themselves (0 = never);
+/// <paramref name="CanDevelop"/>: the page "Verbessern" works on its photos (<c>GET …/develop</c> and <c>…/draft</c>; an Editor – an older MatPhoto sends none).
+/// </summary>
+public sealed record ApiLibrary(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat, int RejectedTrashDays = 0, bool CanDevelop = false);
 
 /// <summary>
 /// The marks of a photo. <paramref name="Faces"/>: the face regions its sidecar names (MWG; <see cref="FaceRegion"/>: x, y, width, height from the top left of the
@@ -106,7 +109,7 @@ public static partial class AppLibrary
         var counts = await LibraryService.Shown(db, ids).GroupBy(m => m.StorageId).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct);
         var days = await db.Storages.AsNoTracking().Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, s => s.RejectedTrashDays, ct);
         return grants.Select(g => new ApiLibrary(g.Id.ToString(CultureInfo.InvariantCulture), g.Name, counts.GetValueOrDefault(g.Id), g.Role >= AccessRole.Editor, options.AlbumDateFormat,
-            days.GetValueOrDefault(g.Id)))
+            days.GetValueOrDefault(g.Id), g.Role >= AccessRole.Editor))
             .ToList();
     }
 

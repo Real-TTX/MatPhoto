@@ -96,6 +96,13 @@ public static class LibraryEndpoints
         app.MapGet("/media/{id:long}/preview", (long id, HttpContext http, AppDbContext db, CurrentUser me, ThumbnailCache cache, DevelopRenderer renderer)
             => Picture(id, ThumbKind.Preview, http, db, me, cache, renderer));
 
+        // a photo with the tone of the address (s, JSON) while somebody tries it: "Verbessern"
+        app.MapGet("/media/{id:long}/draft", async (long id, string? s, int? edge, HttpContext http, AppDbContext db, CurrentUser me, DevelopRenderer renderer) =>
+        {
+            var found = await PhotoToneService.FindAsync(db, me.RequiredId, id, null, http.RequestAborted);
+            return !found.Ok ? Results.NotFound() : ToneOf(s) is { } tone ? await DraftAsync(found.Value!, tone, edge, http, renderer) ?? Results.NotFound() : Results.BadRequest();
+        });
+
         // the photo developed in full size (a JPEG made each time; the original stays as it is)
         app.MapMethods("/media/{id:long}/developed", ["GET", "HEAD"], async (long id, HttpContext http, AppDbContext db, CurrentUser me, DevelopRenderer renderer, VideoWorker worker, VideoTools tools,
             VideoCache videos) =>
@@ -315,6 +322,40 @@ public static class LibraryEndpoints
 
             var d = await LibraryService.DetailAsync(db, me.RequiredId, id, ct);
             return d is null ? Results.NotFound() : Results.Json(Describe(d, null, tools.IsAvailable, VideoEndpoints.CanRender(tools)), Json);
+        });
+
+        // "Verbessern": what the sidecar has and the looks; the change names the fields that changed, the others keep what the sidecar has
+        live.MapGet("/media/{id:long}/develop", async (long id, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+        {
+            var tone = await PhotoToneService.OpenAsync(db, connections, me.RequiredId, id, null, ct);
+            return tone.Ok ? Results.Json(ToneJson(tone.Value!), Json) : Refused(tone);
+        });
+
+        live.MapPost("/media/{id:long}/develop", async (long id, JsonElement body, AppDbContext db, CurrentUser me, StorageConnections connections, VideoTools tools, ImageEditService edits, CancellationToken ct) =>
+        {
+            var found = await PhotoToneService.FindAsync(db, me.RequiredId, id, null, ct);
+            if (!found.Ok)
+            {
+                return Refused(found);
+            }
+
+            try
+            {
+                DevelopSettings.Merge(DevelopSettings.Default, body);
+            }
+            catch (JsonException)
+            {
+                return Refused(LibraryChange<Media>.Fail(ChangeStatus.Invalid, Text.T("Api.Error.Body")));
+            }
+
+            var change = await MarkService.SetAsync(db, connections, me.RequiredId, id, null, null, current => DevelopSettings.Merge(current, body).Clamped(), ct);
+            if (!change.Ok)
+            {
+                return Refused(change);
+            }
+
+            var d = await LibraryService.DetailAsync(db, me.RequiredId, id, ct);
+            return d is null ? Results.NotFound() : Results.Json(Describe(d, null, tools.IsAvailable, VideoEndpoints.CanRender(tools), await edits.OffersAsync(d, ct)), Json);
         });
 
         live.MapGet("/media/{id:long}", async (long id, AppDbContext db, CurrentUser me, VideoTools tools, ImageEditService edits, CancellationToken ct) =>
@@ -649,6 +690,48 @@ public static class LibraryEndpoints
         // (an edited video without a key of its own shows the frame of the unedited tile: it lies inside the range)
         return await PictureAsync(media.ContentHash, kind, http, cache);
     }
+
+    /// <summary>The longest text of a tone in an address (all of its tools take about 600).</summary>
+    private const int MaxToneText = 4000;
+
+    /// <summary>The tone an address names (<c>s</c>: the values that are not 0 as JSON; none: the photo without a tone); null when it is no tone.</summary>
+    internal static DevelopSettings? ToneOf(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return DevelopSettings.Default;
+        }
+
+        if (text.Length > MaxToneText)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var json = JsonDocument.Parse(text);
+            return DevelopSettings.Merge(DevelopSettings.Default, json.RootElement).Clamped();
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The draft of a photo (<see cref="DevelopRenderer.DraftAsync"/>), kept by nobody; null when there is none.</summary>
+    internal static async Task<IResult?> DraftAsync(Media media, DevelopSettings tone, int? edge, HttpContext http, DevelopRenderer renderer)
+    {
+        if (await renderer.DraftAsync(media, tone, edge ?? 1280, http.RequestAborted) is not { } data)
+        {
+            return null;
+        }
+
+        http.Response.Headers.CacheControl = "no-store";
+        return Results.Bytes(data, "image/jpeg");
+    }
+
+    /// <summary>What "Verbessern" starts with: every value of the development, and the looks with theirs.</summary>
+    internal static object ToneJson(PhotoTone tone) => new { develop = tone.Develop, looks = tone.Looks.Select(l => new { key = l.Key, name = l.Name, develop = l.Tone }) };
 
     /// <summary>The header of a picture of a photo with a development that is answered undeveloped, because the developed one cannot be made now.</summary>
     public const string PictureHeader = "X-MatPhoto-Picture";
@@ -1024,6 +1107,7 @@ public static class LibraryEndpoints
             hasThumb = d.HasThumb,
             favorite = share is null && d.Favorite,
             canEdit = share is null && d.CanEdit,
+            canDevelop = share is null && d.CanEdit && d.HasThumb && d.Type == MediaType.Photo,
             canDownload = share?.AllowDownload ?? true,
             live = d.LiveVideoId,
             browserCanShow = d.BrowserCanShow,
