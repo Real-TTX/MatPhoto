@@ -6,13 +6,13 @@
      photos you scrolled through are there offline too. An answer that may not be kept (no-store: the undeveloped stand-in of a developed picture the server
      could not make just then) is shown and never kept, so the next look asks again.
    - Originals, videos (their play and renditions), uploads, the platform API and every change (POST) are never touched. */
-const VERSION = 'matphoto-v9';
+const VERSION = 'matphoto-v10';
 const PAGES = 'mp-pages';
 // a new name drops the pictures kept before (one of them may be an undeveloped stand-in kept under the address of a developed picture)
 const THUMBS = 'mp-thumbs-2';
 const SHELL = [
   '/offline.html', '/js/offline.js', '/js/pwa.js', '/matui/matui.css', '/matui/matui.js', '/matui/matui.boot.js', '/css/app.css', '/favicon.svg', '/img/icon-192.png', '/img/icon-512.png',
-  '/img/logo/matphoto-logo.svg', '/img/logo/matphoto-logo-dark.svg', '/img/logo/matphoto-mark.svg', '/manifest.webmanifest', '/js/util.js', '/js/photos.js', '/js/album-picker.js', '/js/album-page.js', '/js/video.js',
+  '/img/logo/matphoto-logo.svg', '/img/logo/matphoto-logo-dark.svg', '/img/logo/matphoto-mark.svg', '/manifest.webmanifest', '/js/util.js', '/js/photos.js', '/js/album-picker.js', '/js/album-page.js', '/js/video.js', '/js/enhance.js',
 ];
 const MAX_PAGES = 60;
 const MAX_THUMBS = 3000;

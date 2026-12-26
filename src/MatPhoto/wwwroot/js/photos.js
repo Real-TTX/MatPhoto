@@ -8,6 +8,7 @@
 import { t, tn, el, icon, request, toast } from './util.js';
 import { moveToAlbum, moveToTrash } from './album-picker.js';
 import { VideoPlayer, VideoEditor, downloadRendered } from './video.js';
+import { PhotoEditor } from './enhance.js';
 
 const GAP = 4;
 const SIZES = { s: 120, m: 190, l: 280 };
@@ -870,6 +871,7 @@ class Viewer {
     this.pixelButton = button('pixel', t('Viewer.OpenInPixel'), 'palette', { hidden: true });
     this.editedButton = button('edited', t('Viewer.DownloadEdited'), 'sliders', { hidden: true });
     this.videoEditButton = button('videoedit', t('Viewer.EditVideo'), 'edit', { hidden: true });
+    this.improveButton = button('improve', t('Viewer.Improve'), 'wand', { hidden: true });
     this.liveButton = el('button', { type: 'button', class: 'md-viewer__live', dataset: { v: 'live' }, hidden: true }, icon('live'), el('span', { text: 'LIVE' }));
     this.stage = el('div', { class: 'md-viewer__stage' });
     this.info = el('aside', { class: 'md-viewer__info', 'aria-label': t('Viewer.Info'), hidden: true });
@@ -888,6 +890,7 @@ class Viewer {
           share ? null : this.moveButton,
           share ? null : button('list', t('Grid.AddToList'), 'list-plus'),
           this.grid.canDownload ? button('download', t('Viewer.Download'), 'download') : null,
+          share ? null : this.improveButton,
           share ? null : this.editedButton,
           share ? null : this.videoEditButton,
           share ? null : this.pixelButton,
@@ -1006,7 +1009,8 @@ class Viewer {
     // a video: its edits are made in the edit mode, its downloads are in the menu of the download
     this.editedButton.hidden = !d.developed || d.type === 'video';
     this.videoEditButton.hidden = !d.video?.canEdit;
-    // the edit mode of a video keeps the place of the info until it closes
+    this.improveButton.hidden = !d.canDevelop;
+    // the edit mode keeps the place of the info until it closes
     if (this.editor) return;
     this.info.replaceChildren(...[
       el('h2', { class: 'md-viewer__info-title', text: t('Viewer.Info') }),
@@ -1220,6 +1224,7 @@ class Viewer {
         break;
       }
       case 'videoedit': this.openEditor(); break;
+      case 'improve': this.improve(); break;
       case 'trash': {
         const ok = await window.MatUi.confirm(t('Grid.TrashAsk.One'), { danger: true, ok: t('Grid.Trash'), title: t('Grid.Trash') });
         if (!ok || !(await moveToTrash([id], () => this.grid.reload())).moved) return;
@@ -1309,11 +1314,60 @@ class Viewer {
     this.editor.node.querySelector('.md-vedit__handle')?.focus();
   }
 
+  /** "Verbessern" (an Editor): the sliders in the place of the info (under the photo on a phone), the photo with the looks below it on the stage. */
+  async improve() {
+    if (!this.detail?.canDevelop || this.editor || this.opening) return;
+    const id = this.id;
+    this.opening = true;
+    let state;
+    try {
+      state = await request('GET', `/live/media/${id}/develop`);
+    } catch (e) {
+      toast(e.body?.error || t('Grid.Failed'), 'danger');
+      return;
+    } finally {
+      this.opening = false;
+    }
+    if (this.id !== id || !this.isOpen || this.editor) return;
+    this.stopSlideshow();
+    this.resetZoom();
+    this.infoWasHidden = this.info.hidden;
+    const shown = this.stage.querySelector('img')?.src || '';
+    // only its own page: a save that answers late never touches the photo shown then
+    const leave = () => { if (this.editor !== editor) return false; this.closeEditor(); this.paint(this.grid.item(id), this.detail); return true; };
+    const editor = new PhotoEditor({
+      id, state, picture: shown,
+      onClose: leave,
+      onSaved: (detail, picture) => {
+        this.cache.delete(id);
+        this.grid.setItem?.(id, { k: detail.hash });
+        if (this.editor === editor) this.detail = detail;
+        if (!leave()) return;
+        // the last draft until the picture of the new development is there (the server makes it from the original)
+        const img = this.stage.querySelector('.md-viewer__img');
+        if (img) {
+          img.src = picture;
+          this.cache.get(id)?.then(() => URL.revokeObjectURL(picture));
+        }
+        toast(t('Viewer.PhotoSaved'), 'success');
+      },
+    });
+    this.editor = editor;
+    this.info.replaceChildren(editor.node);
+    this.info.setAttribute('aria-label', t('Viewer.Improve'));
+    this.info.hidden = false;
+    this.stage.replaceChildren(editor.view);
+    this.node.classList.add('is-editing', 'is-improving');
+    this.node.classList.remove('is-bare');
+    this.node.focus({ preventScroll: true });
+  }
+
   closeEditor() {
     if (!this.editor) return;
     this.editor.destroy();
     this.editor = null;
-    this.node.classList.remove('is-editing');
+    this.node.classList.remove('is-editing', 'is-improving');
+    this.info.setAttribute('aria-label', t('Viewer.Info'));
     this.info.hidden = this.infoWasHidden;
     if (this.detail) this.describe(this.detail);
     this.node.focus({ preventScroll: true });
@@ -1351,6 +1405,7 @@ class Viewer {
     else if (e.key === 'ArrowRight') { e.preventDefault(); this.go(1); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); this.go(-1); }
     else if (e.key === 'i') this.action('info');
+    else if (/^e$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) this.improve();
     else if (e.key === 'f' && !this.grid.share) this.action('favorite');
     else if (/^m$/i.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { if (!this.grid.share) { e.preventDefault(); this.action('move'); } }
     else if (this.detail?.canEdit && this.detail.marks && !e.ctrlKey && !e.metaKey && !e.altKey && this.markKey(e.key)) e.preventDefault();
@@ -1375,7 +1430,7 @@ class Viewer {
   swipe() {
     let start = null;
     this.stage.addEventListener('pointerdown', e => {
-      if (e.target.closest('video, .md-player')) return;
+      if (e.target.closest('video, .md-player, .md-tone__view')) return;
       start = { x: e.clientX, y: e.clientY, pan: { ...this.pan }, at: Date.now() };
       this.stage.setPointerCapture(e.pointerId);
     });
@@ -1419,7 +1474,7 @@ class Viewer {
 
   async toggleZoom() {
     const img = this.stage.querySelector('img');
-    if (!img || this.player) return;
+    if (!img || this.player || this.editor) return;
     if (this.zoom > 1) { this.resetZoom(); return; }
     // the original where the browser can show it (full resolution), else the preview made larger
     if (this.detail?.browserCanShow && this.detail.type === 'photo' && this.detail.canDownload) img.src = originalUrl(this.id);

@@ -262,6 +262,27 @@ public static partial class AppApiEndpoints
             return await ChangeMediaAsync(lib, id, http, db, me, connections, marks, null, null);
         });
 
+        // "Verbessern" in an app: what the sidecar has with the looks, and the photo with another tone while somebody tries it (docs/APP-API.md)
+        lib.MapGet("{lib}/media/{id}/develop", async (string lib, string id, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>
+            await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found && long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var mediaId)
+                ? Result(await PhotoToneService.OpenAsync(db, connections, me.RequiredId, mediaId, found.Storage.Id, ct), tone => Results.Json(LibraryEndpoints.ToneJson(tone), Json))
+                : NotFound());
+        lib.MapGet("{lib}/media/{id}/draft", async (string lib, string id, string? s, int? edge, HttpContext http, AppDbContext db, CurrentUser me, DevelopRenderer renderer) =>
+        {
+            if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, http.RequestAborted) is not { } found || !long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var mediaId))
+            {
+                return NotFound();
+            }
+
+            if (LibraryEndpoints.ToneOf(s) is not { } tone)
+            {
+                return Error(StatusCodes.Status400BadRequest, Text.T("Api.Error.Body"), "s");
+            }
+
+            return await ResultAsync(await PhotoToneService.FindAsync(db, me.RequiredId, mediaId, found.Storage.Id, http.RequestAborted), async media =>
+                await LibraryEndpoints.DraftAsync(media, tone, edge, http, renderer) ?? Error(StatusCodes.Status404NotFound, Text.T("Api.Error.NoPicture")));
+        });
+
         lib.MapPut("{lib}/media/{id}/develop", async (string lib, string id, HttpContext http, AppDbContext db, CurrentUser me, StorageConnections connections, DevelopRenderer renderer) =>
         {
             // a change: what the body leaves out keeps the value the sidecar has (a client that knows fewer tools erases none)

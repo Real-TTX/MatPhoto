@@ -235,7 +235,8 @@ ffmpeg/ffprobe in the image, SMBLibrary, SSH.NET, FluentFTP. Docker-first. Web p
   merge, a move refused and the form still posting to the page itself, a reject the import rules gave – shown in an album imported, waiting with an
   album skipped, Ablehnen and Importieren the person's own and imported out of it –, *Weiter prüfen*, the 44 px box and the tap that selects on a phone, the warning before
   leaving – the run with "… warten weiter", the card named by its album, and the folder waiting again; screenshots of the review light/dark, wide and 390
-  px), duplicates, a phone (390 px), dark mode. `MATPHOTO_URL`,
+  px), duplicates, a phone (390 px), dark mode; `tests/e2e/improve.js`: "Verbessern", its pictures for the README with `MATPHOTO_PHOTO=104386` and the stock
+  photos). `MATPHOTO_URL`,
   `MATPHOTO_STORAGE` (the sample folder as the server sees it) and `MATPHOTO_SAMPLE` (on this disk) let it run against MatPhoto started natively.
 - **Migrations:** `dotnet ef migrations add <Name> -p src/MatPhoto -o Data/Migrations` (local tool in `dotnet-tools.json`; a design-time factory exists). Applied at start-up.
 - **Updating MatUi:** take the release of MatDesign (`origin/main`): the CSS is the parts of `src/MatUi/wwwroot/css` joined in the order of the first line of `matui.css`;
@@ -324,7 +325,8 @@ src/MatPhoto
                              ThixPhoto; ReaderVersion), DevelopEngine (ThixPhoto's develop pipeline on Magick pixels, with its constants: geometry, noise reduction
                              with radii by the long edge of the whole picture before the crop and Lightroom's colour noise 25 as its zero, Verstärken, tone and colour
                              with sky/foliage/golden hour/split toning, texture, clarity, glow, sharpening, grain with cells by the long edge of the part shown),
-                             DevelopRenderer (developed tile/preview on demand, cached by DevelopHash), ImportService (sessions, uploads – into the import folder of
+                             DevelopRenderer (developed tile/preview on demand, cached by DevelopHash; `DraftAsync`, the photo with a tone somebody tries), PhotoTone (the looks of
+                             "Verbessern", who may develop a photo), ImportService (sessions, uploads – into the import folder of
                              the library chosen –, Suggest, decisions, the moves and merges of the review), ImportFolders (the import folder of a library: never scanned, `Holds`, the open review of a folder, its folders – the web
                              folder of a person and day, the folder of a device –, what waits for a person, the folders nobody owns, held files, the tab Import's
                              rename), AlbumSuggestions + ImportAnalysis + ImportNames (which albums, home, names of Live Photos), AutoSorting (the portions), BackupService (devices, `known`, a file stored once – hashed, `there`, `YYYY/YYYY.MM`, Live Photo pairs –, the waiting files,
@@ -369,7 +371,8 @@ src/MatPhoto
                              Connections, Activity), About; Shared/_PhotoGrid (the grid of every photo page), _Cards, _AlbumCards (the album list, the albums inside an album) and _AlbumCard (one card, also of the search), _GridZoom
   wwwroot/js/                video.js (the player of a video in the viewer: the poster, the way the detail names – the original, or the rendition with a ring while it
                              is made –, the fallback to a rendition, its own bar and keys; the range held, the turn by CSS, the sound removed, the pictures of the
-                             timeline over the seek bar; `VideoEditor`, the edit mode; `downloadRendered`, the edited MP4), photos.js (grid: buckets, justified rows, virtualisation, selection, the filter by marks, viewer with preload/swipe/zoom/slideshow and the marks;
+                             timeline over the seek bar; `VideoEditor`, the edit mode; `downloadRendered`, the edited MP4), enhance.js (`PhotoEditor`, "Verbessern": the sliders, the looks, one draft at a time,
+                             before/after), photos.js (grid: buckets, justified rows, virtualisation, selection, the filter by marks, viewer with preload/swipe/zoom/slideshow and the marks;
                              where the year bar and a closed viewer scroll to is measured on the screen against the scroller and its sticky bar – never `offsetTop`, which
                              counts from the grid and leaves out what lies above it), import.js (uploads, folders, progress, the done page following the scan), import-review.js (the
                              review: its files as data – `ReviewModel.FilesJson` –, tiles made when their strip comes near the window, the actions of the files
@@ -435,6 +438,12 @@ from the sidecars read again; a restore from the trash makes the key again too. 
 comes to the apps, and the `version` of a photo with a development changes with it; `SidecarFailures` becoming more than 0 or 0 again too: `developRead`;
 a heart set or taken away – a row of `MediaFavorite`, trigger `FavoriteRevision` – too: every Media carries the `favorite` of the account that asks, never part
 of `version`); never write it from code.
+**"Verbessern"** (docs/APP-API.md, "the looks and the drafts"): the same page in the web viewer (`enhance.js`), MatPhoto Desktop and MatPhoto for iOS – seven
+sliders and the looks, all of them fields of `DevelopSettings`; no look, no draft and no field of its own is stored. The looks are
+`PhotoToneService.Looks`, a copy of MatPhoto Desktop's `LookService` (change both); the web and the apps get them from the server. While somebody tries, the
+pictures are drafts (`DevelopRenderer.DraftAsync`: from the cached preview, on the stored turn and crop, `no-store`, a gate of its own so a scan never holds
+them up); saving goes through `MarkService.SetAsync` with the fields that changed. Both edit modes of the viewer are `Viewer.editor` (`node`, `key`,
+`mayLeave`, `destroy`).
 **Rejected photos** (`docs/INBOX-RULES.md`, step 1): the flag reject means "not kept". The sidecar carries `thixphoto:RejectedAt` (ISO 8601 UTC to the second,
 an owned property; `ReaderVersion` 5), copied into `Media.RejectedAt`: `MarkService` sets it in the write that turns the flag to reject (`PhotoMarks.Stamped`, from the
 flag the sidecar has – web, selection, API; what a client sends as the moment never counts), keeps it while the flag stays reject, takes it away with the

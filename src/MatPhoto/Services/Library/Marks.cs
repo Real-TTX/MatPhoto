@@ -411,6 +411,21 @@ public sealed record DevelopSettings
         };
     }
 
+    /// <summary>The tone and colour of these settings without crop and turn (what a look carries).</summary>
+    public DevelopSettings ToneOnly() => this with { Rotation = 0, FlipHorizontal = false, Angle = 0, CropLeft = 0, CropTop = 0, CropRight = 1, CropBottom = 1 };
+
+    /// <summary>The tone of <paramref name="tone"/> on the geometry of these settings.</summary>
+    public DevelopSettings WithToneOf(DevelopSettings tone) => tone with
+    {
+        Rotation = Rotation,
+        FlipHorizontal = FlipHorizontal,
+        Angle = Angle,
+        CropLeft = CropLeft,
+        CropTop = CropTop,
+        CropRight = CropRight,
+        CropBottom = CropBottom,
+    };
+
     /// <summary>The settings as the record keeps them (null for none).</summary>
     public string? ToJson() => IsDefault ? null : JsonSerializer.Serialize(this, Json);
 

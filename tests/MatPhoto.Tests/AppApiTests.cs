@@ -32,7 +32,7 @@ public sealed partial class AppApiTests : IAsyncLifetime
 
     private sealed record DeviceToken(string Token, string AccountName);
 
-    private sealed record LibraryDto(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat, int RejectedTrashDays = 0);
+    private sealed record LibraryDto(string Id, string Name, int PhotoCount, bool CanWrite, string AlbumDateFormat, int RejectedTrashDays = 0, bool CanDevelop = false);
 
     private sealed record MarksDto(int Rating, string Flag, string Label, IReadOnlyList<string> Keywords, string Title, string Caption, string Creator, string Copyright,
         IReadOnlyList<FaceDto>? Faces = null, string? RejectedAt = null);

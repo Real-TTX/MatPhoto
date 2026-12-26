@@ -108,6 +108,7 @@ public sealed partial class TextCatalogTests
     [InlineData("Explore.Type.screenshots")]
     [InlineData("Viewer.Trait.LivePhoto")]
     [InlineData("Viewer.DateSource.Folder")]
+    [InlineData("Viewer.Look.dramatic-sky")]
     [InlineData("Import.Reason.screenshots")]
     [InlineData("Import.State.Review")]
     [InlineData("Scan.Phase.indexing")]
