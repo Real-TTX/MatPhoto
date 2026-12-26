@@ -64,7 +64,10 @@ public sealed record ApiVideo(int? DurationMs, int Width, int Height, double? Fr
 /// <summary>What an upload of an app made: the new photo, or the photo of the library with the same content (<paramref name="Duplicate"/>: nothing was written).</summary>
 public sealed record AppUpload(Media Media, bool Duplicate);
 
-public sealed record ApiMediaPage(IReadOnlyList<ApiMedia> Items, string? Next, long Revision);
+public record ApiMediaPage(IReadOnlyList<ApiMedia> Items, string? Next, long Revision);
+
+/// <summary>A page of one album (<c>media?album=</c>): the album it is of (its path as the records have it) and how many photos lie in it.</summary>
+public sealed record ApiAlbumPage(IReadOnlyList<ApiMedia> Items, string? Next, long Revision, string Album, int Total) : ApiMediaPage(Items, Next, Revision);
 
 public sealed record ApiChanges(IReadOnlyList<ApiMedia> Items, IReadOnlyList<string> Deleted, IReadOnlyList<string> Albums, long Revision, bool CollectionsChanged,
     bool AlbumsChanged);
@@ -139,6 +142,42 @@ public static partial class AppLibrary
         var rows = await LibraryService.Shown(db, [storageId]).Where(m => m.Id > after).OrderBy(m => m.Id).Take(take).ToListAsync(ct);
         var next = rows.Count == take ? rows[^1].Id.ToString(CultureInfo.InvariantCulture) : null;
         return new ApiMediaPage(await ToApiAsync(db, userId, rows, ct), next, revision);
+    }
+
+    /// <summary>
+    /// A page of the photos that lie directly in one album (<c>media?album=&lt;path&gt;</c>), newest first, with the number of all of them; the cursor is the date and
+    /// the id of the last photo of the page before (<c>638561234567890000-4711</c>: a photo that comes or goes meanwhile moves no page). An empty path is the top of
+    /// the library. Null when the library has no such album.
+    /// </summary>
+    public static async Task<ApiAlbumPage?> AlbumMediaAsync(AppDbContext db, long userId, long storageId, string path, string? cursor, int? limit, CancellationToken ct = default)
+    {
+        if (await AlbumService.FindByPathAsync(db, userId, storageId, path, ct) is not { Album: var album })
+        {
+            return null;
+        }
+
+        var revision = await RevisionAsync(db, storageId, ct);
+        var take = Math.Clamp(limit ?? DefaultPageSize, 1, MaxPageSize);
+        var all = LibraryService.Shown(db, [storageId]).Where(m => m.AlbumId == album.Id);
+        var total = await all.CountAsync(ct);
+        if (AlbumCursor(cursor) is var (date, id))
+        {
+            all = all.Where(m => m.SortDate < date || (m.SortDate == date && m.Id < id));
+        }
+
+        var rows = await all.OrderByDescending(m => m.SortDate).ThenByDescending(m => m.Id).Take(take).ToListAsync(ct);
+        var next = rows.Count == take ? string.Create(CultureInfo.InvariantCulture, $"{rows[^1].SortDate.Ticks}-{rows[^1].Id}") : null;
+        return new ApiAlbumPage(await ToApiAsync(db, userId, rows, ct), next, revision, album.Path, total);
+    }
+
+    /// <summary>The place in an album a cursor names; null for none (and for one that cannot be read: from the start, as a page of the library).</summary>
+    private static (DateTime Date, long Id)? AlbumCursor(string? cursor)
+    {
+        var parts = (cursor ?? string.Empty).Split('-');
+        return parts.Length == 2 && long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) && ticks <= DateTime.MaxValue.Ticks
+            && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+            ? (new DateTime(ticks, DateTimeKind.Unspecified), id)
+            : null;
     }
 
     /// <summary>

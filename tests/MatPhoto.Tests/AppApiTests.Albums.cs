@@ -24,6 +24,53 @@ public sealed partial class AppApiTests
         await ScanAsync();
     }
 
+    private sealed record AlbumPage(IReadOnlyList<MediaDto> Items, string? Next, long Revision, string? Album, int? Total);
+
+    [DbFact]
+    public async Task The_photos_of_one_album_come_newest_first_page_by_page()
+    {
+        await File.WriteAllBytesAsync(Path.Combine(Photos, Summer, "IMG_2050.JPG"), Jpeg("#e04040-#4040e0", new DateTime(2024, 7, 14, 12, 40, 31)));
+        Directory.CreateDirectory(Path.Combine(Photos, Summer, "Abend"));
+        await File.WriteAllBytesAsync(Path.Combine(Photos, Summer, "Abend", "IMG_2060.JPG"), Jpeg("#40e040-#e0e040", new DateTime(2024, 7, 14, 21, 0, 0)));
+        await File.WriteAllBytesAsync(Path.Combine(Photos, "OBEN.JPG"), Jpeg("#101010-#e0e0e0", new DateTime(2024, 1, 1, 8, 0, 0)));
+        await ScanAsync();
+        using var api = Client(await SignInAsync(_ben));
+        string Of(string album, string more = "") => $"libraries/{Library}/media?album={Uri.EscapeDataString(album)}{more}";
+
+        // only what lies directly in it, the newest first; two of one second by their ids
+        var all = await ReadAsync<AlbumPage>(await api.GetAsync(Of(Summer)));
+        Assert.Equal(["IMG_2041.JPG", "IMG_2047.JPG", "IMG_2050.JPG"], all.Items.Select(m => m.FileName).Order(StringComparer.Ordinal));
+        Assert.Equal("IMG_2041.JPG", all.Items[^1].FileName);
+        Assert.Equal((Summer, 3, null), (all.Album, all.Total, all.Next));
+
+        // a page after the other; a photo trashed in between moves none
+        var first = await ReadAsync<AlbumPage>(await api.GetAsync(Of(Summer, "&limit=2")));
+        Assert.Equal(all.Items.Take(2).Select(m => m.Id), first.Items.Select(m => m.Id));
+        Assert.Equal((Summer, 3), (first.Album, first.Total));
+        using (var anna = Client(await SignInAsync(_anna)))
+        {
+            Assert.True((await anna.PostAsJsonAsync($"libraries/{Library}/media/trash", new { ids = new[] { first.Items[0].Id } }, Json)).IsSuccessStatusCode);
+        }
+
+        var second = await ReadAsync<AlbumPage>(await api.GetAsync(Of(Summer, "&limit=2&cursor=" + first.Next)));
+        Assert.Equal(("IMG_2041.JPG", 2, null), (Assert.Single(second.Items).FileName, second.Total, second.Next));
+
+        // the album in it, the top of the library, and what is no album
+        Assert.Equal("IMG_2060.JPG", Assert.Single((await ReadAsync<AlbumPage>(await api.GetAsync(Of(Summer + "/Abend")))).Items).FileName);
+        var top = await ReadAsync<AlbumPage>(await api.GetAsync(Of("")));
+        Assert.Equal(("OBEN.JPG", "", 1), (Assert.Single(top.Items).FileName, top.Album, top.Total));
+        await ErrorAsync(await api.GetAsync(Of("2024")), HttpStatusCode.NotFound);
+        await ErrorAsync(await api.GetAsync(Of("2024/gibt es nicht")), HttpStatusCode.NotFound);
+        using (var carl = Client(await SignInAsync(_carl)))
+        {
+            await ErrorAsync(await carl.GetAsync(Of(Summer)), HttpStatusCode.NotFound);
+        }
+
+        // without `album` the answer is the one of before
+        var library = await api.GetFromJsonAsync<System.Text.Json.JsonElement>($"libraries/{Library}/media?limit=2");
+        Assert.Equal(["items", "next", "revision"], library.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+    }
+
     [DbFact]
     public async Task An_album_goes_into_another_one_with_every_photo_and_its_live_photos_stay_whole()
     {

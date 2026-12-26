@@ -890,6 +890,27 @@ public sealed class DuplicateDismissal : Entity
     public long SecondMediaId { get; set; }
 }
 
+/// <summary>
+/// A copy that came back from an editor (MatPixel in the browser, an app) for a photo (<see cref="Services.Library.EditedCopies"/>): the next save of the same
+/// session, or of the app that names the copy, replaces its file. Only a copy listed here is ever replaced, and only while its content is the one MatPhoto wrote.
+/// </summary>
+public sealed class EditedCopy : Entity
+{
+    public long OriginalMediaId { get; set; }
+
+    public Media? OriginalMedia { get; set; }
+
+    public long CopyMediaId { get; set; }
+
+    public Media? CopyMedia { get; set; }
+
+    /// <summary>The session at MatPixel that made it; null for one an app sent.</summary>
+    public Guid? Session { get; set; }
+
+    /// <summary>The content written last (<see cref="Media.ContentHash"/>): a copy somebody changed since is theirs.</summary>
+    public string ContentHash { get; set; } = string.Empty;
+}
+
 public enum ImportSource
 {
     /// <summary>Files sent from the browser (into a folder of the data volume until they are imported).</summary>

@@ -581,6 +581,53 @@ namespace MatPhoto.Data.Migrations
                     b.ToTable("DuplicateDismissal", (string)null);
                 });
 
+            modelBuilder.Entity("MatPhoto.Data.EditedCopy", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<long>("CopyMediaId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("CreateDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("CreateUserId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("OriginalMediaId")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("Session")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("UpdateDate")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("UpdateUserId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CopyMediaId")
+                        .IsUnique();
+
+                    b.HasIndex("OriginalMediaId");
+
+                    b.HasIndex("Session")
+                        .IsUnique();
+
+                    b.ToTable("EditedCopy", (string)null);
+                });
+
             modelBuilder.Entity("MatPhoto.Data.Face", b =>
                 {
                     b.Property<long>("Id")
@@ -2021,6 +2068,25 @@ namespace MatPhoto.Data.Migrations
                     b.Navigation("Library");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("MatPhoto.Data.EditedCopy", b =>
+                {
+                    b.HasOne("MatPhoto.Data.Media", "CopyMedia")
+                        .WithMany()
+                        .HasForeignKey("CopyMediaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("MatPhoto.Data.Media", "OriginalMedia")
+                        .WithMany()
+                        .HasForeignKey("OriginalMediaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("CopyMedia");
+
+                    b.Navigation("OriginalMedia");
                 });
 
             modelBuilder.Entity("MatPhoto.Data.Face", b =>

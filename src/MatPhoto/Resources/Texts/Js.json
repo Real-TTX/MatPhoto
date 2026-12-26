@@ -93,6 +93,7 @@
   "Js.Viewer.NobodyHint": { "en": "Someone in the background: the face is not shown any more", "de": "Jemand im Hintergrund: Das Gesicht wird nicht mehr gezeigt" },
   "Js.Viewer.Favorite": { "en": "Favourite", "de": "Favorit" },
   "Js.Viewer.Download": { "en": "Download the original", "de": "Original herunterladen" },
+  "Js.Viewer.OpenInPixel": { "en": "Open in MatPixel", "de": "In MatPixel öffnen" },
   "Js.Viewer.Zoom": { "en": "Zoom", "de": "Zoomen" },
   "Js.Viewer.Slideshow": { "en": "Slideshow", "de": "Diashow" },
   "Js.Viewer.NoPreview": { "en": "There is no preview of this file yet.", "de": "Für diese Datei gibt es noch keine Vorschau." },

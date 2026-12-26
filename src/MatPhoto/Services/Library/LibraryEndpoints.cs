@@ -54,6 +54,10 @@ public static class LibrarySetup
         services.AddHostedService(sp => sp.GetRequiredService<VideoWorker>());
         services.AddSingleton<MediaIndexer>();
         services.AddSingleton<DevelopRenderer>();
+
+        // "Open in MatPixel": the capability image.edit; a person waits for the answer
+        services.AddHttpClient(ImageEditService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(15));
+        services.AddScoped<ImageEditService>();
         services.AddSingleton<LibraryScanner>();
         services.AddHostedService(sp => sp.GetRequiredService<LibraryScanner>());
         services.AddSingleton<ImportWorker>();
@@ -313,10 +317,10 @@ public static class LibraryEndpoints
             return d is null ? Results.NotFound() : Results.Json(Describe(d, null, tools.IsAvailable, VideoEndpoints.CanRender(tools)), Json);
         });
 
-        live.MapGet("/media/{id:long}", async (long id, AppDbContext db, CurrentUser me, VideoTools tools, CancellationToken ct) =>
+        live.MapGet("/media/{id:long}", async (long id, AppDbContext db, CurrentUser me, VideoTools tools, ImageEditService edits, CancellationToken ct) =>
         {
             var d = await LibraryService.DetailAsync(db, me.RequiredId, id, ct);
-            return d is null ? Results.NotFound() : Results.Json(Describe(d, null, tools.IsAvailable, VideoEndpoints.CanRender(tools)), Json);
+            return d is null ? Results.NotFound() : Results.Json(Describe(d, null, tools.IsAvailable, VideoEndpoints.CanRender(tools), await edits.OffersAsync(d, ct)), Json);
         });
 
         live.MapPost("/media/favorite", async (IdsRequest body, AppDbContext db, CurrentUser me, CancellationToken ct) =>
@@ -955,7 +959,7 @@ public static class LibraryEndpoints
     }, Json);
 
     /// <summary>The info of the viewer; for a visitor of a link (<paramref name="share"/>) without the place, the album, the people and anything of the person who shared it.</summary>
-    internal static object Describe(MediaDetail d, SharedView? share, bool videoTools, bool renders)
+    internal static object Describe(MediaDetail d, SharedView? share, bool videoTools, bool renders, bool pixel = false)
     {
         var culture = CultureInfo.CurrentUICulture;
         var rows = new List<object>();
@@ -1023,6 +1027,7 @@ public static class LibraryEndpoints
             canDownload = share?.AllowDownload ?? true,
             live = d.LiveVideoId,
             browserCanShow = d.BrowserCanShow,
+            pixel = share is null && pixel,
             albumId = share is null ? d.AlbumId : 0,
             marks = share is null && d.Marks is { } marks ? MarksJson(marks) : null,
             developed = d.Developed,

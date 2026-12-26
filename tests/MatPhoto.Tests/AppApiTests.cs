@@ -308,7 +308,11 @@ public sealed partial class AppApiTests : IAsyncLifetime
             web.UseSetting("MAT_PUBLIC_URL", "https://photos.example.com/");
 
             // nothing runs on its own (the scanner after 15 s, the check of the storages after 5 s): the tests scan and report reachability when they mean to
-            web.ConfigureTestServices(services => services.RemoveAll<Microsoft.Extensions.Hosting.IHostedService>());
+            web.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<Microsoft.Extensions.Hosting.IHostedService>();
+                services.AddHttpClient(ImageEditService.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => _pixel);
+            });
         });
         await ScanAsync();
     }

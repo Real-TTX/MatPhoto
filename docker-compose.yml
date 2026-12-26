@@ -7,6 +7,7 @@
 #   MAT_PUBLIC_URL                public address (links in mails); fixed on Administration -> System while set
 #   MAT_FRAME_ANCESTORS           origins that may show MatPhoto in a frame (Mattiverse)
 #   MATIDENTITY_*, MATSMTP_*      sign-in through MatIdentity, mail through MatSMTP
+#   MAT_IMAGE_EDIT_*              "Open in MatPixel": URL, INTERNAL_URL, KEY
 name: matphoto
 
 services:

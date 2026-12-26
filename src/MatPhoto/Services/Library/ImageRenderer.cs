@@ -45,15 +45,16 @@ public static class ImageRenderer
 
     /// <summary>
     /// Reads a picture as it is shown: the first frame, turned as the camera says. A JPEG is decoded at about <paramref name="decodeSize"/> (0 = its full size), a RAW
-    /// from the picture the camera embedded. <paramref name="stored"/> is the size of the original when it was decoded smaller.
+    /// from the picture the camera embedded – with <paramref name="whole"/> only when that is about as large as the sensor's picture (<see cref="ReadRaw"/>).
+    /// <paramref name="stored"/> is the size of the original when it was decoded smaller.
     /// </summary>
-    public static MagickImage Decode(byte[] data, string extension, int decodeSize, int orientation, out (uint Width, uint Height)? stored, out bool animated)
+    public static MagickImage Decode(byte[] data, string extension, int decodeSize, int orientation, out (uint Width, uint Height)? stored, out bool animated, bool whole = false)
     {
         var ext = extension.ToLowerInvariant();
         animated = false;
         if (RawFormats.TryGetValue(ext, out var raw))
         {
-            return ReadRaw(data, raw, decodeSize <= 0 ? 4096 : decodeSize / 2, orientation, out stored);
+            return ReadRaw(data, raw, decodeSize <= 0 ? 4096 : decodeSize / 2, orientation, out stored, whole);
         }
 
         var settings = new MagickReadSettings { FrameIndex = 0, FrameCount = 1 };
@@ -135,9 +136,11 @@ public static class ImageRenderer
     /// <summary>
     /// A camera RAW: the JPEG the camera put into the file (what its screen showed: its colours, its white balance, fast), turned by the orientation of the file.
     /// Only when it has none of at least half the preview size, the sensor data is developed (slow: seconds) with the white balance of the camera.
-    /// <paramref name="size"/> is the size of the sensor picture (as stored, before turning).
+    /// <paramref name="size"/> is the size of the sensor picture (as stored, before turning). <paramref name="whole"/>: a person goes on editing the pixels, so the
+    /// camera's JPEG is taken only with at least 90 % of the long edge of the sensor, as MatPhoto Desktop does (many cameras embed 1616 pixels of 6000) – or when
+    /// LibRaw cannot develop the file.
     /// </summary>
-    private static MagickImage ReadRaw(byte[] data, MagickFormat format, int previewSize, int orientation, out (uint Width, uint Height)? size)
+    private static MagickImage ReadRaw(byte[] data, MagickFormat format, int previewSize, int orientation, out (uint Width, uint Height)? size, bool whole = false)
     {
         size = null;
         try
@@ -156,7 +159,8 @@ public static class ImageRenderer
         {
             using var thumbnails = new MagickImageCollection(data, embedded);
             var largest = thumbnails.OrderByDescending(t => (long)t.Width * t.Height).FirstOrDefault();
-            if (largest is not null && Math.Max(largest.Width, largest.Height) >= Math.Min(previewSize / 2, 1024))
+            var enough = !whole ? Math.Min(previewSize / 2, 1024) : size is { } sensor ? Math.Max(sensor.Width, sensor.Height) * 0.9 : 1600;
+            if (largest is not null && Math.Max(largest.Width, largest.Height) >= enough)
             {
                 var picture = (MagickImage)largest.Clone();
                 if (picture.Orientation is ImageMagick.Orientation.Undefined or ImageMagick.Orientation.TopLeft && orientation is >= 2 and <= 8)
@@ -175,9 +179,16 @@ public static class ImageRenderer
 
         var developed = new MagickReadSettings { Format = format };
         developed.SetDefines(new ImageMagick.Formats.DngReadDefines { UseCameraWhiteBalance = true, OutputColor = ImageMagick.Formats.DngOutputColor.SRGB });
-        var image = new MagickImage(data, developed);
-        image.AutoOrient();
-        return image;
+        try
+        {
+            var image = new MagickImage(data, developed);
+            image.AutoOrient();
+            return image;
+        }
+        catch (MagickException) when (whole)
+        {
+            return ReadRaw(data, format, previewSize, orientation, out _); // the picture of the camera, smaller, rather than none
+        }
     }
 
     /// <summary>The common end: sRGB, onto white, without metadata, the preview and the tile as JPEG, the picture hash. <paramref name="stored"/>: the size of the original when the picture was decoded smaller.</summary>

@@ -28,13 +28,15 @@ public sealed class PlatformTests
     }
 
     [Fact]
-    public void MatPhoto_consumes_sign_in_and_mail_and_contributes_a_launcher_and_widgets_for_administrators()
+    public void MatPhoto_consumes_sign_in_mail_and_the_editor_and_contributes_a_launcher_and_widgets_for_administrators()
     {
         var definition = MatPlatformBuilder.Build(MatPhotoPlatform.Describe, "en");
         Assert.Equal(MatApiDefinition.ContractVersion, definition.Contract);
         Assert.Empty(definition.Provides);
-        Assert.Equal([MatCapabilities.IdentityOidc, MatCapabilities.MailSmtp], definition.Consumes.Select(c => c.Capability));
+        Assert.Equal([MatCapabilities.IdentityOidc, MatCapabilities.MailSmtp, "image.edit"], definition.Consumes.Select(c => c.Capability));
         Assert.All(definition.Consumes, c => Assert.True(c.Optional));
+        Assert.Equal("Edits photos with", definition.Consumes[^1].Label);
+        Assert.Equal("Bearbeitet Fotos mit", MatPlatformBuilder.Build(MatPhotoPlatform.Describe, "de").Consumes[^1].Label);
 
         var contributes = definition.Contributes!;
         var launcher = Assert.Single(contributes.Launchers);

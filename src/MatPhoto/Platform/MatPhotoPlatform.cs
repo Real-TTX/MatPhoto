@@ -8,8 +8,8 @@ namespace MatPhoto.Platform;
 
 /// <summary>
 /// MatPhoto as an app of the platform contract (MatDesign docs/PLATFORM.md, contract 2) on the shared package MatPlatform (the folder <c>MatPlatform/</c>, a copy):
-/// how a consumer such as Mattiverse shows MatPhoto (<see cref="Describe"/>: tiles, the few settings, buttons), what it consumes (the sign-in and the mail that their
-/// variables set), what it adds to a shell (the launcher Photos with its views, two widgets for administrators), its values and what its buttons do. The settings are
+/// how a consumer such as Mattiverse shows MatPhoto (<see cref="Describe"/>: tiles, the few settings, buttons), what it consumes (the sign-in, the mail and the editor for
+/// photos, each optional), what it adds to a shell (the launcher Photos with its views, two widgets for administrators), its values and what its buttons do. The settings are
 /// those of the admin page System (registration, public address, the import), kept in the same place (<see cref="InstanceService"/>). The values come from the
 /// services (no DbContext here: this is the web layer).
 /// </summary>
@@ -37,9 +37,10 @@ public sealed class MatPhotoPlatform(InstanceService instance, StorageMonitor st
         o.App(AppId, "MatPhoto", T("Fotos und Videos aus deinen Speichern: Alben als Ordner, Listen, Orte, Duplikate und ein kluger Import",
             "Photos and videos from your storages: albums as folders, lists, places, duplicates and a smart import"), AppInfo.Version, "/img/logo/matphoto-mark.svg", Accent, "/Photos");
 
-        // What MatPhoto uses from other apps: the sign-in and the mail, set by their variables (MatPhoto works without both).
+        // What MatPhoto uses from other apps (it works without each): the sign-in and the mail, set by their variables, and the editor a photo opens in (MatPixel).
         o.Consumes(MatCapabilities.IdentityOidc, optional: true);
         o.Consumes(MatCapabilities.MailSmtp, optional: true);
+        o.Consumes(ImageEditService.Capability, optional: true, label: T("Bearbeitet Fotos mit", "Edits photos with"));
 
         // What MatPhoto adds to the home screen of a shell (Mattiverse): the photos with the views of its menu, and two widgets for administrators.
         o.Launcher("photos", "Photos", "/img/logo/matphoto-mark.svg", "/Photos");
