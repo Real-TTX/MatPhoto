@@ -83,10 +83,21 @@ public static class AppApiEndpoints
         lib.MapGet("", async (AppDbContext db, CurrentUser me, LibrarySettings settings, CancellationToken ct) =>
             Results.Json(await AppLibrary.LibrariesAsync(db, me.RequiredId, settings.Current, ct), Json));
 
-        lib.MapGet("{lib}/media", async (string lib, string? cursor, int? limit, AppDbContext db, CurrentUser me, CancellationToken ct) =>
-            await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is { } found
-                ? Results.Json(await AppLibrary.MediaAsync(db, me.RequiredId, found.Storage.Id, cursor, limit, ct), Json)
-                : NotFound());
+        // the photos of the library, or – with album=<path> – those of one album, newest first, with "album" and "total" in the answer
+        lib.MapGet("{lib}/media", async (string lib, string? album, string? cursor, int? limit, AppDbContext db, CurrentUser me, CancellationToken ct) =>
+        {
+            if (await AppLibrary.OpenAsync(db, me.RequiredId, lib, ct) is not { } found)
+            {
+                return NotFound();
+            }
+
+            if (album is null)
+            {
+                return Results.Json(await AppLibrary.MediaAsync(db, me.RequiredId, found.Storage.Id, cursor, limit, ct), Json);
+            }
+
+            return await AppLibrary.AlbumMediaAsync(db, me.RequiredId, found.Storage.Id, album, cursor, limit, ct) is { } page ? Results.Json(page, Json) : NotFound();
+        });
 
         // one photo as its sidecar says it (read first when its development is not confirmed, developRead): an app about to copy its development or open it asks for this
         lib.MapGet("{lib}/media/{id}", async (string lib, string id, AppDbContext db, CurrentUser me, StorageConnections connections, CancellationToken ct) =>

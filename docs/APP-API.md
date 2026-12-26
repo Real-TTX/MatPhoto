@@ -185,6 +185,14 @@ anything is ever touched, nor the folder where another storage begins (a source 
 or address, or a local folder linked into the library, or one that may begin in the home of an SFTP/FTP account); the folders made for a move the storage refused go again. `albums` (create) answers 409 also when a
 rename or a scan put an album at that path while it waited for the library (the album there is another one).
 
+**`GET libraries/{lib}/media?album=<path>&cursor=&limit=`** (since 26.12.2026) → `{ "items": [Media …], "next": "…" | null, "revision": 4711, "album":
+"2024/2024.07.14 Sommer am See", "total": 214 }`: only the photos that lie directly in that album (never those of the albums in it), newest first – by the date
+they are sorted by, then by their id –, a page at a time as `media` (`limit` as there; `cursor` is the `next` of the page before, for the same album: a photo that comes
+or goes meanwhile moves no page). `album` is the path as the albums of this API write it (percent-encoded; `album=` alone: the photos at the top of the library) and
+comes back as the library has it, `total` counts all photos of the album. Rejected photos and videos are in it as in `media`; a Viewer may read it. **404**: no such
+album. Without `album` the answer is the one of before, without `album` and `total`; an older MatPhoto ignores the parameter and answers the whole library – an app
+that finds no `album` in the answer has to look through that itself.
+
 **`POST libraries/{lib}/albums/merge`** `{ "from": "2025/Oma", "into": "2025/2025.05.03 Oma 80" }` (since 23.12.2026; an older MatPhoto: 404) →
 `{ "path": "2025/2025.05.03 Oma 80", "photoCount": 214, "moved": 12, "removed": true }`: every photo of `from` – the rejected ones too, a Live Photo with its
 video – goes into `into` as `media/move` moves it (a name taken gets ` (2)`), the albums inside it go along (one of a name that is there already is merged with
