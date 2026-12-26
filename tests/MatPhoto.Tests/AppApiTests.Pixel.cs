@@ -340,6 +340,13 @@ public sealed partial class AppApiTests
         await RefusedAsync(await editor.PutAsync(save, Body(Edited("#101010-#f0f0f0"))), HttpStatusCode.RequestEntityTooLarge);
         settings.Reload(new SystemSetting());
 
+        // the file was taken away on the drive itself: 404, and nothing breaks
+        var file = Directory.GetFiles(Photos, photo.FileName, SearchOption.AllDirectories).Single();
+        File.Move(file, file + ".away");
+        await RefusedAsync(await editor.GetAsync(content), HttpStatusCode.NotFound);
+        File.Move(file + ".away", file);
+        Assert.Equal(HttpStatusCode.OK, (await editor.GetAsync(content)).StatusCode);
+
         // the right taken, the library read-only, the account switched off: 403; the photo in the trash: 404
         async Task<string> BothAsync(HttpStatusCode status)
         {

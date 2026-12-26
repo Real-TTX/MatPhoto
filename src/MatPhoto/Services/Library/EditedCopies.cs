@@ -77,6 +77,11 @@ public static class EditedCopies
                 One.Release();
             }
         }
+        catch (StorageException ex) when (ex.Code == StorageError.NotFound)
+        {
+            // taken away on the drive itself, and no scan has seen it yet
+            return LibraryChange<EditorPicture>.Fail(ChangeStatus.NotFound, StorageErrors.Message(ex));
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return LibraryChange<EditorPicture>.Failed(ex);
